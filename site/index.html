@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ecebe7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131211" media="(prefers-color-scheme: dark)">
+<title>Rlex</title>
+<meta name="description" content="A lean media center for the desktop, written in Rust.">
+<link rel="icon" href="img/rlex-64.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ground: #ecebe7;
+  --ground-2: #e2e0db;
+  --ink: #1d1916;
+  --muted: #625b54;
+  --line: rgba(29, 25, 22, .13);
+  --accent: #a8461a;
+  --btn: #ad4b1b;
+  --on-btn: #fffaf5;
+  --brush: .07;
+  --cream: #fbf3ea;
+  --rust-1: #c65d24;
+  --rust-2: #8e3711;
+  --rust-3: #4a1c0a;
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --wrap: 1160px;
+  --gutter: 32px;
+  --sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #131211;
+    --ground-2: #1b1917;
+    --ink: #f2eee8;
+    --muted: #a8a097;
+    --line: rgba(255, 255, 255, .1);
+    --accent: #e07a3f;
+    --brush: .05;
+    color-scheme: dark;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 17px/1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+  position: relative;
+}
+body::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--brush);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640'%3E%3Cfilter id='b'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.002 0.55' numOctaves='3' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1.6 -0.3'/%3E%3C/filter%3E%3Crect width='640' height='640' filter='url(%23b)'/%3E%3C/svg%3E");
+}
+img { display: block; max-width: 100%; height: auto; }
+code { font-family: var(--mono); font-size: .88em; }
+a { color: inherit; }
+h1, h2, h3, p { margin: 0; }
+.wrap { width: 100%; max-width: calc(var(--wrap) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
+
+/* Bar */
+.bar { position: relative; z-index: 2; }
+.bar .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; font-size: 20px; letter-spacing: -.01em; min-height: 44px; }
+.brand img { width: 30px; height: 30px; }
+.bar nav { display: flex; gap: 4px; }
+.bar nav a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: var(--radius-s); text-decoration: none; color: var(--muted); font-weight: 500; font-size: 15px; transition: color .15s, background-color .15s; }
+.bar nav a:last-child { margin-right: -12px; }
+@media (hover: hover) { .bar nav a:hover { color: var(--ink); background: var(--line); } }
+
+/* Hero: the app on top, the rust tide holding the words */
+.hero { position: relative; padding-top: 8px; }
+.hero .shot { display: block; width: 100%; aspect-ratio: 2196 / 950; border-radius: 16px 16px 0 0; background: #0d0c0b; }
+.tide { position: relative; margin-top: -96px; color: var(--cream); }
+.tide svg.rust { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.tide .wrap { position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; padding-top: 132px; padding-bottom: 64px; }
+.tide h1 { font-size: clamp(30px, 3.4vw, 44px); line-height: 1.12; font-weight: 600; letter-spacing: -.02em; max-width: 21ch; }
+.tide p { margin-top: 14px; color: rgba(251, 243, 234, .82); max-width: 46ch; }
+
+/* The one button pair */
+.ctas { display: flex; flex-wrap: wrap; gap: 12px; flex-shrink: 0; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; padding: 0 20px; border-radius: var(--radius-s); font: 600 16px/1 var(--sans); text-decoration: none; border: 1px solid transparent; cursor: pointer; transition: transform .12s ease, background-color .15s, border-color .15s; white-space: nowrap; }
+.btn:active { transform: scale(.97); }
+.btn svg { width: 18px; height: 18px; flex: none; }
+.btn-primary { background: var(--btn); color: var(--on-btn); }
+.btn-secondary { background: transparent; color: var(--ink); border-color: var(--line); }
+@media (hover: hover) {
+  .btn-primary:hover { background: #973f15; }
+  .btn-secondary:hover { border-color: var(--muted); }
+}
+.tide .btn-primary { background: var(--cream); color: var(--rust-3); }
+.tide .btn-secondary { color: var(--cream); border-color: rgba(251, 243, 234, .45); }
+@media (hover: hover) {
+  .tide .btn-primary:hover { background: #fff; }
+  .tide .btn-secondary:hover { border-color: var(--cream); }
+}
+
+/* Sections */
+section.feature { padding: 112px 0 0; }
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 64px; align-items: start; }
+.split.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+h2 { font-size: 26px; line-height: 1.2; font-weight: 600; letter-spacing: -.015em; }
+h2 + p { margin-top: 12px; color: var(--muted); max-width: 52ch; }
+.stack > * + * { margin-top: 56px; }
+
+.frame { border-radius: var(--radius-m); overflow: hidden; border: 1px solid var(--line); background: #0d0c0b; }
+.frame img { width: 100%; }
+
+/* Play-triangle markers */
+.tri { list-style: none; margin: 28px 0 0; padding: 0; }
+.tri li { position: relative; padding-left: 22px; }
+.tri li + li { margin-top: 10px; }
+.tri li::before { content: ""; position: absolute; left: 0; top: .5em; width: 9px; height: 10px; background: var(--accent); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.files li { font: 400 14px/1.5 var(--mono); overflow-wrap: anywhere; }
+
+/* Players */
+.players { margin: 0; display: grid; gap: 0; border-top: 1px solid var(--line); }
+.players > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; padding: 20px 0; border-bottom: 1px solid var(--line); }
+.players dt { font-weight: 600; }
+.players dd { margin: 0; color: var(--muted); }
+.players code { white-space: nowrap; font: 400 14px/1.5 var(--mono); color: var(--ink); }
+.watched { margin-top: 32px; }
+.track { position: relative; height: 6px; border-radius: 3px; background: var(--line); }
+.track span { position: absolute; inset: 0 10% 0 0; border-radius: 3px; background: linear-gradient(90deg, var(--rust-3), var(--rust-2) 40%, var(--rust-1)); }
+.watched p { margin-top: 12px; color: var(--muted); font-size: 15px; }
+
+/* Sources notice */
+.notice { margin-top: 24px; }
+.notice strong { display: block; font-weight: 600; }
+.notice p { margin-top: 6px; color: var(--muted); max-width: 60ch; }
+
+/* Install */
+.install h3 { font-size: 18px; font-weight: 600; }
+.install .req { margin-top: 16px; }
+.install .req li { color: var(--muted); }
+.code { position: relative; margin-top: 20px; border-radius: var(--radius-s); background: var(--ground-2); border: 1px solid var(--line); }
+.code pre { margin: 0; padding: 16px 64px 16px 18px; font: 400 14px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--muted); cursor: pointer; transition: color .15s, background-color .15s, transform .12s; }
+.copy:active { transform: scale(.94); }
+@media (hover: hover) { .copy:hover { color: var(--ink); background: var(--line); } }
+.copy svg { width: 18px; height: 18px; }
+.copy .ok { display: none; }
+.copy.done .ok { display: block; color: var(--accent); }
+.copy.done .idle { display: none; }
+.install .note { margin-top: 16px; color: var(--muted); font-size: 15px; }
+.install .btn { margin-top: 20px; }
+
+/* Footer tide */
+footer { position: relative; margin-top: 128px; color: var(--cream); }
+footer svg.rust { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+footer .wrap { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 32px; padding-top: 120px; padding-bottom: 40px; }
+footer .brand { font-size: 18px; }
+footer nav { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+footer nav a { display: inline-flex; align-items: center; min-height: 44px; color: rgba(251, 243, 234, .85); text-decoration: none; }
+@media (hover: hover) { footer nav a:hover { color: #fff; text-decoration: underline; text-underline-offset: 3px; } }
+footer .credit { width: 100%; font-size: 14px; color: rgba(251, 243, 234, .7); }
+footer .credit a { color: inherit; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tide :focus-visible, footer :focus-visible { outline-color: var(--cream); }
+
+@media (max-width: 1023px) {
+  .split, .split.even { gap: 48px; }
+}
+@media (max-width: 860px) {
+  .tide .wrap { flex-direction: column; align-items: flex-start; gap: 28px; }
+  .split, .split.even { grid-template-columns: minmax(0, 1fr); }
+  section.feature { padding-top: 88px; }
+}
+@media (max-width: 600px) {
+  :root { --gutter: 16px; }
+  body { font-size: 16px; }
+  .hero .shot { border-radius: 10px 10px 0 0; }
+  .tide { margin-top: -66px; }
+  .tide .wrap { padding-top: 112px; padding-bottom: 48px; }
+  .ctas, .ctas .btn { width: 100%; }
+  .players > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  h2 { font-size: 23px; }
+  section.feature { padding-top: 72px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="rust-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c65d24"/>
+      <stop offset=".22" stop-color="#9a3e13"/>
+      <stop offset=".6" stop-color="#6e2a0d"/>
+      <stop offset="1" stop-color="#4a1c0a"/>
+    </linearGradient>
+    <filter id="rust" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.009 0.045" numOctaves="3" seed="12" result="edge"/>
+      <feDisplacementMap in="SourceGraphic" in2="edge" scale="56" xChannelSelector="R" yChannelSelector="G" result="shape"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.0035 0.016" numOctaves="4" seed="3" result="burl"/>
+      <feColorMatrix in="burl" type="matrix" values="0 0 0 0 .3  0 0 0 0 .1  0 0 0 0 .03  0 0 0 2.4 -1.05" result="dark"/>
+      <feColorMatrix in="burl" type="matrix" values="0 0 0 0 .86  0 0 0 0 .5  0 0 0 0 .24  0 0 0 -2.2 .95" result="light"/>
+      <feMerge result="tones"><feMergeNode in="dark"/><feMergeNode in="light"/></feMerge>
+      <feComposite in="tones" in2="shape" operator="in" result="grain"/>
+      <feMerge><feMergeNode in="shape"/><feMergeNode in="grain"/></feMerge>
+    </filter>
+  </defs>
+</svg>
+
+<header class="bar">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Rlex">
+      <img src="img/rlex-64.png" alt="" width="30" height="30">
+      Rlex
+    </a>
+    <nav aria-label="Main">
+      <a href="#install">Install</a>
+      <a href="https://github.com/jagrat7/Rlex-TV">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <div class="hero">
+    <div class="wrap">
+    <img class="shot"
+         src="img/detail-sintel.webp"
+         srcset="img/detail-sintel-1160.webp 1160w, img/detail-sintel.webp 2196w"
+         sizes="(min-width: 1224px) 1160px, calc(100vw - 2 * var(--gutter))"
+         width="2196" height="950"
+         alt="Rlex showing Sintel: title art, IMDb rating, synopsis, a progress bar with 8 minutes left, and Resume, Mark watched and Sources buttons.">
+    </div>
+    <div class="tide">
+      <svg class="rust" aria-hidden="true"><rect x="-10%" y="56" width="120%" height="120%" fill="url(#rust-fill)" filter="url(#rust)"/></svg>
+      <div class="wrap">
+        <div>
+          <h1>A lean media center for the desktop, written in Rust.</h1>
+          <p>Your folders, Stremio's catalogs and torrents, played in your desktop's own video player.</p>
+        </div>
+        <div class="ctas">
+          <a class="btn btn-primary" href="https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.exe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            Download for Windows
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/jagrat7/Rlex-TV">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+            GitHub
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="feature" aria-labelledby="h-folders">
+    <div class="wrap split">
+      <div>
+        <h2 id="h-folders">Your folders, like Plex.</h2>
+        <p>Point Rlex at your movie and TV folders. It reads release-style and Plex-style names, matches them to titles and posters, and keeps track of what you've watched.</p>
+        <ul class="tri files">
+          <li>Movies/The.Matrix.1999.1080p.BluRay.x264.mkv</li>
+          <li>Movies/Inception (2010)/Inception.mkv</li>
+          <li>TV/Breaking Bad/Season 1/Breaking.Bad.S01E02.720p.mkv</li>
+          <li>TV/The Wire/Season 2/03 - Hot Shots.mkv</li>
+          <li>Anime/[Group] Show Name - 03 (1080p).mkv</li>
+        </ul>
+      </div>
+      <div class="frame">
+        <img src="img/library.webp" srcset="img/library-1000.webp 1000w, img/library.webp 2000w" sizes="(max-width: 860px) 100vw, 680px" width="2000" height="980" loading="lazy"
+             alt="The My Library page in Rlex with five matched movies: Big Buck Bunny, Cosmos Laundromat, Elephants Dream, Sintel and Tears of Steel.">
+      </div>
+    </div>
+  </section>
+
+  <section class="feature" aria-labelledby="h-player">
+    <div class="wrap split even">
+      <div>
+        <h2 id="h-player">Plays in your own player.</h2>
+        <p>Videos open in the desktop's default video app, and Rlex follows along: resume points, Continue watching, and watched marks all work.</p>
+      </div>
+      <div>
+        <dl class="players">
+          <div><dt>mpv</dt><dd>JSON IPC socket, resumes with <code>--start</code></dd></div>
+          <div><dt>VLC, Celluloid, Haruna, Totem, …</dt><dd>MPRIS over D-Bus, resumes with <code>SetPosition</code></dd></div>
+        </dl>
+        <div class="watched">
+          <div class="track" role="img" aria-label="A progress bar filled to 90 percent"><span></span></div>
+          <p>A video past 90% counts as watched.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="feature" aria-label="Catalogs, addons and torrents">
+    <div class="wrap split">
+      <div class="stack">
+        <div>
+          <h2>Stremio's catalogs and addons.</h2>
+          <p>Browse and search with <a href="https://v3-cinemeta.strem.io/manifest.json">Cinemeta</a>, no API key needed. Add any <a href="https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md">Stremio addon</a> URL as a source.</p>
+        </div>
+        <div>
+          <h2>Torrent streaming built in.</h2>
+          <p>An in-process <a href="https://github.com/ikatson/rqbit">librqbit</a> engine streams torrents from their first bytes, with a downloads page.</p>
+        </div>
+      </div>
+      <div>
+        <div class="frame">
+          <img src="img/sources.webp" width="1680" height="370" loading="lazy"
+               alt="The Sources settings in Rlex: an empty manifest URL field, an Add button, and the line No sources added.">
+        </div>
+        <div class="notice">
+          <strong>Rlex ships with no sources and suggests none.</strong>
+          <p>Cinemeta provides titles and artwork only. To find streams, you add the addon URLs yourself under Settings → Sources. What a source offers, and whether you may play it, is between you and whoever runs it.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="feature install" id="install" aria-labelledby="h-install">
+    <div class="wrap">
+      <h2 id="h-install">Install</h2>
+      <div class="split even" style="margin-top: 32px">
+        <div>
+          <h3>Linux, X11 or Wayland</h3>
+          <ul class="tri req">
+            <li>Recent stable Rust via <code>rustup</code></li>
+            <li>A Vulkan driver (Mesa is fine)</li>
+            <li><code>libxkbcommon</code> and <code>wayland</code> development files</li>
+            <li><code>xdg-utils</code> and a default video player, mpv recommended</li>
+          </ul>
+          <div class="code">
+            <pre><code>git clone https://github.com/jagrat7/Rlex-TV
+cd Rlex-TV
+cargo build --release &amp;&amp; scripts/install-desktop.sh</code></pre>
+            <button class="copy" type="button" aria-label="Copy commands">
+              <svg class="idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+              <svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+            </button>
+          </div>
+          <p class="note">Puts the binary in <code>~/.local/bin</code> and adds a launcher entry and the app icon.</p>
+        </div>
+        <div>
+          <h3>Windows</h3>
+          <div class="code">
+            <pre><code>curl.exe -LO https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.exe
+.\rlex-windows-x64.exe</code></pre>
+            <button class="copy" type="button" aria-label="Copy commands">
+              <svg class="idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+              <svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+            </button>
+          </div>
+          <p class="note">Videos open in Windows' default app for the file type, but progress isn't tracked yet.</p>
+          <a class="btn btn-primary" href="https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.exe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            Download for Windows
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <svg class="rust" aria-hidden="true"><rect x="-10%" y="48" width="120%" height="120%" fill="url(#rust-fill)" filter="url(#rust)"/></svg>
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <img src="img/rlex-64.png" alt="" width="30" height="30">
+      Rlex
+    </a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/jagrat7/Rlex-TV">GitHub</a>
+      <a href="https://github.com/jagrat7/Rlex-TV/releases/latest">Releases</a>
+      <a href="https://github.com/ventic/ventic">Inspired by Ventic</a>
+    </nav>
+    <p class="credit">Screens show <a href="https://studio.blender.org/films/">Blender Foundation open movies</a>, licensed CC BY.</p>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll(".copy").forEach((button) => {
+  button.addEventListener("click", async () => {
+    const text = button.parentElement.querySelector("pre").innerText;
+    try { await navigator.clipboard.writeText(text); } catch { return; }
+    button.classList.add("done");
+    button.setAttribute("aria-label", "Copied");
+    setTimeout(() => { button.classList.remove("done"); button.setAttribute("aria-label", "Copy commands"); }, 1600);
+  });
+});
+</script>
+</body>
+</html>
