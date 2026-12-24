@@ -187,8 +187,11 @@ pub async fn pair(address: &str, code: &str) -> anyhow::Result<Computer> {
     let paired: Paired = answer.json().await?;
     let port = typed.rsplit_once(':').map_or("", |(_, port)| port);
     let mut addresses = vec![typed.clone()];
-    for ip in &paired.addresses {
-        let address = format!("{ip}:{port}");
+    // The name still finds it on the home network once the router has given it
+    // another address.
+    let by_name = format!("{}.local", paired.name);
+    for host in paired.addresses.iter().chain([&by_name]) {
+        let address = format!("{host}:{port}");
         if !addresses.contains(&address) {
             addresses.push(address);
         }

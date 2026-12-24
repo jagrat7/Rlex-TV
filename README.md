@@ -15,6 +15,8 @@ a GPU-rendered UI framework with its own layout, text and springs.
   URL as a source.
 - **Torrent streaming built in.** An in-process [librqbit](https://github.com/ikatson/rqbit)
   engine streams torrents from their first bytes, with a downloads page.
+- **Your other computers.** Watch what's on your Windows PC from your Linux laptop, or the other
+  way round.
 - **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
   subtitle tracks and full screen. Resume points, Continue watching and watched marks all work.
 
@@ -33,9 +35,11 @@ Requirements (Linux, X11 or Wayland):
 - A Vulkan driver (Mesa is fine, including older Intel)
 - To build: `libxkbcommon` and `wayland` development files (Arch: `pacman -S libxkbcommon wayland`;
   Debian/Ubuntu: `apt install libxkbcommon-dev libwayland-dev`)
+- To share your library: clang 16 or newer, which `share/build.sh` uses
 - libmpv, which plays the video (Arch: `pacman -S mpv`; Debian/Ubuntu: `apt install libmpv2`)
 
 ```sh
+share/build.sh        # rlex-share, which shares your library; Rlex runs without it too
 cargo run --release
 ```
 
@@ -43,10 +47,10 @@ To get a launcher entry and the app icon in your dock (Wayland compositors find 
 the desktop entry's `app_id`):
 
 ```sh
-cargo build --release && scripts/install-desktop.sh
+cargo build --release && share/build.sh && scripts/install-desktop.sh
 ```
 
-This puts the binary in `~/.local/bin`, the desktop entry in `~/.local/share/applications`,
+This puts the binaries in `~/.local/bin`, the desktop entry in `~/.local/share/applications`,
 and the icons from `assets/logo/` into the hicolor theme.
 
 ### Windows
@@ -60,7 +64,8 @@ Expand-Archive rlex-windows-x64.zip
 .\rlex-windows-x64\rlex.exe
 ```
 
-Keep `libmpv-2.dll` next to `rlex.exe`: it plays the videos. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
+Keep `libmpv-2.dll` and `rlex-share.exe` next to `rlex.exe`: they play the videos and share your
+library. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
 ### Ratings
 
@@ -70,7 +75,7 @@ Rlex asks [OMDb](https://www.omdbapi.com/apikey.aspx), which needs a free key. B
 every install has it:
 
 ```sh
-RLEX_OMDB_KEY=your-key cargo build --release && scripts/install-desktop.sh
+RLEX_OMDB_KEY=your-key cargo build --release && share/build.sh && scripts/install-desktop.sh
 ```
 
 The key ends up inside the binary, so build in only a free key. Users can set their own under
@@ -82,7 +87,8 @@ handful of people.
 
 Rlex plays everything itself with [libmpv](https://mpv.io), loaded into its own process: files,
 stream URLs, and torrents, which come from `http://127.0.0.1:<port>/torrents/…` (read-only, on
-localhost only). libmpv decodes, on the GPU where it can, and hands each picture to Rune to draw.
+localhost only). libmpv decodes, on the GPU where it can, and draws each picture into memory the
+GPU shows it from.
 It ignores your own mpv config.
 
 | Key | Does |
@@ -129,6 +135,27 @@ three steps:
 
 Files that match nothing still show up, under the name parsed from the file. Samples are skipped.
 
+## Other computers
+
+One computer shares its library, and the others watch from it:
+
+1. On the computer with the videos, *Settings → Other computers → Start sharing*. It shows an
+   address and a code. Windows asks once whether `rlex-share` may use the network: allow it.
+2. On the other one, enter both under *Settings → Other computers → Watch from another computer*.
+
+Its titles then show up with your own, for as long as Rlex is open and sharing there. Each
+computer keeps its own watch history.
+
+Both have to reach each other: the same home network, or a VPN such as
+[Tailscale](https://tailscale.com). Rlex remembers every address the other computer has, and uses
+whichever answers first. Don't open the port (TCP 7575) to the internet: videos aren't encrypted
+on the way.
+
+The sharing is done by `rlex-share` (`share/main.blood`), a small server in
+[Blood](https://github.com/anomalyco/blood) that Rlex runs while sharing is on. It sends only the
+library list and the files in it, and only to computers that were given a code. A code works once,
+and removing a computer in Settings shuts it out.
+
 ## Sources
 
 A source is a Stremio addon base URL. Paste the `stremio://…` link or the `…/manifest.json`
@@ -148,7 +175,7 @@ directly. Addons with catalogs also get rows on the home page.
 
 | What | Where |
 | --- | --- |
-| Settings, sources, library index, watch history | `~/.local/share/rlex/*.json` |
+| Settings, sources, other computers, library index, watch history | `~/.local/share/rlex/*.json` |
 | Torrent session (resumes on launch) | `~/.local/share/rlex/torrents/` |
 | Downloads | `~/Downloads/Rlex/` |
 
@@ -161,6 +188,9 @@ directly. Addons with catalogs also get rows on the home page.
 | `src/library.rs` | Folder scanning, release-name parsing, Cinemeta matching |
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
+| `src/picture.rs` | The video's way from mpv to the screen |
+| `src/sharing.rs` | Other computers: running `rlex-share`, pairing, and listing what they share |
+| `share/` | `rlex-share`, the server that shares a library, in Blood |
 | `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |
@@ -200,8 +230,8 @@ accessible name, and really plays videos, so saving and resuming can be checked 
 
 ## Releasing
 
-`.github/workflows/windows-release.yml` tests, builds and publishes the Windows zip: `rlex.exe`
-and the libmpv it plays with, from [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake)
+`.github/workflows/windows-release.yml` tests, builds and publishes the Windows zip: `rlex.exe`,
+`rlex-share.exe` and the libmpv it plays with, from [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake)
 (LGPL), pinned by version and hash in the workflow. There are
 two ways to start a release, both from `main`:
 
