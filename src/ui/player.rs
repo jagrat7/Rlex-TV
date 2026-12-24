@@ -724,10 +724,15 @@ fn choice_key(kind: TrackKind, id: Option<i64>) -> String {
 }
 
 fn choice_name(tracks: &[Track], kind: TrackKind, id: Option<i64>) -> String {
-    let mut of_kind = tracks.iter().filter(|t| t.kind == kind).enumerate();
-    match of_kind.find(|(_, t)| Some(t.id) == id) {
-        Some((i, track)) => track_name(track, i + 1),
-        None => "Off".into(),
+    let of_kind: Vec<&Track> = tracks.iter().filter(|t| t.kind == kind).collect();
+    let Some(at) = of_kind.iter().position(|t| Some(t.id) == id) else {
+        return "Off".into();
+    };
+    let name = track_name(of_kind[at], at + 1);
+    let before = &of_kind[..at];
+    match before.iter().filter(|t| track_name(t, 0) == name).count() {
+        0 => name,
+        repeats => format!("{name} {}", repeats + 1),
     }
 }
 
@@ -890,5 +895,22 @@ mod tests {
         );
         assert_eq!(track_name(&track(None, Some("tlh")), 1), "TLH");
         assert_eq!(track_name(&track(None, None), 2), "Track 2");
+    }
+
+    #[test]
+    fn numbers_tracks_of_the_same_name() {
+        let tracks = [Some("eng"), Some("fre"), Some("eng"), None, None].map(|lang| Track {
+            id: 0,
+            kind: TrackKind::Audio,
+            title: None,
+            lang: lang.map(str::to_string),
+            selected: false,
+        });
+        let tracks: Vec<Track> = (1..).zip(tracks).map(|(id, t)| Track { id, ..t }).collect();
+        let names = (1..=5).map(|id| choice_name(&tracks, TrackKind::Audio, Some(id)));
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            ["English", "French", "English 2", "Track 4", "Track 5"]
+        );
     }
 }
