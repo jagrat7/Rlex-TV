@@ -156,6 +156,10 @@ jobs:
         with:
           name: release-manifest
 
+      - name: Build the sharing server
+        shell: pwsh
+        run: share/build.ps1 release
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -186,10 +190,6 @@ jobs:
             jq -r 'select(.profile.test == true).executable' | tr -d '\r')
           cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
           cargo test --release --locked player::live_tests -- --ignored
-
-      - name: Build the sharing server
-        shell: pwsh
-        run: share/build.ps1 release
 
       - name: Build
         shell: bash

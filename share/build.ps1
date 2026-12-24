@@ -20,4 +20,7 @@ if (-not (Test-Path $blood)) {
 }
 $env:BLOOD_PKG_CACHE = "$tools\pkgs"
 Push-Location $PSScriptRoot
-try { & $blood build rlex_share.main -o "$root\target\$Target\rlex-share.exe" } finally { Pop-Location }
+try {
+    & $blood pkg fetch
+    & $blood build rlex_share.main -o "$root\target\$Target\rlex-share.exe"
+} finally { Pop-Location }

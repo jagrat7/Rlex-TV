@@ -21,4 +21,5 @@ if [ ! -x "$blood" ]; then
   sh "$HOME/install.sh" --version "$version" --root "$HOME/.blood"
 fi
 cd "$here"
+"$blood" pkg fetch
 "$blood" build rlex_share.main -o "$out/rlex-share"
