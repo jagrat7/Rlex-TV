@@ -31,12 +31,13 @@ jobs:
       - name: Drive it
         run: |
           Xvfb :99 -screen 0 1280x800x24 & sleep 2
-          export DISPLAY=:99 PULSE_SERVER=unix:/tmp/pulse.sock
+          export DISPLAY=:99
           openbox &
-          pulseaudio --start --exit-idle-time=-1 --load="module-null-sink sink_name=out" \
+          # A speaker that only records. PulseAudio won't start with PULSE_SERVER already set.
+          pulseaudio -n --daemonize=yes --exit-idle-time=-1 --load="module-null-sink sink_name=out" \
             --load="module-native-protocol-unix socket=/tmp/pulse.sock auth-anonymous=1"
-          sleep 2
-          pactl set-default-sink out
+          export PULSE_SERVER=unix:/tmp/pulse.sock
+          pactl info
           prototypes/blood-player/check.py x11
       - if: always()
         uses: actions/upload-artifact@v4

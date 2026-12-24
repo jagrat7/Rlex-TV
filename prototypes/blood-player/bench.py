@@ -4,7 +4,7 @@
   cargo build --release && prototypes/blood-player/build.sh && prototypes/blood-player/bench.py
 
 Each run opens a fresh desktop and plays the same 60 fps clip, filling the window, on the Intel
-GPU. CPU and memory come from /proc. Frames are the window's commits to the compositor, counted in
+GPU (BENCH_DRIVER names another Vulkan driver file, BENCH_FILM another video). CPU and memory come from /proc. Frames are the window's commits to the compositor, counted in
 a run of their own (WAYLAND_DEBUG) so the logging doesn't weigh on the CPU figures.
 """
 
@@ -33,12 +33,14 @@ V.build = lambda: None
 FIXTURES = V.fixtures
 EPISODE = V.RUN / "library/TV/Zorbl Quux/Season 1/Zorbl.Quux.S01E01.mkv"
 DRIVERS = sorted(Path("/usr/share/vulkan/icd.d").glob("intel_icd*.json"))
-GPU = {"VK_DRIVER_FILES": ":".join(map(str, DRIVERS))}
+GPU = {"VK_DRIVER_FILES": os.environ.get("BENCH_DRIVER", ":".join(map(str, DRIVERS)))}
 SETTLE_SECONDS = 10
 SIZES = {"1080p": (1920, 1080), "4K": (3840, 2160)}
 
 
 def clip(name):
+    if film := os.environ.get("BENCH_FILM"):
+        return Path(film)
     path = OUT / f"{name}.mkv"
     if not path.exists():
         w, h = SIZES[name]
