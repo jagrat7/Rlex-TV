@@ -82,7 +82,8 @@ handful of people.
 
 Rlex plays everything itself with [libmpv](https://mpv.io), loaded into its own process: files,
 stream URLs, and torrents, which come from `http://127.0.0.1:<port>/torrents/…` (read-only, on
-localhost only). libmpv decodes, on the GPU where it can, and hands each picture to Rune to draw.
+localhost only). libmpv decodes, on the GPU where it can, and draws each picture into memory the
+GPU shows it from.
 It ignores your own mpv config.
 
 | Key | Does |
@@ -161,6 +162,7 @@ directly. Addons with catalogs also get rows on the home page.
 | `src/library.rs` | Folder scanning, release-name parsing, Cinemeta matching |
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
+| `src/picture.rs` | The video's way from mpv to the screen |
 | `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |

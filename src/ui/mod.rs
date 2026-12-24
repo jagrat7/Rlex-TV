@@ -65,7 +65,9 @@ pub fn run() {
     if !args.iter().any(|a| a == "--scroll-bars") {
         args.extend(["--scroll-bars".into(), "always".into()]);
     }
-    let mut app = rune::App::new(spec).args(args);
+    let mut app = rune::App::new(spec)
+        .args(args)
+        .compositor(crate::picture::Screen::default());
     let handle = app.handle();
     let full = player::add_full(&mut app, Bg::new(handle.clone()));
     let ready = handle.clone();

@@ -30,6 +30,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 url = "2"
 urlencoding = "2"
 walkdir = "2"
+# The version Rune draws with, to draw video in its windows.
+wgpu = { version = "30", default-features = false }
 
 # Keeps the screen on while a video plays.
 [target.'cfg(target_os = "linux")'.dependencies]
