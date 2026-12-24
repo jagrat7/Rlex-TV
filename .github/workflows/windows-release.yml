@@ -170,9 +170,6 @@ jobs:
           curl -fsSLo libmpv.7z "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/$TAG/$FILE"
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
-          # Rlex loads it from the folder its exe is in; for the tests, that's deps.
-          mkdir -p target/release/deps
-          cp libmpv/libmpv-2.dll target/release/deps/
 
       # --release shares its compiled dependencies with the build below.
       - name: Test
@@ -181,7 +178,12 @@ jobs:
 
       - name: Test playback with libmpv
         shell: bash
-        run: cargo test --release --locked player::live_tests -- --ignored
+        run: |
+          # Rlex loads libmpv from the folder its exe is in, and Cargo picks the test exe's.
+          exe=$(cargo test --release --locked --no-run --message-format=json |
+            jq -r 'select(.profile.test == true).executable' | tr -d '\r')
+          cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
+          cargo test --release --locked player::live_tests -- --ignored
 
       - name: Build
         shell: bash
