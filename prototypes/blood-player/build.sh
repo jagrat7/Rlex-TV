@@ -1,5 +1,5 @@
 #!/bin/sh
-# PROTOTYPE: builds target/blood-player/blood-player (Linux x86-64). Everything it downloads,
+# PROTOTYPE: builds blood-player and blood-fetch in target/blood-player (Linux x86-64). Everything it downloads,
 # Blood's compiler included, stays in target/blood-player. Needs clang 19+, git, curl, unzip,
 # mpv, and the libraries Blood's `ui` lists: Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig.
 set -eu
@@ -33,5 +33,8 @@ chmod +x "$out/cc"
 # Blood 0.0.22 refuses to compile `ui` for packages outside its repository, so build in there.
 mkdir -p "$out/blood/apps/blood_player"
 cp "$here/package.blood" "$here/main.blood" "$here/video.c" "$out/blood/apps/blood_player/"
+rm -rf "$out/blood/apps/blood_fetch"
+cp -r "$here/fetch" "$out/blood/apps/blood_fetch"
 cd "$out/blood"
 BLOOD_CC="$out/cc" "$blood" build blood_player.main -o "$out/blood-player"
+BLOOD_CC="${CC:-clang}" "$blood" build blood_fetch.main -o "$out/blood-fetch"

@@ -1,4 +1,4 @@
-# PROTOTYPE: builds target\blood-player\blood-player.exe (Windows x86-64), as build.sh does on
+# PROTOTYPE: builds blood-player.exe and blood-fetch.exe in target\blood-player (Windows x86-64), as build.sh does on
 # Linux. Needs PowerShell 7, git, 7-Zip, clang 19+ with lld-link, and Visual Studio's C++ tools.
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
@@ -21,6 +21,9 @@ if (-not (Test-Path $blood)) {
 $app = "$out\blood\apps\blood_player"
 New-Item -ItemType Directory -Force $app | Out-Null
 Copy-Item "$PSScriptRoot\package.blood", "$PSScriptRoot\main.blood", "$PSScriptRoot\video.c" $app
+$fetch = "$out\blood\apps\blood_fetch"
+New-Item -ItemType Directory -Force $fetch | Out-Null
+Copy-Item "$PSScriptRoot\fetch\*" $fetch
 if (-not (Test-Path "$app\libmpv\mpv.lib")) {
     Invoke-WebRequest $mpv -OutFile "$out\libmpv.7z"
     if ((Get-FileHash "$out\libmpv.7z").Hash -ne $mpvSha) { throw "libmpv's hash is wrong" }
@@ -29,4 +32,7 @@ if (-not (Test-Path "$app\libmpv\mpv.lib")) {
     Copy-Item "$app\libmpv\libmpv-2.dll" $out
 }
 Push-Location "$out\blood"
-try { & $blood build blood_player.main -o "$out\blood-player.exe" } finally { Pop-Location }
+try {
+    & $blood build blood_player.main -o "$out\blood-player.exe"
+    & $blood build blood_fetch.main -o "$out\blood-fetch.exe"
+} finally { Pop-Location }

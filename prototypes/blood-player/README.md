@@ -1,16 +1,18 @@
 # Prototype: Rlex's player in Blood
 
 Throwaway. It answers one question: can [Blood](https://github.com/anomalyco/blood) 0.0.22 play
-video on Linux as well as Rlex does today?
+video on Linux and Windows as well as Rlex does today?
 
 ```sh
 cargo build --release
 prototypes/blood-player/build.sh     # downloads Blood into target/blood-player
 prototypes/blood-player/bench.py     # about 20 minutes, on a hidden desktop
+prototypes/blood-player/check.py wayland   # does every control work? Also x11 and windows
 target/blood-player/blood-player VIDEO
 ```
 
-Space pauses, ← → skip ten seconds, Esc quits. That's all it does.
+On Windows, build with `build.ps1`. Space pauses, ← → skip ten seconds, F fills the screen, Esc
+quits. That's all it does.
 
 ## Answer
 
@@ -33,4 +35,23 @@ Intel UHD 630 (i7-8750H):
   before a video plays. The Blood window only plays a video.
 - **Blood 0.0.22 can't build its own `ui` library on Linux from an ordinary project.** `build.sh`
   works around it by building inside Blood's repository.
-- **Not tried:** other graphics chips, Windows, real films, sound, HDR, and everything else Rlex does.
+- **It depends on the graphics chip.** On an NVIDIA Quadro P3200 both show all 60 frames at 4K. On a
+  real film (Big Buck Bunny, 4K 60 fps) the Intel chip gives 32 for Rlex and 51 for Blood. One run
+  each.
+
+## Does it work?
+
+`check.py` drives the real window: picture, pause, skip, resize, full screen, quitting, the end of
+a video, and a broken file. `.github/workflows/blood-prototype.yml` runs it on clean machines.
+
+| | Result |
+| --- | --- |
+| Arch, Wayland, Intel and NVIDIA | All pass |
+| Ubuntu 24.04, X11, no graphics chip | All pass, sound included |
+| Windows Server 2025, no graphics chip | All pass; there's no sound device to check |
+
+**What would block a rewrite: Blood can't reach Cinemeta**, where Rlex gets its titles and catalogs.
+Cinemeta only accepts TLS 1.2 and Blood only speaks 1.3 (`fetch/` shows it). OMDb, Wikidata and the
+poster server work. Getting round it means calling a C library such as libcurl.
+
+**Not tried:** speed on Windows, sound on Windows, HDR, and everything else Rlex does.

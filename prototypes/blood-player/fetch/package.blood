@@ -1,0 +1,9 @@
+/// PROTOTYPE: can Blood reach the web services Rlex uses?
+Package {
+    name: "blood_fetch"
+    entry: "blood_fetch.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
