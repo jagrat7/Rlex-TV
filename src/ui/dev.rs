@@ -10,7 +10,7 @@
 //! and waits in `poll` for network answers, so what it shows is what a
 //! window would a moment after launch.
 
-use super::{App, DetailTarget, Page};
+use super::{App, DetailTarget, Page, play};
 
 /// A scene: its name, and what it does to the state a launch starts with.
 type Scene = (&'static str, fn(&mut App));
@@ -41,6 +41,10 @@ pub const SCENES: &[Scene] = &[
     ("remove", |s| {
         s.nav.page = Page::Downloads;
         s.downloads.confirm = Some((0, "Big Buck Bunny".into()));
+    }),
+    ("player", |s| {
+        let item = play::play_item(&target("movie", "local:clip", "Test clip"), None);
+        s.launch("assets/test/clip.mkv".into(), item);
     }),
     ("toasts", |s| {
         s.toast_success("Added Example Source");

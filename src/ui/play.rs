@@ -1,5 +1,5 @@
 //! Playback: start a title or episode without choosing a source, or a
-//! chosen file or stream, in the desktop's default player.
+//! chosen file or stream, in Rlex's own player.
 //!
 //! The pick is the best copy on this computer, then the first direct (URL)
 //! stream a source offers, then the first torrent. A series without a chosen
@@ -8,12 +8,11 @@
 
 use anyhow::anyhow;
 use futures::FutureExt as _;
-use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::{App, Bg, DetailTarget};
+use super::{App, DetailTarget};
 use crate::addons::{Meta, Video};
 use crate::library::{LocalFile, LocalVideo};
-use crate::player::{self, Launch, Progress};
+use crate::player::{Launch, Player};
 use crate::state::{EngineStart, FoundStream, StreamResults};
 use crate::watch::{PlayItem, WatchEntry, WatchState};
 
@@ -171,31 +170,28 @@ impl App {
         start
     }
 
-    /// Opens `target` in the default player, resuming where the history
-    /// says, and records progress as the player reports it.
-    fn launch(&mut self, target: String, item: PlayItem) {
-        let start = self.core.watch.resume_position(&item.video_id);
+    /// Opens `target` in the player, resuming where the history says.
+    pub(super) fn launch(&mut self, target: String, item: PlayItem) {
+        let (volume, muted) = self.sound;
+        let launch = Launch {
+            target,
+            start: self.core.watch.resume_position(&item.video_id),
+            volume,
+            muted,
+        };
         self.core.watch.started(&item);
         self.core.save_watch();
-        let title = match &item.episode_label {
-            Some(label) => format!("{} — {label}", item.name),
-            None => item.name.clone(),
-        };
         let bg = self.bg.clone();
-        self.bg.run(
-            player::play(Launch {
-                target,
-                title,
-                start,
-            }),
-            move |s, started, _| {
+        let changed = move || bg.update(|s, tx| s.player_changed(tx));
+        let open =
+            async { tokio::task::spawn_blocking(move || Player::open(&launch, changed)).await? };
+        self.bg.run(open, move |s, opened, tx| match opened {
+            Ok(player) => {
                 s.starting = None;
-                match started {
-                    Ok(progress) => follow(bg, item, progress),
-                    Err(err) => s.toast_error(format!("Couldn't play: {err:#}")),
-                }
-            },
-        );
+                s.show_player(player, item, tx);
+            }
+            Err(err) => s.play_failed(err),
+        });
     }
 
     /// A file of an unmatched title, found by its video id.
@@ -239,19 +235,6 @@ impl App {
         let item = local_item(target, video);
         self.launch(file.path.to_string_lossy().into_owned(), item);
     }
-}
-
-/// Records what the player reports until it closes.
-fn follow(bg: Bg, item: PlayItem, mut progress: UnboundedReceiver<Progress>) {
-    crate::runtime::get().spawn(async move {
-        while let Some(Progress::Position { position, duration }) = progress.recv().await {
-            let item = item.clone();
-            bg.update(move |s, _| {
-                s.core.watch.record(&item, position, duration);
-                s.core.save_watch();
-            });
-        }
-    });
 }
 
 /// The first stream worth playing without asking: direct links start

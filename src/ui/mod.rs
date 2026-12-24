@@ -1,6 +1,6 @@
 //! The Rune interface: a top bar over one page at a time (Home, Library,
 //! Downloads, Search, Settings), a title's details in a sheet over the page,
-//! and toasts.
+//! the player over all of it, and toasts.
 //!
 //! One [`App`] holds everything. Views read it and build elements;
 //! handlers change it, and the view runs again. Pages ask for navigation and
@@ -17,6 +17,7 @@ mod icons;
 mod images;
 mod library;
 mod play;
+mod player;
 mod poster;
 mod ratings;
 mod scroll;
@@ -35,7 +36,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Live, PointerButton, Tx, Waker, el};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Live, OverlayHandle, PointerButton, Tx, Waker, el};
 
 pub use bg::Bg;
 use detail::Detail;
@@ -44,6 +45,7 @@ use strip::Strips;
 use toast::Toasts;
 
 use crate::addons::Meta;
+use crate::awake::Awake;
 use crate::library::LibraryTitle;
 use crate::state::Core;
 use crate::watch::{PlayItem, WatchEntry};
@@ -63,11 +65,13 @@ pub fn run() {
     if !args.iter().any(|a| a == "--scroll-bars") {
         args.extend(["--scroll-bars".into(), "always".into()]);
     }
-    let app = rune::App::new(spec).args(args);
+    let mut app = rune::App::new(spec).args(args);
     let handle = app.handle();
+    let full = player::add_full(&mut app, Bg::new(handle.clone()));
     let ready = handle.clone();
     app.init(move || {
         let mut app = App::new(Bg::new(handle));
+        app.full = Some(full);
         // A headless render starts loading straight away and waits for it in
         // `poll`; a window waits for its first frame.
         if rune::is_headless() {
@@ -77,7 +81,9 @@ pub fn run() {
         app
     })
     .on_ready(move |_| ready.update(|s, _| s.start(true)))
+    .on_close(|s, tx| s.close_player(tx))
     .run();
+    crate::player::finish();
 }
 
 /// The pages the top bar switches between.
@@ -217,6 +223,10 @@ pub struct App {
     pub toasts: Toasts,
     /// The title, video, file or stream whose player is starting.
     pub starting: Option<String>,
+    pub player: Option<player::Screen>,
+    pub full: Option<OverlayHandle<player::Full>>,
+    pub awake: Option<Awake>,
+    pub sound: (f64, bool),
     /// How solid the top bar is: clear over the top of a page, solid once it
     /// scrolls. Pages set it as they scroll, without running the view.
     pub bar: Live<f32>,
@@ -251,6 +261,10 @@ impl App {
             downloads: downloads::Downloads::default(),
             toasts: Toasts::default(),
             starting: None,
+            player: None,
+            full: None,
+            awake: None,
+            sound: (100.0, false),
             bar: Live::new(0.0),
             scrolled: Rc::default(),
             next_id: 0,
@@ -331,6 +345,14 @@ impl App {
         }
     }
 
+    fn restore_scroll(&self, tx: &mut Tx) {
+        let page = self.nav.page;
+        tx.scroll_to_instant(page.key(), 0.0, self.scrolled[page as usize].get());
+        if let Some(detail) = self.nav.details.last() {
+            tx.scroll_to_instant(detail.scroll_key(), 0.0, detail.scrolled.get());
+        }
+    }
+
     pub fn can_go_back(&self) -> bool {
         !self.nav.details.is_empty() || !self.nav.parked.is_empty()
     }
@@ -359,6 +381,20 @@ pub fn scroller(s: &App, page: Page, content: El) -> El {
 }
 
 fn view(s: &App, cx: &mut Cx<App>) -> El {
+    if let Some(screen) = &s.player {
+        return el()
+            .key("app")
+            .w_full()
+            .h_full()
+            .role("application")
+            .on_window_focus(|s: &mut App, focused, tx| {
+                if !focused {
+                    s.leave_full(tx);
+                }
+            })
+            .child(player::view(screen, cx))
+            .child(toast::stack(s));
+    }
     let page = match s.nav.page {
         Page::Home => home::page(s, cx),
         Page::Library => library::page(s, cx),
@@ -394,16 +430,21 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if rune::is_headless() {
         s.bg.settle(Duration::from_secs(8));
         s.search.settle(Duration::from_secs(8));
+        s.settle_player(Duration::from_secs(8));
     }
     let mut changed = s.strips.take_dirty();
     changed |= s.search.land();
     changed |= s.toasts.tick(clock, tx);
     changed |= s.refresh_downloads(clock, tx);
+    changed |= s.tick_player(clock, tx);
     s.images.trim();
     changed
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.player.is_some() {
+        return player::on_key(s, ev, tx);
+    }
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
     match &ev.key {
         Key::Escape if s.can_go_back() => {

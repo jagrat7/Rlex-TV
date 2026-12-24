@@ -41,11 +41,6 @@ pub fn data_dir() -> PathBuf {
         .join("rlex")
 }
 
-/// Per-session sockets live here (mpv IPC).
-pub fn runtime_dir() -> PathBuf {
-    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir)
-}
-
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
