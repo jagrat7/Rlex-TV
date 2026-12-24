@@ -3,8 +3,9 @@
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-use super::{Action, App, Bg, DetailTarget, Load, Page, on_key, view};
+use super::{Action, App, Bg, DetailTarget, Load, Page, on_key, play, poll, view};
 use crate::addons::Meta;
+use crate::player::{Player, Status, Track, TrackKind};
 use crate::state::Core;
 
 fn runtime() -> Runtime<App> {
@@ -15,6 +16,7 @@ fn runtime() -> Runtime<App> {
         Env::new(true, 1.0),
     );
     rt.on_key = Some(on_key);
+    rt.poll = Some(poll);
     rt.frame(0.0);
     rt
 }
@@ -112,4 +114,235 @@ fn every_page_builds_with_nothing_loaded() {
         settle(&mut rt);
         assert!(rt.find(page.key()).is_some(), "{page:?} shows");
     }
+}
+
+fn playing() -> Runtime<App> {
+    let mut rt = runtime();
+    rt.update(|s, tx| {
+        s.open_detail(local("One"));
+        let player = Player::silent(Status {
+            position: 100.0,
+            duration: 600.0,
+            volume: 50.0,
+            tracks: [(TrackKind::Audio, 1, true), (TrackKind::Sub, 1, false)]
+                .map(|(kind, id, selected)| Track {
+                    id,
+                    kind,
+                    title: None,
+                    lang: Some("eng".into()),
+                    selected,
+                })
+                .into(),
+            ..Status::default()
+        });
+        s.show_player(player, play::play_item(&local("One"), None), tx);
+    });
+    settle(&mut rt);
+    assert_eq!(sent(&rt), ["set sub-pos 85"]);
+    rt
+}
+
+fn sent(rt: &Runtime<App>) -> Vec<String> {
+    rt.state.player.as_ref().unwrap().player.sent()
+}
+
+fn press(rt: &mut Runtime<App>, path: &str) {
+    let (x, y) = rt
+        .find(path)
+        .unwrap_or_else(|| panic!("{path} is on screen"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+#[test]
+fn keys_drive_the_player_and_not_the_page() {
+    let mut rt = playing();
+    for (pressed, command) in [
+        (Key::Text(" ".into()), "cycle pause"),
+        (Key::Right, "seek 10.00 relative+exact"),
+        (Key::Left, "seek -10.00 relative+exact"),
+        (Key::Up, "set volume 55"),
+        (Key::Text("m".into()), "set mute yes"),
+    ] {
+        key(&mut rt, pressed);
+        assert_eq!(sent(&rt), [command]);
+    }
+    key(&mut rt, Key::Text("d".into()));
+    assert!(sent(&rt).is_empty());
+    assert_eq!(rt.state.nav.page, Page::Home);
+}
+
+#[test]
+fn escape_leaves_the_player_where_it_started_and_keeps_your_place() {
+    let mut rt = playing();
+    key(&mut rt, Key::Text("c".into()));
+    assert!(rt.find("tracks").is_some());
+    key(&mut rt, Key::Escape);
+    assert!(rt.find("tracks").is_none());
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| status.position = 103.0);
+        s.player_changed(tx);
+    });
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.player.is_none());
+    assert_eq!(rt.state.nav.details.len(), 1);
+    let id = local("One").id;
+    assert_eq!(rt.state.core.watch.resume_position(&id), Some(103.0));
+}
+
+#[test]
+fn the_position_is_saved_every_few_seconds() {
+    let mut rt = playing();
+    let id = local("One").id;
+    for (position, saved) in [(103.0, None), (105.0, Some(105.0)), (108.0, Some(105.0))] {
+        rt.update(move |s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| status.position = position);
+            s.player_changed(tx);
+        });
+        assert_eq!(rt.state.core.watch.resume_position(&id), saved);
+    }
+}
+
+#[test]
+fn a_video_that_ends_closes_and_one_that_fails_says_why() {
+    for (ended, toasts) in [(Ok(()), false), (Err("it's offline.".to_string()), true)] {
+        let mut rt = playing();
+        rt.update(move |s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| {
+                status.position = 599.0;
+                status.ended = Some(ended);
+            });
+            s.player_changed(tx);
+        });
+        settle(&mut rt);
+        assert!(rt.state.player.is_none());
+        assert_eq!(rt.find("toast-2").is_some(), toasts);
+        assert!(rt.state.core.watch.get(&local("One").id).unwrap().watched);
+    }
+}
+
+#[test]
+fn controls_go_when_the_mouse_rests_and_stay_while_paused() {
+    let mut rt = playing();
+    let rest = |rt: &mut Runtime<App>| {
+        for _ in 0..300 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    assert!(rt.find("player-bottom").is_some());
+    rest(&mut rt);
+    assert!(rt.find("player-bottom").is_none());
+    assert_eq!(sent(&rt), ["set sub-pos 100"]);
+    rt.pointer_move(400.0, 300.0);
+    settle(&mut rt);
+    assert!(rt.find("player-bottom").is_some());
+    assert_eq!(sent(&rt), ["set sub-pos 85"]);
+
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| status.paused = true);
+        s.player_changed(tx);
+    });
+    rest(&mut rt);
+    assert!(rt.find("player-bottom").is_some());
+}
+
+#[test]
+fn the_mouse_seeks_pauses_and_picks_tracks() {
+    let mut rt = playing();
+    press(&mut rt, "seek");
+    assert_eq!(sent(&rt), ["seek 300.00 absolute+exact"]);
+    press(&mut rt, "Mute (M)");
+    assert_eq!(sent(&rt), ["set mute yes"]);
+    key(&mut rt, Key::Text(" ".into()));
+    assert_eq!(sent(&rt), ["cycle pause"]);
+    press(&mut rt, "Audio and subtitles (C)");
+    press(&mut rt, "track-Sub-Some(1)");
+    assert_eq!(sent(&rt), ["set sid 1"]);
+}
+
+#[test]
+fn keys_pick_a_track() {
+    let mut rt = playing();
+    key(&mut rt, Key::Text("c".into()));
+    for pressed in [
+        Key::Down,
+        Key::Tab,
+        Key::Down,
+        Key::Down,
+        Key::Up,
+        Key::Enter,
+    ] {
+        key(&mut rt, pressed);
+    }
+    assert_eq!(sent(&rt), ["set sid no"]);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt), ["set sid 1"]);
+}
+
+#[test]
+fn a_refused_seek_keeps_the_place_you_were_at() {
+    let mut rt = playing();
+    let id = local("One").id;
+    press(&mut rt, "seek");
+    assert_eq!(rt.state.core.watch.resume_position(&id), None);
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    key(&mut rt, Key::Escape);
+    let entry = rt.state.core.watch.get(&id);
+    assert!(entry.is_none_or(|e| e.position <= 100.0 && !e.watched));
+}
+
+#[test]
+fn rewinding_to_the_start_forgets_the_old_place() {
+    let mut rt = playing();
+    let id = local("One").id;
+    for position in [110.0, 0.0] {
+        rt.update(move |s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| status.position = position);
+            s.player_changed(tx);
+        });
+    }
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.core.watch.get(&id).unwrap().position, 0.0);
+}
+
+#[test]
+fn a_long_track_list_scrolls_to_the_highlighted_one() {
+    let mut rt = playing();
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| {
+            let sub = status.tracks[1].clone();
+            status
+                .tracks
+                .extend((2..=18).map(|id| Track { id, ..sub.clone() }));
+        });
+        s.player_changed(tx);
+    });
+    key(&mut rt, Key::Text("c".into()));
+    let inside = |rt: &Runtime<App>, row: &str| {
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
+            found.unwrap_or_else(|| panic!("{key} is built")).rect
+        };
+        let ([_, top, _, height], [_, y, _, h]) = (rect("tracks"), rect(row));
+        y >= top && y + h <= top + height
+    };
+    assert!(!inside(&rt, "track-Sub-Some(18)"));
+    for _ in 0..20 {
+        key(&mut rt, Key::Down);
+    }
+    assert!(inside(&rt, "track-Sub-Some(18)"));
+    assert!(!inside(&rt, "track-Sub-None"));
+    key(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt), ["set sid 18"]);
 }

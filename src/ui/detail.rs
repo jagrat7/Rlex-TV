@@ -3,6 +3,9 @@
 //! episode). The page stays where it was underneath; Esc or a click outside
 //! goes back. "More like this" opens another sheet on top.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use rune::{Color, Cx, El, SurfaceFit, Transition, Tx, col, el, row, text};
 
 use super::format::{fmt_runtime, fmt_time_left, short_episode};
@@ -37,6 +40,7 @@ pub struct Detail {
     pub similar: Option<Load<Vec<Meta>>>,
     /// An episode to fold out as soon as the metadata arrives.
     pub preselect: Option<String>,
+    pub scrolled: Rc<Cell<f32>>,
 }
 
 /// Where the title's metadata stands. Local-only titles never load any.
@@ -48,6 +52,10 @@ pub enum Info {
 }
 
 impl Detail {
+    pub fn scroll_key(&self) -> String {
+        format!("detail-{}", self.id)
+    }
+
     pub fn meta(&self) -> Option<&Meta> {
         match &self.info {
             Info::Ready(meta) => Some(meta),
@@ -100,6 +108,7 @@ impl App {
             show_sources: false,
             similar: None,
             preselect: None,
+            scrolled: Rc::default(),
         });
     }
 
@@ -288,6 +297,7 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
         content = content.child(about.px(space::PAGE).pt(space::SECTION));
     }
 
+    let scrolled = d.scrolled.clone();
     let radii = [16.0, 16.0, 0.0, 0.0];
     let mut panel = el()
         .key(format!("sheet-{}", d.id))
@@ -309,9 +319,9 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
                 .springs(rune::SpringPair::new(motion::PANEL, motion::QUICK)),
         )
         .child(super::scroll::scroll_area(
-            &format!("detail-{}", d.id),
+            &d.scroll_key(),
             content.pb(64.0),
-            |_| {},
+            move |at| scrolled.set(at.offset[1]),
         ))
         .child(
             Button::icon(&icons::CLOSE, "Close")

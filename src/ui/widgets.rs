@@ -29,11 +29,11 @@ pub enum Size {
     Large,
 }
 
-type Handler = Box<dyn Fn(&mut App, &mut Tx)>;
+type Handler<S> = Box<dyn Fn(&mut S, &mut Tx)>;
 
 /// A button: an optional icon and label, a variant and a size. Busy swaps
 /// the icon for a spinner; disabled dims it and drops its handler.
-pub struct Button {
+pub struct Button<S = App> {
     label: Option<String>,
     icon: Option<&'static Icon>,
     variant: Variant,
@@ -44,10 +44,10 @@ pub struct Button {
     help: Option<String>,
     key: Option<String>,
     ink: Option<Color>,
-    on_press: Option<Handler>,
+    on_press: Option<Handler<S>>,
 }
 
-impl Button {
+impl<S: 'static> Button<S> {
     pub fn new(label: impl Into<String>) -> Self {
         Self::bare(Some(label.into()), None)
     }
@@ -113,7 +113,7 @@ impl Button {
         self.key = Some(key.into());
         self
     }
-    pub fn on_press(mut self, f: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
+    pub fn on_press(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.on_press = Some(Box::new(f));
         self
     }

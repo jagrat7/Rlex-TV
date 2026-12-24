@@ -4269,6 +4269,7 @@ dependencies = [
  "env_logger",
  "futures",
  "image",
+ "libloading",
  "librqbit",
  "librqbit-dualstack-sockets",
  "log",

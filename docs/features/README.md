@@ -35,7 +35,7 @@ Each file has a title, one paragraph on what the user sees, then four sections i
 ## Features
 
 - [Library](./library.md): folders, scanning, matching, copies of one video.
-- [Playback and progress](./playback.md): the default player, resume, watched marks.
+- [Playback and progress](./playback.md): the player, its controls, resume, watched marks.
 - [Browse and search](./browse-and-search.md): Home, title details, search.
 - [Sources](./sources.md): adding a Stremio addon, its catalogs and streams.
 - [Downloads](./downloads.md): the torrent list and removing a download.

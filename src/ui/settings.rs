@@ -118,8 +118,11 @@ impl App {
 }
 
 pub fn page(s: &App, _: &mut Cx<App>) -> El {
-    scroller(s, Page::Settings,
-        col().key("settings")
+    scroller(
+        s,
+        Page::Settings,
+        col()
+            .key("settings")
             .w_full()
             .max_w(840.0)
             .px(space::PAGE)
@@ -131,18 +134,23 @@ pub fn page(s: &App, _: &mut Cx<App>) -> El {
             .child(sources(s))
             .child(ratings(s))
             .child(section(
-                "Playback",
-                muted("Videos open in your desktop's default video app. Rlex follows the player and keeps your place, so you can resume later."),
-            ))
-            .child(section(
                 "Downloads",
-                col().gap(6.0)
-                    .child(muted("Torrent streams are saved to this folder while they play."))
+                col()
+                    .gap(6.0)
+                    .child(muted(
+                        "Torrent streams are saved to this folder while they play.",
+                    ))
                     .child(
-                        text(s.core.settings.download_dir().to_string_lossy().into_owned())
-                            .font(ty::MONO)
-                            .color(t().text)
-                            .selectable(true),
+                        text(
+                            s.core
+                                .settings
+                                .download_dir()
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                        .font(ty::MONO)
+                        .color(t().text)
+                        .selectable(true),
                     ),
             )),
     )

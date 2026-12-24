@@ -1,7 +1,8 @@
 //! Rlex: a lean media center. Your folders, like Plex; Stremio addons and
-//! torrent streaming, like Stremio; played in your desktop's own video player.
+//! torrent streaming, like Stremio; played right here.
 
 mod addons;
+mod awake;
 mod library;
 mod player;
 mod ratings;

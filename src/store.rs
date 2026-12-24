@@ -41,11 +41,6 @@ pub fn data_dir() -> PathBuf {
         .join("rlex")
 }
 
-/// Per-session sockets live here (mpv IPC).
-pub fn runtime_dir() -> PathBuf {
-    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir)
-}
-
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -86,7 +81,7 @@ pub fn set_read_only() {
 
 /// Writes `value` to `name` in the data folder, replacing it atomically.
 pub fn save<T: Serialize>(name: &str, value: &T) -> anyhow::Result<()> {
-    if READ_ONLY.load(Ordering::Relaxed) {
+    if cfg!(test) || READ_ONLY.load(Ordering::Relaxed) {
         return Ok(());
     }
     let dir = data_dir();
