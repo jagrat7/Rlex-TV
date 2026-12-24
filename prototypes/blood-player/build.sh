@@ -26,7 +26,7 @@ if [ ! -d "$out/wgpu" ]; then
 fi
 cat > "$out/cc" <<CC
 #!/bin/sh
-exec clang -DUI_LINUX_HAS_WGPU=1 -I"$out/wgpu/include" -L"$out/wgpu/lib" -Wl,-rpath,"$out/wgpu/lib" "\$@"
+exec ${CC:-clang} -DUI_LINUX_HAS_WGPU=1 -I"$out/wgpu/include" -L"$out/wgpu/lib" -Wl,-rpath,"$out/wgpu/lib" "\$@"
 CC
 chmod +x "$out/cc"
 

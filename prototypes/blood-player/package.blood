@@ -8,11 +8,18 @@ Package {
         Dep { name: "ui", allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["video_*", "blood_ui_image"]
+        symbols: ["video_*", "blood_ui_image", "blood_ui_post_event"]
         linux: Link {
             c_sources: ["video.c"]
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra"]
             libs: ["mpv"]
+        }
+        windows: Link {
+            c_sources: ["video.c"]
+            include_dirs: ["libmpv/include"]
+            c_flags: ["-std=c23", "-O2"]
+            libs: ["mpv"]
+            lib_dirs: ["libmpv"]
         }
     }
 }

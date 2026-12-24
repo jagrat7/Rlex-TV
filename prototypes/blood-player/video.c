@@ -2,23 +2,24 @@
 // in-memory pictures at the window's size, drawn on a thread of their own.
 #include <mpv/client.h>
 #include <mpv/render.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
+#include <threads.h>
+
+// Blood's `ui`: queues an event for the window from any thread, which wakes its loop.
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+enum { PICTURE_READY = 1000 };
 
 typedef struct { uint8_t *rgba; size_t cap; uint32_t w, h; } Picture;
 
 typedef struct {
     mpv_handle *mpv;
     mpv_render_context *render;
-    pthread_t painter;
-    pthread_mutex_t lock;
-    pthread_cond_t changed;
-    int fd;
+    thrd_t painter;
+    mtx_t lock;
+    cnd_t changed;
+    uint64_t host;
     bool due, stop, fresh;
     uint32_t w, h;
     Picture painting, newest, showing;
@@ -28,22 +29,22 @@ static Video *of(uint64_t v) { return (Video *)(uintptr_t)v; }
 
 static void picture_due(void *ctx) {
     Video *v = ctx;
-    pthread_mutex_lock(&v->lock);
+    mtx_lock(&v->lock);
     v->due = true;
-    pthread_cond_signal(&v->changed);
-    pthread_mutex_unlock(&v->lock);
+    cnd_signal(&v->changed);
+    mtx_unlock(&v->lock);
 }
 
-static void *paint(void *ctx) {
+static int paint(void *ctx) {
     Video *v = ctx;
     uint32_t drawn_w = 0, drawn_h = 0;
     for (;;) {
-        pthread_mutex_lock(&v->lock);
-        while (!v->due && !v->stop) pthread_cond_wait(&v->changed, &v->lock);
-        if (v->stop) { pthread_mutex_unlock(&v->lock); return NULL; }
+        mtx_lock(&v->lock);
+        while (!v->due && !v->stop) cnd_wait(&v->changed, &v->lock);
+        if (v->stop) { mtx_unlock(&v->lock); return 0; }
         v->due = false;
         uint32_t w = v->w, h = v->h;
-        pthread_mutex_unlock(&v->lock);
+        mtx_unlock(&v->lock);
 
         bool fresh = mpv_render_context_update(v->render) & MPV_RENDER_UPDATE_FRAME;
         if (!fresh && w == drawn_w && h == drawn_h) continue;
@@ -51,7 +52,7 @@ static void *paint(void *ctx) {
         size_t stride = (size_t)w * 4, len = stride * h;
         if (v->painting.cap < len) {
             free(v->painting.rgba);
-            v->painting.rgba = aligned_alloc(64, (len + 63) & ~(size_t)63);
+            v->painting.rgba = malloc(len);
             if (!v->painting.rgba) abort();
             v->painting.cap = len;
         }
@@ -68,35 +69,35 @@ static void *paint(void *ctx) {
         for (size_t i = 3; i < len; i += 4) v->painting.rgba[i] = 255;
         v->painting.w = w; v->painting.h = h;
 
-        pthread_mutex_lock(&v->lock);
+        mtx_lock(&v->lock);
         Picture done = v->painting; v->painting = v->newest; v->newest = done;
+        bool waiting = v->fresh;
         v->fresh = true;
-        pthread_mutex_unlock(&v->lock);
-        eventfd_write(v->fd, 1);
+        mtx_unlock(&v->lock);
+        if (!waiting) blood_ui_post_event(v->host, PICTURE_READY, 0, 0, 0);
     }
 }
 
 void video_close(uint64_t video) {
     Video *v = of(video);
-    pthread_mutex_lock(&v->lock);
+    mtx_lock(&v->lock);
     v->stop = true;
-    pthread_cond_signal(&v->changed);
-    pthread_mutex_unlock(&v->lock);
-    pthread_join(v->painter, NULL);
+    cnd_signal(&v->changed);
+    mtx_unlock(&v->lock);
+    thrd_join(v->painter, NULL);
     mpv_render_context_free(v->render);
     mpv_terminate_destroy(v->mpv);
-    close(v->fd);
     free(v->painting.rgba); free(v->newest.rgba); free(v->showing.rgba);
     free(v);
 }
 
-uint64_t video_open(const char *path) {
+uint64_t video_open(const char *path, uint64_t host) {
     Video *v = calloc(1, sizeof *v);
     if (!v) return 0;
-    pthread_mutex_init(&v->lock, NULL);
-    pthread_cond_init(&v->changed, NULL);
+    mtx_init(&v->lock, mtx_plain);
+    cnd_init(&v->changed);
     v->w = 1280; v->h = 800;
-    v->fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    v->host = host;
     v->mpv = mpv_create();
     if (!v->mpv) return 0;
     const char *options[][2] = {
@@ -110,36 +111,32 @@ uint64_t video_open(const char *path) {
     if (code >= 0) code = mpv_render_context_create(&v->render, v->mpv, params);
     if (code < 0) { fprintf(stderr, "libmpv: %s\n", mpv_error_string(code)); return 0; }
     mpv_render_context_set_update_callback(v->render, picture_due, v);
-    pthread_create(&v->painter, NULL, paint, v);
+    thrd_create(&v->painter, paint, v);
     mpv_command_async(v->mpv, 0, (const char *[]){ "loadfile", path, NULL });
     return (uint64_t)(uintptr_t)v;
 }
 
-int32_t video_fd(uint64_t video) { return of(video)->fd; }
-
 void video_size(uint64_t video, uint32_t w, uint32_t h) {
     Video *v = of(video);
-    pthread_mutex_lock(&v->lock);
+    mtx_lock(&v->lock);
     if (w && h && (w != v->w || h != v->h)) {
         v->w = w; v->h = h; v->due = true;
-        pthread_cond_signal(&v->changed);
+        cnd_signal(&v->changed);
     }
-    pthread_mutex_unlock(&v->lock);
+    mtx_unlock(&v->lock);
 }
 
 // The newest picture not taken yet, or NULL. It stays valid until the next call.
 const uint8_t *video_frame(uint64_t video, uint32_t *size, size_t n) {
     (void)n;
     Video *v = of(video);
-    eventfd_t count;
-    eventfd_read(v->fd, &count);
-    pthread_mutex_lock(&v->lock);
+    mtx_lock(&v->lock);
     bool fresh = v->fresh;
     if (fresh) {
         Picture taken = v->newest; v->newest = v->showing; v->showing = taken;
         v->fresh = false;
     }
-    pthread_mutex_unlock(&v->lock);
+    mtx_unlock(&v->lock);
     size[0] = v->showing.w; size[1] = v->showing.h;
     return fresh ? v->showing.rgba : NULL;
 }
