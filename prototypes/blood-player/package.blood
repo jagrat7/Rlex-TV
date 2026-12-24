@@ -1,0 +1,18 @@
+/// PROTOTYPE: one video in a Blood window, to compare with Rlex's own player.
+/// `build.sh` builds it inside a Blood checkout: Blood 0.0.22 refuses to compile `ui` for a
+/// package outside its own repository on Linux.
+Package {
+    name: "blood_player"
+    entry: "blood_player.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["video_*", "blood_ui_image"]
+        linux: Link {
+            c_sources: ["video.c"]
+            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra"]
+            libs: ["mpv"]
+        }
+    }
+}
