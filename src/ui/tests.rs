@@ -261,7 +261,7 @@ fn the_mouse_seeks_pauses_and_picks_tracks() {
     key(&mut rt, Key::Text(" ".into()));
     assert_eq!(sent(&rt), ["cycle pause"]);
     press(&mut rt, "Audio and subtitles (C)");
-    press(&mut rt, "Select(Sub, Some(1))");
+    press(&mut rt, "track-Sub-Some(1)");
     assert_eq!(sent(&rt), ["set sid 1"]);
 }
 
@@ -312,4 +312,37 @@ fn rewinding_to_the_start_forgets_the_old_place() {
     }
     key(&mut rt, Key::Escape);
     assert_eq!(rt.state.core.watch.get(&id).unwrap().position, 0.0);
+}
+
+#[test]
+fn a_long_track_list_scrolls_to_the_highlighted_one() {
+    let mut rt = playing();
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| {
+            let sub = status.tracks[1].clone();
+            status
+                .tracks
+                .extend((2..=18).map(|id| Track { id, ..sub.clone() }));
+        });
+        s.player_changed(tx);
+    });
+    key(&mut rt, Key::Text("c".into()));
+    let inside = |rt: &Runtime<App>, row: &str| {
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
+            found.unwrap_or_else(|| panic!("{key} is built")).rect
+        };
+        let ([_, top, _, height], [_, y, _, h]) = (rect("tracks"), rect(row));
+        y >= top && y + h <= top + height
+    };
+    assert!(!inside(&rt, "track-Sub-Some(18)"));
+    for _ in 0..20 {
+        key(&mut rt, Key::Down);
+    }
+    assert!(inside(&rt, "track-Sub-Some(18)"));
+    assert!(!inside(&rt, "track-Sub-None"));
+    key(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt), ["set sid 18"]);
 }

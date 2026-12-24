@@ -62,6 +62,12 @@ struct Opening {
     at: Option<f64>,
 }
 
+impl Screen {
+    fn highlighted(&self) -> Option<(TrackKind, Option<i64>)> {
+        choices(&self.status.tracks).get(self.menu_at?).copied()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
     Close,
@@ -225,6 +231,8 @@ impl App {
                 let count = choices(&screen.status.tracks).len() as isize;
                 let next = screen.menu_at.map_or(0, |at| at as isize + by);
                 screen.menu_at = Some(next.clamp(0, count - 1) as usize);
+                self.sync_player();
+                return self.reveal_choice(tx);
             }
             Cmd::Select(kind, id) => player.select(kind, id),
             Cmd::FullScreen => {
@@ -335,6 +343,22 @@ impl App {
         }
     }
 
+    fn reveal_choice(&self, tx: &mut Tx) {
+        let Some(screen) = &self.player else {
+            return;
+        };
+        let Some((kind, id)) = screen.highlighted() else {
+            return;
+        };
+        let row = choice_key(kind, id);
+        match &self.full {
+            Some(surface) if screen.full => {
+                surface.update(move |_, tx| tx.scroll_into_view(row));
+            }
+            _ => tx.scroll_into_view(row),
+        }
+    }
+
     fn save_position(&mut self) {
         let Some(screen) = &mut self.player else {
             return;
@@ -417,15 +441,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if screen.menu => Cmd::Menu,
         Key::Down | Key::Tab if screen.menu => Cmd::MenuMove(1),
         Key::Up if screen.menu => Cmd::MenuMove(-1),
-        Key::Enter if screen.menu => {
-            let picked = screen
-                .menu_at
-                .and_then(|at| choices(&screen.status.tracks).get(at).copied());
-            match picked {
-                Some((kind, id)) => Cmd::Select(kind, id),
-                None => return true,
-            }
-        }
+        Key::Enter if screen.menu => match screen.highlighted() {
+            Some((kind, id)) => Cmd::Select(kind, id),
+            None => return true,
+        },
         Key::Escape if screen.full => Cmd::FullScreen,
         Key::Escape => Cmd::Close,
         Key::Left => Cmd::Skip(-SKIP_SECS),
@@ -488,7 +507,7 @@ pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
         root = root.child(top::<S>(p)).child(bottom::<S>(p));
     }
     if p.controls && p.menu {
-        root = root.child(menu::<S>(&p.status.tracks, p.menu_at));
+        root = root.child(menu::<S>(&p.status.tracks, p.highlighted()));
     }
     root
 }
@@ -700,41 +719,51 @@ fn choices(tracks: &[Track]) -> Vec<(TrackKind, Option<i64>)> {
     all
 }
 
-fn menu<S: Host>(tracks: &[Track], at: Option<usize>) -> El {
-    let highlighted = at.and_then(|at| choices(tracks).get(at).copied());
-    let choice = |name: String, selected: bool, kind: TrackKind, id: Option<i64>| {
-        choice::<S>(
-            name,
-            selected,
-            highlighted == Some((kind, id)),
-            Cmd::Select(kind, id),
-        )
-    };
+fn choice_key(kind: TrackKind, id: Option<i64>) -> String {
+    format!("track-{kind:?}-{id:?}")
+}
+
+fn choice_name(tracks: &[Track], kind: TrackKind, id: Option<i64>) -> String {
+    let mut of_kind = tracks.iter().filter(|t| t.kind == kind).enumerate();
+    match of_kind.find(|(_, t)| Some(t.id) == id) {
+        Some((i, track)) => track_name(track, i + 1),
+        None => "Off".into(),
+    }
+}
+
+fn menu<S: Host>(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>) -> El {
+    const MAX_H: f32 = 360.0;
+    const PADDING: f32 = 14.0;
     let list = |title: &'static str, kind: TrackKind| {
-        let of_kind: Vec<&Track> = tracks.iter().filter(|t| t.kind == kind).collect();
-        let mut rows = col().w_full().gap(2.0);
-        if kind == TrackKind::Sub {
-            let off = !of_kind.iter().any(|t| t.selected);
-            rows = rows.child(choice("Off".into(), off, kind, None));
-        }
-        for (i, track) in of_kind.iter().enumerate() {
-            let name = track_name(track, i + 1);
-            rows = rows.child(choice(name, track.selected, kind, Some(track.id)));
-        }
+        let mut of_kind = tracks.iter().filter(|t| t.kind == kind);
+        let on = of_kind.find(|t| t.selected).map(|t| t.id);
+        let ids = choices(tracks).into_iter().filter(|(k, _)| *k == kind);
+        let rows = ids.map(|(_, id)| {
+            choice::<S>(
+                choice_name(tracks, kind, id),
+                id == on,
+                highlighted == Some((kind, id)),
+                kind,
+                id,
+            )
+        });
         col()
             .key(title)
             .w(220.0)
             .min_h(0.0)
+            .max_h(MAX_H - 2.0 * PADDING)
             .gap(8.0)
             .child(text(title).font(ty::SUBHEAD).color(t().text).px(10.0))
-            .child(rune_kit::popover::fit_scroll(rows))
+            .child(rune_kit::popover::fit_scroll(
+                col().w_full().gap(2.0).children(rows),
+            ))
     };
     let mut panel = row()
         .key("tracks")
         .pin(None, None, Some(space::PAGE), Some(112.0))
-        .max_h(360.0)
-        .padding(14.0)
-        .gap(14.0)
+        .max_h(MAX_H)
+        .padding(PADDING)
+        .gap(PADDING)
         .items_start()
         .radius(12.0)
         .fill(t().raised)
@@ -746,10 +775,26 @@ fn menu<S: Host>(tracks: &[Track], at: Option<usize>) -> El {
             panel = panel.child(list(title, kind));
         }
     }
+    // The keyboard stays with the window, so there's no focus to announce.
+    if let Some((kind, id)) = highlighted {
+        panel = panel.child(
+            el().key("highlighted")
+                .absolute(0.0, 0.0)
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
+                .label(choice_name(tracks, kind, id)),
+        );
+    }
     panel
 }
 
-fn choice<S: Host>(name: String, selected: bool, highlighted: bool, cmd: Cmd) -> El {
+fn choice<S: Host>(
+    name: String,
+    selected: bool,
+    highlighted: bool,
+    kind: TrackKind,
+    id: Option<i64>,
+) -> El {
     let th = t();
     let tick = icon(&icons::CHECK, 16.0).color(if selected {
         th.accent_hover
@@ -757,7 +802,7 @@ fn choice<S: Host>(name: String, selected: bool, highlighted: bool, cmd: Cmd) ->
         Color::TRANSPARENT
     });
     row()
-        .key(format!("{cmd:?}"))
+        .key(choice_key(kind, id))
         .w_full()
         .h(34.0)
         .px(10.0)
@@ -774,7 +819,7 @@ fn choice<S: Host>(name: String, selected: bool, highlighted: bool, cmd: Cmd) ->
         .role("menuitemradio")
         .label(name.clone())
         .checked(selected)
-        .on_press_tx(move |s: &mut S, tx| s.act(cmd, tx))
+        .on_press_tx(move |s: &mut S, tx| s.act(Cmd::Select(kind, id), tx))
         .child(tick)
         .child(
             text(name)
