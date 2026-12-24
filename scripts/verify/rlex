@@ -27,6 +27,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -44,6 +45,16 @@ TOOLS = ["sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpe
 
 def die(message):
     sys.exit(f"rlex: {message}")
+
+
+def check_run():
+    """/tmp is shared: only a folder this user made privately is trusted."""
+    if not NAME.replace("-", "").replace("_", "").isalnum():
+        die("RLEX_VERIFY is letters, digits, - and _ only")
+    if RUN.is_symlink() or RUN.exists():
+        info = RUN.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            die(f"{RUN} isn't a private folder of yours; not using it")
 
 
 def state():
@@ -66,7 +77,7 @@ def app_env(**more):
 
 
 def owned():
-    """Every process of this instance, found by its private runtime folder."""
+    """Every process of this instance and its arguments, found by its private runtime folder."""
     mark = f"XDG_RUNTIME_DIR={RUN}/run".encode()
     # Sway's file capabilities hide its environment, so it's known by its config.
     sway = [b"sway", b"-c", f"{RUN}/sway.conf".encode()]
@@ -78,7 +89,7 @@ def owned():
         except OSError:
             continue
         if mine and args[0] and int(proc.name) != os.getpid():
-            found[int(proc.name)] = " ".join(a.decode(errors="replace") for a in args).strip()
+            found[int(proc.name)] = [a.decode(errors="replace") for a in args if a]
     return found
 
 
@@ -102,7 +113,7 @@ def build():
     cargo = shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
     if not Path(cargo).exists():
         die("cargo not found; install Rust with rustup")
-    subprocess.run([cargo, "build", "--locked"], cwd=REPO, check=True)
+    subprocess.run([cargo, "build", "--locked", "--target-dir", str(REPO / "target")], cwd=REPO, check=True)
 
 
 def fixtures(port):
@@ -147,9 +158,9 @@ def up(args):
     build()
     evidence = REPO / "target/verify" / f"{time.strftime('%Y%m%d-%H%M%S')}-{NAME}"
     evidence.mkdir(parents=True)
+    RUN.mkdir(mode=0o700)
     for name in ("home", "data/rlex", "config", "cache", "run", "library"):
         (RUN / name).mkdir(parents=True)
-    RUN.chmod(0o700)
     (RUN / "run").chmod(0o700)
     try:
         start(args, evidence)
@@ -299,8 +310,7 @@ def doctor(_):
     newest = max(p.stat().st_mtime_ns for p in sources)
     built = BIN.stat().st_mtime_ns if BIN.exists() else 0
     check(built == st["built"] and newest <= built, "runs the current source (if not: `down`, then `up`)")
-    names = [e["name"] for e in elements()]
-    check("My Library" in names, "window answers")
+    check(any(e["role"] == "frame" for e in elements()), "window answers")
     try:
         with socket.create_connection(("127.0.0.1", st["port"]), 2):
             served = True
@@ -316,6 +326,9 @@ def doctor(_):
 
 def elements():
     """The window's accessibility tree, as a flat list in tree order."""
+    # These would outrank the private session's own accessibility bus.
+    for name in ("AT_SPI_BUS_ADDRESS", "AT_SPI_DISPLAY"):
+        os.environ.pop(name, None)
     os.environ.update(state()["env"])
     import gi
     gi.require_version("Atspi", "2.0")
@@ -384,10 +397,10 @@ def data(args):
 
 
 def player(args):
-    playing = {pid: line for pid, line in owned().items() if line.startswith("mpv ")}
+    playing = {pid: args for pid, args in owned().items() if Path(args[0]).name == "mpv"}
     if not playing:
         die("no player is open")
-    print("\n".join(playing.values()))
+    print("\n".join(" ".join(a) for a in playing.values()))
     if args.quit:
         for pid in playing:
             os.kill(pid, signal.SIGTERM)
@@ -536,6 +549,7 @@ def main():
     command("restart", restart)
     command("down", down)
     args = parser.parse_args()
+    check_run()
     args.run(args)
 
 
