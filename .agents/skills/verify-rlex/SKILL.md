@@ -31,7 +31,7 @@ several minutes, so run the first `up` in the background or with a long timeout.
 - To run side by side with another agent: `export RLEX_VERIFY=some-name` first. Each name has
   its own data, ports and desktop. Never drive or stop a name you didn't start.
 
-Linux only. Needs `sway`, `grim`, `wtype`, `mpv`, `ffmpeg`, `xdg-utils`, `at-spi2-core`,
+Linux only. Needs `sway`, `grim`, `wtype`, libmpv, `ffmpeg`, `at-spi2-core`,
 `python-gobject` and a Vulkan driver; `doctor` names what's missing. Titles and posters come
 from Cinemeta, so it needs the network too.
 
@@ -58,7 +58,7 @@ $R type "big buck bunny"       # into whatever has the keyboard
 $R key ctrl+f                  # Escape, Return, ctrl+2, ctrl+comma ... (XKB key names)
 $R wait "Season 1"             # until it shows; --gone until it goes; --timeout 60
 $R scroll 400                  # wheel over the middle of the window
-$R player                      # the video player's command line; --quit closes the player
+$R point                       # moves the mouse, which brings back a playing video's controls
 ```
 
 - `click` moves a real pointer and scrolls the page to reach the element. Take names from
@@ -88,10 +88,10 @@ Everything lands in `target/verify/<time>-<name>/`, which git ignores and `cargo
 
 - Go through what the user does: clicks and keys, not edits to the JSON files.
 - Capture the state before the action and after it, not only the final screen.
-- Check the side effect as well as the screen: the saved file, the player's command line, or
+- Check the side effect as well as the screen: the saved file, or
   what's there after `restart`.
 - The local source is the only mock. It speaks the Stremio addon protocol, the same boundary
-  a real source sits behind. Cinemeta and mpv are real.
+  a real source sits behind. Cinemeta and libmpv are real, but there's no sound device.
 - Look at each screenshot before you cite it, and say what you didn't verify.
 
 ## Cleanup

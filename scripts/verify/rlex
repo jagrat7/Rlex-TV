@@ -13,7 +13,7 @@
   shot NAME               screenshot and tree, into the evidence folder
   data FILE               a file Rlex saved (settings.json, library.json, watch.json),
                           also copied into the evidence folder
-  player [--quit]         the video player's command line (fails if none); --quit closes it
+  point                   move the mouse a little (brings back a playing video's controls)
   snap NAME [RUNE ARGS]   headless render of this instance's data, e.g. --scene library --at 1
   restart                 quit and reopen Rlex on the same data
   down                    stop everything `up` started; keeps the evidence
@@ -22,6 +22,7 @@ RLEX_VERIFY=name picks the instance (default "default"), so several can run side
 """
 
 import argparse
+import ctypes.util
 import json
 import os
 import shutil
@@ -40,7 +41,7 @@ NAME = os.environ.get("RLEX_VERIFY", "default")
 RUN = Path(f"/tmp/rlex-verify-{os.getuid()}-{NAME}")
 STATE = RUN / "state.json"
 WIDTH, HEIGHT = 1280, 800
-TOOLS = ["sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg", "mpv", "xdg-mime"]
+TOOLS = ["sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg"]
 
 
 def die(message):
@@ -119,9 +120,17 @@ def build():
 def fixtures(port):
     """A small library, and a local Stremio addon to add as a source."""
     clip = RUN / "clip.mkv"
+    subtitles = RUN / "clip.srt"
+    # Short ones: after a seek, a player doesn't look for a line that began long before.
+    subtitles.write_text("".join(
+        f"{i + 1}\n00:{t // 60:02}:{t % 60:02},000 --> 00:{t // 60:02}:{t % 60 + 4:02},900\nFixture subtitle\n\n"
+        for i, t in enumerate(range(0, 600, 5))))
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=5", "-t", "600",
-         "-c:v", "libx264", "-preset", "ultrafast", str(clip)], check=True)
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=5", "-f", "lavfi", "-i", "sine",
+         "-i", str(subtitles), "-map", "0", "-map", "1", "-map", "1", "-map", "2", "-t", "600",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "32k", "-c:s", "srt",
+         "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fre", "-metadata:s:s:0", "language=eng",
+         "-disposition:s:0", "0", str(clip)], check=True)
     for name in ("Movies/Inception (2010)/Inception.2010.1080p.BluRay.mkv",
                  "Movies/Inception.2010.720p.WEB-DL.mkv",
                  "TV/Zorbl Quux/Season 1/Zorbl.Quux.S01E01.mkv",
@@ -182,14 +191,10 @@ def start(args, evidence):
         env=app_env(), stdout=open(RUN / "addon.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
     if not args.empty:
         (RUN / "data/rlex/settings.json").write_text(json.dumps({"library_folders": [str(RUN / "library")]}))
-    (RUN / "config/mimeapps.list").write_text("[Default Applications]\nvideo/x-matroska=mpv.desktop\n")
     (RUN / "sway.conf").write_text(
         f"output HEADLESS-1 resolution {WIDTH}x{HEIGHT}\n"
         "default_border none\n"
         "xwayland disable\n"
-        # The player floats in a corner and leaves the keyboard to Rlex.
-        'for_window [app_id="mpv"] floating enable, resize set 400 225, move position 860 555\n'
-        'no_focus [app_id="mpv"]\n'
         f"exec env > {RUN}/session.env\n")
     subprocess.Popen(
         ["dbus-run-session", "--", "sway", "-c", str(RUN / "sway.conf")],
@@ -281,6 +286,8 @@ def registry():
 
 def missing_tools():
     missing = [t for t in TOOLS if not shutil.which(t)]
+    if not ctypes.util.find_library("mpv"):
+        missing.append("libmpv (Arch: mpv)")
     if not registry():
         missing.append("at-spi2-registryd (at-spi2-core)")
     try:
@@ -396,18 +403,6 @@ def data(args):
     shutil.copy(path, evidence / f"{time.strftime('%H%M%S')}-{Path(args.file).name}")
 
 
-def player(args):
-    playing = {pid: args for pid, args in owned().items() if Path(args[0]).name == "mpv"}
-    if not playing:
-        die("no player is open")
-    print("\n".join(" ".join(a) for a in playing.values()))
-    if args.quit:
-        for pid in playing:
-            os.kill(pid, signal.SIGTERM)
-        until(lambda: not playing.keys() & owned().keys(), 10, "the player to close")
-        time.sleep(0.7)
-
-
 def snap(args):
     out = Path(state()["evidence"]) / args.name
     subprocess.run([str(BIN), "--snap", f"{out}.png", "--tree", f"{out}.json", *args.rune],
@@ -502,6 +497,13 @@ def click(args):
     print(f"clicked {hit['role']} {hit['name']!r} at {cx:g},{cy:g}")
 
 
+def point(_):
+    pointer = Pointer()
+    pointer.move(WIDTH / 2, HEIGHT / 2)
+    pointer.move(WIDTH / 2 + 40, HEIGHT / 2)
+    time.sleep(0.5)
+
+
 def scroll(args):
     pointer = Pointer()
     pointer.move(WIDTH / 2, HEIGHT / 2)
@@ -540,11 +542,11 @@ def main():
     command("click", click, (["name"], {}), (["--role"], {}), (["--nth"], {"type": int}), (["--has"], flag))
     command("type", type_text, (["text"], {}))
     command("key", key, (["combo"], {}))
+    command("point", point)
     command("scroll", scroll, (["dy"], {"type": float}))
     command("wait", wait, (["text"], {}), (["--gone"], flag), (["--timeout"], {"type": float, "default": 20}))
     command("shot", shot, (["name"], {}))
     command("data", data, (["file"], {}))
-    command("player", player, (["--quit"], flag))
     command("snap", snap, (["name"], {}), (["rune"], {"nargs": argparse.REMAINDER}))
     command("restart", restart)
     command("down", down)

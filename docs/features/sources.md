@@ -29,8 +29,8 @@ Preconditions: the baseline, and `URL` set to the source address `up` printed.
 - **Catalog.** `$R click Home`, `$R wait "Verify Picks"`.
 - **Streams.** `$R click "Big Buck Bunny"`, `$R wait "Sources (1)"`, `$R click "Sources (1)"`. The
   stream is listed as `Verify Source`, tagged `Direct`.
-- **Play a stream.** `$R click Play --nth 1`, `$R wait "Starting" --gone`, then `$R player` shows
-  `clip.mkv` from the source's address. `$R player --quit`, `$R click Close`.
+- **Play a stream.** `$R click Play --nth 1`, `$R wait "Pause"`. The time counts up:
+  `$R tree ":"`. `$R key Escape`, `$R click Close`.
 - **Remove.** `$R click Settings`, `$R click Remove`, `$R wait "No sources added"`. `addons` in
   `$R data settings.json` is empty.
 
