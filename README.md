@@ -184,6 +184,13 @@ cargo run -- --script nav.json --snap after.png --at mark:end # taps, keys and s
 A headless run reads your real library and history but never saves anything, and waits for the
 network before each frame, so it shows what a window would a moment after launch.
 
+### Driving the real app
+
+`scripts/verify/rlex` runs Rlex in a hidden window with throwaway data, clicks and types by
+accessible name, and plays videos in a real mpv, so saving and resuming can be checked too
+(Linux; it uses Sway). `scripts/verify/rlex --help` lists the commands, and
+[docs/features](docs/features/README.md) has a recipe for each feature.
+
 ## Releasing
 
 `.github/workflows/windows-release.yml` tests, builds and publishes the Windows exe. There are
