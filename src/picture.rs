@@ -118,7 +118,9 @@ impl Pictures {
             if s.stop {
                 return None;
             }
-            let Some((key, gpu)) = s.gpu.clone().filter(|_| s.due) else {
+            // The window can draw before its layout says how big the picture is.
+            let ready = s.due && s.size != [0, 0];
+            let Some((key, gpu)) = s.gpu.clone().filter(|_| ready) else {
                 s = self.changed.wait(s).unwrap();
                 continue;
             };
