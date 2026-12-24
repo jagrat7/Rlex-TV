@@ -32,7 +32,8 @@ V.BIN = REPO / "target/release/rlex"
 V.build = lambda: None
 FIXTURES = V.fixtures
 EPISODE = V.RUN / "library/TV/Zorbl Quux/Season 1/Zorbl.Quux.S01E01.mkv"
-GPU = {"VK_DRIVER_FILES": "/usr/share/vulkan/icd.d/intel_icd.json"}
+DRIVERS = sorted(Path("/usr/share/vulkan/icd.d").glob("intel_icd*.json"))
+GPU = {"VK_DRIVER_FILES": ":".join(map(str, DRIVERS))}
 SETTLE_SECONDS = 10
 SIZES = {"1080p": (1920, 1080), "4K": (3840, 2160)}
 
@@ -86,8 +87,10 @@ def commits(log, start):
     with open(log, errors="replace") as lines:
         lines.seek(start)
         for line in lines:
-            if m := re.search(r"\[(\d+):(\d+):([\d.]+)\].*wl_surface#(\d+)\.(attach|commit)\(", line):
-                at, surface, call = (int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])) * 1000, m[4], m[5]
+            if m := re.search(r"\[\s*(?:(\d+):(\d+):)?([\d.]+)\].*wl_surface[#@](\d+)\.(attach|commit)\(", line):
+                clock, surface, call = float(m[3]), m[4], m[5]
+                # libwayland 1.26 logs the time of day, older ones milliseconds.
+                at = (int(m[1]) * 3600 + int(m[2]) * 60 + clock) * 1000 if m[1] else clock
                 if call == "attach":
                     attached.add(surface)
                 elif surface in attached:
@@ -97,6 +100,8 @@ def commits(log, start):
 
 
 def run(app, size, frames, seconds):
+    if V.RUN.exists():
+        V.die(f"{V.RUN} already exists: another benchmark is running, or one was cut short")
     V.WIDTH, V.HEIGHT = SIZES[size]
     source = clip(size)
 
@@ -156,6 +161,8 @@ def main():
     parser.add_argument("--sizes", nargs="+", choices=SIZES, default=list(SIZES))
     parser.add_argument("--one", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not DRIVERS:
+        V.die("no Intel Vulkan driver in /usr/share/vulkan/icd.d")
     if args.one:
         app, size, kind = args.one
         return run(app, size, kind == "frames", args.seconds)

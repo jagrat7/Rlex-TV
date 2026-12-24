@@ -18,7 +18,7 @@ if [ ! -d "$out/blood" ]; then
   mv "$out/blood.new" "$out/blood"
 fi
 blood="$HOME/.blood/bin/blood"
-[ -x "$blood" ] || sh "$out/blood/tools/install/install.sh" --version "$version"
+[ -x "$blood" ] || sh "$out/blood/tools/install/install.sh" --version "$version" --root "$HOME/.blood"
 if [ ! -d "$out/wgpu" ]; then
   curl -fsSL -o "$out/wgpu.zip" "$wgpu"
   echo "$wgpu_sha  $out/wgpu.zip" | sha256sum -c -
