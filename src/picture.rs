@@ -1,0 +1,438 @@
+//! The video's way to the screen. mpv draws each picture straight into memory
+//! the GPU reads, on the player's own thread; the window's thread only tells
+//! the GPU to fetch it. A 4K picture is 33 MB, so allocating or copying one
+//! there would cost more than a 60 Hz frame allows.
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use rune::compose::{Compositor, DeviceKey, Frame};
+use rune::{El, NativeSurface, SurfaceFit};
+
+/// One to draw into, one waiting for the window, two being fetched.
+const PAGES: usize = 4;
+
+/// Where a player's pictures wait to be shown.
+#[derive(Default)]
+pub struct Pictures {
+    state: Mutex<State>,
+    changed: Condvar,
+    /// Never holds a picture: it's in the view so that clearing it draws the
+    /// window that shows it.
+    bell: NativeSurface,
+}
+
+#[derive(Default)]
+struct State {
+    size: [u32; 2],
+    due: bool,
+    /// Draw even if the video hasn't moved on: a window has no picture yet.
+    blank: bool,
+    stop: bool,
+    /// The GPU that draws the window; `None` until it has drawn once.
+    gpu: Option<(DeviceKey, wgpu::Device)>,
+    free: Vec<Page>,
+    newest: Option<Page>,
+    /// How many pages exist, wherever they are.
+    pages: usize,
+}
+
+/// Memory for one picture, which the CPU and the GPU take turns with.
+pub struct Page {
+    buffer: wgpu::Buffer,
+    gpu: DeviceKey,
+    size: [u32; 2],
+}
+
+fn stride([w, _]: [u32; 2]) -> u32 {
+    (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+impl Pictures {
+    /// Pictures are drawn at `size` device pixels from now on.
+    pub fn resize(&self, size: [u32; 2]) {
+        self.change(|s| {
+            if size != s.size && size[0] > 0 && size[1] > 0 {
+                s.size = size;
+                s.due = true;
+            }
+        });
+    }
+
+    /// There's a new picture to draw.
+    pub fn due(&self) {
+        self.change(|s| s.due = true);
+    }
+
+    pub fn stop(&self) {
+        self.change(|s| s.stop = true);
+    }
+
+    pub fn bell(&self) -> &NativeSurface {
+        &self.bell
+    }
+
+    fn change(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state.lock().unwrap());
+        self.changed.notify_one();
+    }
+
+    /// Draws with `paint` whenever a picture is due, until [`Self::stop`]. It
+    /// gets the size, the bytes from one row to the next, and where to draw;
+    /// `false` means it left the picture as it was.
+    pub fn paint(&self, mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool) {
+        let mut drawn = [0, 0];
+        while let Some((page, blank)) = self.page() {
+            let size = page.size;
+            let painted = match page.buffer.get_mapped_range_mut(..) {
+                Ok(mut view) => {
+                    let into = view.slice(..).as_raw_element_ptr().as_ptr();
+                    paint(size, stride(size) as usize, into, blank || size != drawn)
+                }
+                Err(err) => {
+                    log::warn!("video memory: {err}");
+                    false
+                }
+            };
+            if !painted {
+                self.change(|s| s.free.push(page));
+                continue;
+            }
+            drawn = size;
+            self.change(|s| {
+                let unseen = s.newest.replace(page);
+                s.free.extend(unseen);
+            });
+            self.bell.clear();
+        }
+        let mut s = self.state.lock().unwrap();
+        s.free.clear();
+        s.gpu = None;
+    }
+
+    /// Waits until a picture is due and there's memory for it, and says whether
+    /// a window is blank; `None` to stop.
+    fn page(&self) -> Option<(Page, bool)> {
+        let mut s = self.state.lock().unwrap();
+        loop {
+            if s.stop {
+                return None;
+            }
+            let Some((key, gpu)) = s.gpu.clone().filter(|_| s.due) else {
+                s = self.changed.wait(s).unwrap();
+                continue;
+            };
+            let size = s.size;
+            let had = s.free.len();
+            s.free.retain(|p| p.size == size && p.gpu == key);
+            s.pages -= had - s.free.len();
+            if let Some(page) = s.free.pop() {
+                s.due = false;
+                return Some((page, std::mem::take(&mut s.blank)));
+            }
+            if s.pages < PAGES {
+                s.pages += 1;
+                s.due = false;
+                let blank = std::mem::take(&mut s.blank);
+                drop(s);
+                let buffer = gpu.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("video picture"),
+                    size: u64::from(stride(size)) * u64::from(size[1]),
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: true,
+                });
+                let page = Page {
+                    buffer,
+                    gpu: key,
+                    size,
+                };
+                return Some((page, blank));
+            }
+            // All in use: the GPU gives one back when it's asked how far it is.
+            drop(s);
+            let _ = gpu.poll(wgpu::PollType::Poll);
+            s = self.state.lock().unwrap();
+            if s.free.is_empty() {
+                s = self
+                    .changed
+                    .wait_timeout(s, Duration::from_millis(1))
+                    .unwrap()
+                    .0;
+            }
+        }
+    }
+
+    /// A window that has no picture yet starts showing them, on this GPU.
+    fn show_on(&self, key: DeviceKey, device: &wgpu::Device) {
+        self.change(|s| {
+            s.gpu = Some((key, device.clone()));
+            s.blank = true;
+            s.due = true;
+        });
+    }
+
+    /// The newest picture that hasn't been shown.
+    fn take(&self) -> Option<Page> {
+        self.state.lock().unwrap().newest.take()
+    }
+}
+
+/// Shows the pictures in `el`, in a window [`Screen`] draws.
+pub fn picture(el: El, pictures: &Pictures) -> El {
+    el.native_surface(pictures.bell(), SurfaceFit::Fit)
+        .effect(0)
+}
+
+/// Whose pictures a window shows.
+pub trait Shows: 'static {
+    fn pictures(&self) -> Option<Arc<Pictures>>;
+}
+
+/// Draws a window whose view may hold a [`picture`].
+#[derive(Default)]
+pub struct Screen {
+    gpu: Option<Gpu>,
+}
+
+struct Gpu {
+    key: DeviceKey,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    corners: wgpu::Buffer,
+    pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    shown: Option<(wgpu::Texture, wgpu::BindGroup)>,
+}
+
+impl<S: Shows> Compositor<S> for Screen {
+    fn render(&mut self, f: &mut Frame<'_, S>) {
+        let Some(pictures) = f.rt.state.pictures() else {
+            self.gpu = None;
+            return f.draw_ui();
+        };
+        let key = f.device_key();
+        if self.gpu.as_ref().is_none_or(|g| g.key != key) {
+            self.gpu = Some(Gpu::new(key, f.device));
+            pictures.show_on(key, f.device);
+        }
+        let gpu = self.gpu.as_mut().expect("made above");
+        if let Some(page) = pictures.take() {
+            if page.gpu == key {
+                gpu.fetch(f.device, f.encoder, page, pictures);
+            } else {
+                pictures.change(|s| s.free.push(page));
+            }
+        }
+        let (device, queue) = (f.device, f.queue);
+        f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+        // Black around the picture, without a layer of black under it.
+        let black = [0.0, 0.0, 0.0, 1.0];
+        f.ui.draw_with(f.encoder, f.target, black, &mut |pass, site| {
+            let [x, y, w, h] = site.instance.rect;
+            let rect = [x - site.origin[0], y - site.origin[1], w, h];
+            gpu.draw(device, queue, pass, rect, site.size, site.format);
+        });
+    }
+}
+
+impl Gpu {
+    fn new(key: DeviceKey, device: &wgpu::Device) -> Self {
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("video"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::ShaderStages::VERTEX,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    2,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
+        Self {
+            key,
+            layout,
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            corners: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("video corners"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            pipeline: None,
+            shown: None,
+        }
+    }
+
+    /// Has the GPU copy a picture out of its page, which then goes back to be
+    /// drawn into again.
+    fn fetch(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        page: Page,
+        pictures: Arc<Pictures>,
+    ) {
+        let [width, height] = page.size;
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        if self.shown.as_ref().is_none_or(|(t, _)| t.size() != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("video"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("video"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.corners.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            self.shown = Some((texture, bind));
+        }
+        let (texture, _) = self.shown.as_ref().expect("made above");
+        page.buffer.unmap();
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &page.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride(page.size)),
+                    rows_per_image: None,
+                },
+            },
+            texture.as_image_copy(),
+            size,
+        );
+        let buffer = page.buffer.clone();
+        encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Write, .., move |mapped| {
+            pictures.change(|s| match mapped {
+                Ok(()) => s.free.push(page),
+                Err(_) => s.pages -= 1,
+            });
+        });
+    }
+
+    /// Draws the picture as large as fits `rect`, centred in it.
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        [x, y, w, h]: [f32; 4],
+        target: [u32; 2],
+        format: wgpu::TextureFormat,
+    ) {
+        let Some((texture, bind)) = &self.shown else {
+            return;
+        };
+        let [pw, ph] = [texture.width() as f32, texture.height() as f32];
+        let scale = (w / pw).min(h / ph);
+        // Whole pixels, so a picture of the window's own size stays sharp.
+        let [fw, fh] = [(pw * scale).round(), (ph * scale).round()];
+        let [fx, fy] = [(x + (w - fw) / 2.0).round(), (y + (h - fh) / 2.0).round()];
+        let [tw, th] = target.map(|v| v as f32);
+        let corners = [
+            fx / tw * 2.0 - 1.0,
+            1.0 - fy / th * 2.0,
+            (fx + fw) / tw * 2.0 - 1.0,
+            1.0 - (fy + fh) / th * 2.0,
+        ];
+        let bytes: Vec<u8> = corners.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        queue.write_buffer(&self.corners, 0, &bytes);
+        if self.pipeline.as_ref().is_none_or(|(f, _)| *f != format) {
+            self.pipeline = Some((format, pipeline(device, &self.layout, format)));
+        }
+        let (_, pipeline) = self.pipeline.as_ref().expect("made above");
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..4, 0..1);
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("video"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("picture.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("video"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("video"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("corner"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("pixel"),
+            compilation_options: Default::default(),
+            // Opaque: nothing under it shows, so there's nothing to blend.
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}

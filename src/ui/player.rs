@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use rune::{
     Availability, Color, Cursor, Cx, El, Icon, Key, KeyEvent, OverlayHandle, OverlayInput,
-    OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Phase, PointerButton, SurfaceFit,
-    Transition, Tx, Waker, col, el, icon, row, spacer, text,
+    OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Phase, PointerButton, Transition,
+    Tx, Waker, col, el, icon, row, spacer, text,
 };
 
 use super::format::fmt_clock;
@@ -20,6 +20,7 @@ use super::theme::{space, t, ty};
 use super::widgets::{Button, Size, Variant, cover, spinner};
 use super::{App, Bg, icons};
 use crate::awake::Awake;
+use crate::picture::{self, Pictures, Shows, picture};
 use crate::player::{Player, Status, Track, TrackKind};
 use crate::watch::PlayItem;
 
@@ -96,6 +97,19 @@ impl Host for App {
     }
 }
 
+impl Shows for App {
+    fn pictures(&self) -> Option<Arc<Pictures>> {
+        let screen = self.player.as_ref().filter(|s| !s.full)?;
+        Some(screen.player.pictures().clone())
+    }
+}
+
+impl Shows for Full {
+    fn pictures(&self) -> Option<Arc<Pictures>> {
+        Some(self.screen.as_ref()?.player.pictures().clone())
+    }
+}
+
 pub struct Full {
     bg: Bg,
     screen: Option<Screen>,
@@ -135,6 +149,7 @@ pub fn add_full(app: &mut rune::App<App>, bg: Bg) -> OverlayHandle<Full> {
         ..OverlayOptions::default()
     })
     .setup(|s, waker| s.waker = Some(waker))
+    .compositor(picture::Screen::default())
     .release_gpu_when_hidden();
     let state = Full {
         bg,
@@ -270,7 +285,7 @@ impl App {
         screen.opening = full.then(Opening::default);
         if full {
             tx.instant();
-            screen.player.surface().set_waker(Arc::new(|| {}));
+            screen.player.pictures().bell().set_waker(Arc::new(|| {}));
         } else {
             surface.hide();
             self.window_draws();
@@ -312,7 +327,7 @@ impl App {
         };
         let bg = self.bg.clone();
         let waker: Waker = Arc::new(move || bg.wake());
-        let video = screen.player.surface().clone();
+        let video = screen.player.pictures().bell().clone();
         video.set_waker(waker.clone());
         // Rune runs these updates in order, so this one follows any that
         // `sync_player` queued.
@@ -336,7 +351,7 @@ impl App {
             let screen = screen.clone();
             surface.update(move |s, _| {
                 if let Some(waker) = &s.waker {
-                    screen.player.surface().set_waker(waker.clone());
+                    screen.player.pictures().bell().set_waker(waker.clone());
                 }
                 s.screen = Some(screen);
             });
@@ -466,9 +481,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
-    let root = el().key("player").w_full().h_full().fill(Color::BLACK);
+    let root = el().key("player").w_full().h_full();
     if p.full != S::FULL {
-        return root;
+        return root.fill(Color::BLACK);
     }
     let scale = cx.env().scale;
     let player = p.player.clone();
@@ -479,14 +494,14 @@ pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
             Cursor::Hidden
         })
         .on_layout_tx(move |_: &mut S, [_, _, w, h], tx| {
-            player.resize([w, h].map(|v| (v * scale).round() as u32));
+            player
+                .pictures()
+                .resize([w, h].map(|v| (v * scale).round() as u32));
             tx.live_only();
         })
         .on_pointer_move_local(|s: &mut S, _, tx| s.act(Cmd::Moved, tx))
         .child(
-            cover()
-                .key("video")
-                .native_surface(p.player.surface(), SurfaceFit::Fit)
+            picture(cover().key("video"), p.player.pictures())
                 .pointer_buttons([PointerButton::Primary, PointerButton::Back])
                 .on_press_tx(|s: &mut S, tx| {
                     let back = tx.button() == PointerButton::Back;
