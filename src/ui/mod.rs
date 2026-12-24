@@ -387,11 +387,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             .w_full()
             .h_full()
             .role("application")
-            .on_window_focus(|s: &mut App, focused, tx| {
-                if !focused {
-                    s.leave_full(tx);
-                }
-            })
+            .on_window_focus(|s: &mut App, focused, _| s.player_focus(focused))
             .child(player::view(screen, cx))
             .child(toast::stack(s));
     }

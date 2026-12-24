@@ -35,11 +35,22 @@ pub struct Screen {
     status: Status,
     controls: bool,
     menu: bool,
+    menu_at: Option<usize>,
     drag_seek: Option<f32>,
+    landing: Option<Landing>,
     full: bool,
     opening: Option<Opening>,
+    focused: bool,
     hide_at: Option<f64>,
     saved: f64,
+}
+
+/// Where the seek bar was let go. It's shown there until mpv gets there, or,
+/// since mpv doesn't report a seek the stream refuses, for a second.
+#[derive(Clone, Copy)]
+struct Landing {
+    at: f32,
+    until: Option<f64>,
 }
 
 /// Opening the full screen can fail while the window is still drawing (wgpu
@@ -61,6 +72,7 @@ pub enum Cmd {
     Volume(f64),
     Mute,
     Menu,
+    MenuMove(isize),
     Select(TrackKind, Option<i64>),
     FullScreen,
     Moved,
@@ -138,9 +150,12 @@ impl App {
             status,
             controls: true,
             menu: false,
+            menu_at: None,
             drag_seek: None,
+            landing: None,
             full: false,
             opening: None,
+            focused: true,
             hide_at: None,
         });
         self.window_draws();
@@ -151,7 +166,11 @@ impl App {
         let Some(screen) = &mut self.player else {
             return;
         };
+        let was_loading = screen.status.loading;
         screen.status = screen.player.status();
+        if was_loading && !screen.status.loading {
+            screen.landing = None;
+        }
         self.sound = (screen.status.volume, screen.status.muted);
         let moved = (screen.status.position - screen.saved).abs();
         if let Some(ended) = screen.status.ended.clone() {
@@ -187,8 +206,8 @@ impl App {
             Cmd::DragSeek(at) => screen.drag_seek = at,
             Cmd::SeekTo(at) => {
                 screen.drag_seek = None;
-                screen.status.position = f64::from(at) * screen.status.duration;
-                player.seek_to(screen.status.position);
+                screen.landing = Some(Landing { at, until: None });
+                player.seek_to(f64::from(at) * screen.status.duration);
             }
             Cmd::Volume(volume) => {
                 screen.status.volume = volume.clamp(0.0, 100.0);
@@ -198,7 +217,15 @@ impl App {
                 }
             }
             Cmd::Mute => player.set_muted(!screen.status.muted),
-            Cmd::Menu => screen.menu = !screen.menu && has_choices(&screen.status.tracks),
+            Cmd::Menu => {
+                screen.menu = !screen.menu && has_choices(&screen.status.tracks);
+                screen.menu_at = None;
+            }
+            Cmd::MenuMove(by) => {
+                let count = choices(&screen.status.tracks).len() as isize;
+                let next = screen.menu_at.map_or(0, |at| at as isize + by);
+                screen.menu_at = Some(next.clamp(0, count - 1) as usize);
+            }
             Cmd::Select(kind, id) => player.select(kind, id),
             Cmd::FullScreen => {
                 let full = !screen.full;
@@ -208,9 +235,22 @@ impl App {
         self.sync_player();
     }
 
-    pub fn leave_full(&mut self, tx: &mut Tx) {
-        if self.player.as_ref().is_some_and(|s| s.full) {
-            self.set_full(false, tx);
+    /// A window that loses the keyboard leaves the full screen, which would
+    /// otherwise cover what the user went to. Compositors also take the
+    /// keyboard away for a moment when one is plugged in, so it has to stay
+    /// away. A hidden window isn't polled, hence the timer.
+    pub fn player_focus(&mut self, focused: bool) {
+        let Some(screen) = &mut self.player else {
+            return;
+        };
+        screen.focused = focused;
+        if !focused && screen.full {
+            let wait = async { tokio::time::sleep(Duration::from_millis(300)).await };
+            self.bg.run(wait, |s, (), tx| {
+                if s.player.as_ref().is_some_and(|p| p.full && !p.focused) {
+                    s.set_full(false, tx);
+                }
+            });
         }
     }
 
@@ -302,7 +342,7 @@ impl App {
         let Status {
             position, duration, ..
         } = screen.status;
-        if position > 0.0 {
+        if position != screen.saved {
             screen.saved = position;
             self.core.watch.record(&screen.item, position, duration);
             self.core.save_watch();
@@ -330,6 +370,16 @@ impl App {
         let Some(screen) = &mut self.player else {
             return false;
         };
+        if let Some(landing) = &mut screen.landing {
+            let left = *landing.until.get_or_insert(clock + 1.0) - clock;
+            if left > 0.0 {
+                tx.wake_after(Duration::from_secs_f64(left));
+            } else if !screen.status.loading {
+                screen.landing = None;
+                self.sync_player();
+                return true;
+            }
+        }
         let busy = screen.status.paused || screen.status.loading;
         if !screen.controls || busy || screen.menu || screen.drag_seek.is_some() {
             screen.hide_at = None;
@@ -365,6 +415,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let volume = screen.status.volume;
     let cmd = match &ev.key {
         Key::Escape if screen.menu => Cmd::Menu,
+        Key::Down | Key::Tab if screen.menu => Cmd::MenuMove(1),
+        Key::Up if screen.menu => Cmd::MenuMove(-1),
+        Key::Enter if screen.menu => {
+            let picked = screen
+                .menu_at
+                .and_then(|at| choices(&screen.status.tracks).get(at).copied());
+            match picked {
+                Some((kind, id)) => Cmd::Select(kind, id),
+                None => return true,
+            }
+        }
         Key::Escape if screen.full => Cmd::FullScreen,
         Key::Escape => Cmd::Close,
         Key::Left => Cmd::Skip(-SKIP_SECS),
@@ -427,7 +488,7 @@ pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
         root = root.child(top::<S>(p)).child(bottom::<S>(p));
     }
     if p.controls && p.menu {
-        root = root.child(menu::<S>(&p.status.tracks));
+        root = root.child(menu::<S>(&p.status.tracks, p.menu_at));
     }
     root
 }
@@ -549,7 +610,10 @@ fn seek_bar<S: Host>(p: &Screen) -> El {
     if duration <= 0.0 {
         return bar.child(clock(position));
     }
-    let at = p.drag_seek.unwrap_or((position / duration) as f32);
+    let at = p
+        .drag_seek
+        .or(p.landing.map(|l| l.at))
+        .unwrap_or((position / duration) as f32);
     bar.child(clock(f64::from(at) * duration))
         .child(
             slider::<S>("seek", "Seek", at, |drag| match drag {
@@ -623,17 +687,39 @@ fn has_choices(tracks: &[Track]) -> bool {
     count(TrackKind::Audio) > 1 || count(TrackKind::Sub) > 0
 }
 
-fn menu<S: Host>(tracks: &[Track]) -> El {
+fn choices(tracks: &[Track]) -> Vec<(TrackKind, Option<i64>)> {
+    let of_kind = |kind| {
+        let ids = tracks.iter().filter(move |t| t.kind == kind);
+        ids.map(move |t| (kind, Some(t.id)))
+    };
+    let mut all: Vec<_> = of_kind(TrackKind::Audio).collect();
+    if of_kind(TrackKind::Sub).next().is_some() {
+        all.push((TrackKind::Sub, None));
+        all.extend(of_kind(TrackKind::Sub));
+    }
+    all
+}
+
+fn menu<S: Host>(tracks: &[Track], at: Option<usize>) -> El {
+    let highlighted = at.and_then(|at| choices(tracks).get(at).copied());
+    let choice = |name: String, selected: bool, kind: TrackKind, id: Option<i64>| {
+        choice::<S>(
+            name,
+            selected,
+            highlighted == Some((kind, id)),
+            Cmd::Select(kind, id),
+        )
+    };
     let list = |title: &'static str, kind: TrackKind| {
         let of_kind: Vec<&Track> = tracks.iter().filter(|t| t.kind == kind).collect();
         let mut rows = col().w_full().gap(2.0);
         if kind == TrackKind::Sub {
             let off = !of_kind.iter().any(|t| t.selected);
-            rows = rows.child(choice::<S>("Off".into(), off, Cmd::Select(kind, None)));
+            rows = rows.child(choice("Off".into(), off, kind, None));
         }
         for (i, track) in of_kind.iter().enumerate() {
-            let cmd = Cmd::Select(kind, Some(track.id));
-            rows = rows.child(choice::<S>(track_name(track, i + 1), track.selected, cmd));
+            let name = track_name(track, i + 1);
+            rows = rows.child(choice(name, track.selected, kind, Some(track.id)));
         }
         col()
             .key(title)
@@ -663,7 +749,7 @@ fn menu<S: Host>(tracks: &[Track]) -> El {
     panel
 }
 
-fn choice<S: Host>(name: String, selected: bool, cmd: Cmd) -> El {
+fn choice<S: Host>(name: String, selected: bool, highlighted: bool, cmd: Cmd) -> El {
     let th = t();
     let tick = icon(&icons::CHECK, 16.0).color(if selected {
         th.accent_hover
@@ -678,12 +764,16 @@ fn choice<S: Host>(name: String, selected: bool, cmd: Cmd) -> El {
         .gap(8.0)
         .center_y()
         .radius(8.0)
+        .fill(if highlighted {
+            th.raised2
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(th.hover)
         .cursor(Cursor::Pointer)
         .role("menuitemradio")
         .label(name.clone())
         .checked(selected)
-        .focusable(true)
         .on_press_tx(move |s: &mut S, tx| s.act(cmd, tx))
         .child(tick)
         .child(

@@ -641,7 +641,14 @@ fn api() -> anyhow::Result<&'static Api> {
             "libmpv-2.dll is missing. It has to be in the same folder as rlex.exe.",
         )
     } else if cfg!(target_os = "macos") {
-        ("libmpv.2.dylib".into(), "libmpv is missing. Install mpv.")
+        // dyld doesn't look in Homebrew's folder on Apple Silicon.
+        let homebrew = Path::new("/opt/homebrew/lib/libmpv.2.dylib");
+        let path = if homebrew.exists() {
+            homebrew.into()
+        } else {
+            "libmpv.2.dylib".into()
+        };
+        (path, "libmpv is missing. Install mpv.")
     } else {
         (
             "libmpv.so.2".into(),

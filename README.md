@@ -91,7 +91,7 @@ It ignores your own mpv config.
 | ← → | Back or forward 10 seconds |
 | ↑ ↓, M | Volume, mute |
 | F, F11, or a double click | Full screen |
-| C | Audio and subtitles |
+| C, then ↑ ↓ and Enter | Audio and subtitles |
 | Esc | Leave full screen, then the player |
 
 Positions are saved every few seconds, and when you leave. A video past 90% counts as watched.

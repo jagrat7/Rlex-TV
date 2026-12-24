@@ -180,11 +180,16 @@ fn escape_leaves_the_player_where_it_started_and_keeps_your_place() {
     assert!(rt.find("tracks").is_some());
     key(&mut rt, Key::Escape);
     assert!(rt.find("tracks").is_none());
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| status.position = 103.0);
+        s.player_changed(tx);
+    });
     key(&mut rt, Key::Escape);
     assert!(rt.state.player.is_none());
     assert_eq!(rt.state.nav.details.len(), 1);
     let id = local("One").id;
-    assert_eq!(rt.state.core.watch.resume_position(&id), Some(100.0));
+    assert_eq!(rt.state.core.watch.resume_position(&id), Some(103.0));
 }
 
 #[test]
@@ -258,4 +263,53 @@ fn the_mouse_seeks_pauses_and_picks_tracks() {
     press(&mut rt, "Audio and subtitles (C)");
     press(&mut rt, "Select(Sub, Some(1))");
     assert_eq!(sent(&rt), ["set sid 1"]);
+}
+
+#[test]
+fn keys_pick_a_track() {
+    let mut rt = playing();
+    key(&mut rt, Key::Text("c".into()));
+    for pressed in [
+        Key::Down,
+        Key::Tab,
+        Key::Down,
+        Key::Down,
+        Key::Up,
+        Key::Enter,
+    ] {
+        key(&mut rt, pressed);
+    }
+    assert_eq!(sent(&rt), ["set sid no"]);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt), ["set sid 1"]);
+}
+
+#[test]
+fn a_refused_seek_keeps_the_place_you_were_at() {
+    let mut rt = playing();
+    let id = local("One").id;
+    press(&mut rt, "seek");
+    assert_eq!(rt.state.core.watch.resume_position(&id), None);
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    key(&mut rt, Key::Escape);
+    let entry = rt.state.core.watch.get(&id);
+    assert!(entry.is_none_or(|e| e.position <= 100.0 && !e.watched));
+}
+
+#[test]
+fn rewinding_to_the_start_forgets_the_old_place() {
+    let mut rt = playing();
+    let id = local("One").id;
+    for position in [110.0, 0.0] {
+        rt.update(move |s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| status.position = position);
+            s.player_changed(tx);
+        });
+    }
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.core.watch.get(&id).unwrap().position, 0.0);
 }
