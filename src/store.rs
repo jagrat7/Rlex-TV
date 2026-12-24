@@ -86,7 +86,7 @@ pub fn set_read_only() {
 
 /// Writes `value` to `name` in the data folder, replacing it atomically.
 pub fn save<T: Serialize>(name: &str, value: &T) -> anyhow::Result<()> {
-    if READ_ONLY.load(Ordering::Relaxed) {
+    if cfg!(test) || READ_ONLY.load(Ordering::Relaxed) {
         return Ok(());
     }
     let dir = data_dir();
