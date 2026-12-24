@@ -208,6 +208,10 @@ def start(args, evidence):
         return all(k in env for k in keys) and {k: env[k] for k in keys}
 
     env = app_env(**until(session, 15, "the hidden desktop (see sway.log)"))
+    # A keyboard that stays plugged in, as on a real desktop: without one, no window has the
+    # focus between two `key`s, and a video leaves full screen when its window loses that.
+    subprocess.Popen(["wtype", "-s", "2000000000"], env=env, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
     # Rlex publishes its accessibility tree once something asks for it. Started by hand:
     # the bus would otherwise ask systemd for the user's own registry.
     subprocess.Popen([registry()], env=env, stdout=open(RUN / "registry.log", "w"),

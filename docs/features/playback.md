@@ -36,7 +36,8 @@ Preconditions: the baseline.
 - **Tracks.** `$R click "Audio and subtitles (C)"`, `$R click English --role "radio menu item" --nth 2`,
   `$R key Escape`. `$R shot play-tracks` shows `Fixture subtitle` on the picture.
 - **Full screen.** `$R key space`, `$R key f`, `$R tree "Leave full screen"`. A second frame,
-  `rlex-player`, is in `$R tree`. `$R key Escape`, then `$R tree "Full screen (F)"`.
+  `rlex-player`, is in `$R tree`. By key: `$R key c`, `$R key Down` three times, `$R key Return` turns
+  subtitles off. `$R key Escape` closes the menu, and a second one leaves: `$R tree "Full screen (F)"`.
 - **Resting.** `sleep 4`, `$R tree Seek` finds nothing. `$R point`, and it does.
 - **Progress.** `$R data watch.json`. The entry for `S1 E1` has a `position` past 300 and a
   `duration` of 600.
