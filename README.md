@@ -15,8 +15,8 @@ a GPU-rendered UI framework with its own layout, text and springs.
   URL as a source.
 - **Torrent streaming built in.** An in-process [librqbit](https://github.com/ikatson/rqbit)
   engine streams torrents from their first bytes, with a downloads page.
-- **Plays in your own player.** Videos open in the desktop's default video app, and Rlex follows
-  along: resume points, Continue watching, and watched marks all work.
+- **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
+  subtitle tracks and full screen. Resume points, Continue watching and watched marks all work.
 
 Inspired by [Ventic](https://github.com/ventic/ventic).
 
@@ -33,7 +33,7 @@ Requirements (Linux, X11 or Wayland):
 - A Vulkan driver (Mesa is fine, including older Intel)
 - To build: `libxkbcommon` and `wayland` development files (Arch: `pacman -S libxkbcommon wayland`;
   Debian/Ubuntu: `apt install libxkbcommon-dev libwayland-dev`)
-- `xdg-utils`, and a default video player. mpv is recommended; any MPRIS-capable player works.
+- libmpv, which plays the video (Arch: `pacman -S mpv`; Debian/Ubuntu: `apt install libmpv2`)
 
 ```sh
 cargo run --release
@@ -55,12 +55,12 @@ Every release has a Windows build, made on GitHub's Windows runners (see
 [Releasing](#releasing)). To get the latest:
 
 ```powershell
-curl.exe -LO https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.exe
-.\rlex-windows-x64.exe
+curl.exe -LO https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.zip
+Expand-Archive rlex-windows-x64.zip
+.\rlex-windows-x64\rlex.exe
 ```
 
-Videos open in Windows' default app for the file type, but progress isn't tracked yet (see
-below). Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
+Keep `libmpv-2.dll` next to `rlex.exe`: it plays the videos. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
 ### Ratings
 
@@ -80,18 +80,25 @@ handful of people.
 
 ## How playback and progress work
 
-Rlex asks the desktop which app opens videos (`xdg-mime query default video/x-matroska`), reads
-that app's desktop entry, and launches it with the file or stream URL.
+Rlex plays everything itself with [libmpv](https://mpv.io), loaded into its own process: files,
+stream URLs, and torrents, which come from `http://127.0.0.1:<port>/torrents/…` (read-only, on
+localhost only). libmpv decodes, on the GPU where it can, and hands each picture to Rune to draw.
+It ignores your own mpv config.
 
-| Default player | How Rlex follows it | Resume |
-| --- | --- | --- |
-| mpv | JSON IPC socket added to its own command line | `--start` |
-| VLC, Celluloid, Haruna, Totem, … | MPRIS over D-Bus, matched by the URL it's playing | MPRIS `SetPosition` |
+| Key | Does |
+| --- | --- |
+| Space, K, or a click | Pause and play |
+| ← → | Back or forward 10 seconds |
+| ↑ ↓, M | Volume, mute |
+| F, F11, or a double click | Full screen |
+| C | Audio and subtitles |
+| Esc | Leave full screen, then the player |
 
-Positions are saved every few seconds. A video past 90% counts as watched. Torrents are served
-to the player from `http://127.0.0.1:<port>/torrents/…`, read-only, on localhost only.
+Positions are saved every few seconds, and when you leave. A video past 90% counts as watched.
+The screen stays on while a video plays.
 
-On macOS and Windows, videos open with the OS but progress isn't tracked yet.
+Full screen is a layer over the whole desktop, so switching to another window or workspace leaves
+it. GNOME on Wayland has no such layer: use the desktop's own full-screen shortcut there.
 
 ## Your library
 
@@ -153,7 +160,8 @@ directly. Addons with catalogs also get rows on the home page.
 | `src/addons.rs` | Stremio addon protocol client and types; Cinemeta |
 | `src/library.rs` | Folder scanning, release-name parsing, Cinemeta matching |
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
-| `src/player.rs` | Default-player launch; mpv IPC and MPRIS progress tracking |
+| `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
+| `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |
 | `src/runtime.rs` | The Tokio runtime |
@@ -163,11 +171,10 @@ directly. Addons with catalogs also get rows on the home page.
 
 ```sh
 cargo test                 # unit tests
-cargo test -- --ignored    # live checks: Cinemeta, a CC-licensed torrent, mpv and MPRIS
+cargo test -- --ignored    # live checks: Cinemeta, a CC-licensed torrent, libmpv
 ```
 
-The live player tests open video windows; run them with `--test-threads 1`. The UI tests drive the
-real views headlessly through Rune's `Runtime`, on an empty backend.
+The UI tests drive the real views headlessly through Rune's `Runtime`, on an empty backend.
 
 ### Checking the UI without a window
 
@@ -187,13 +194,15 @@ network before each frame, so it shows what a window would a moment after launch
 ### Driving the real app
 
 `scripts/verify/rlex` runs Rlex in a hidden window with throwaway data, clicks and types by
-accessible name, and plays videos in a real mpv, so saving and resuming can be checked too
+accessible name, and really plays videos, so saving and resuming can be checked too
 (Linux; it uses Sway). `scripts/verify/rlex --help` lists the commands, and
 [docs/features](docs/features/README.md) has a recipe for each feature.
 
 ## Releasing
 
-`.github/workflows/windows-release.yml` tests, builds and publishes the Windows exe. There are
+`.github/workflows/windows-release.yml` tests, builds and publishes the Windows zip: `rlex.exe`
+and the libmpv it plays with, from [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake)
+(LGPL), pinned by version and hash in the workflow. There are
 two ways to start a release, both from `main`:
 
 - **The button.** Actions → Windows build → Run workflow, then pick `patch`, `minor` or `major`,
