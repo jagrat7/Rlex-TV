@@ -21,8 +21,7 @@ pub struct Computers {
     server: Option<Server>,
     /// Which server events belong to: a stopped one still reports its end.
     run: u64,
-    /// Where others find this computer, and the code that lets the next one in.
-    invite: Option<(String, String)>,
+    invite: Option<Invite>,
     share_error: Option<String>,
     address: TextEdit,
     code: TextEdit,
@@ -32,6 +31,13 @@ pub struct Computers {
     found: HashMap<String, Result<usize, String>>,
     /// When to ask them again, on the poll clock.
     next: f64,
+}
+
+/// Where others find this computer, and the code that lets the next one in.
+struct Invite {
+    address: String,
+    tailscale: Option<String>,
+    code: String,
 }
 
 impl App {
@@ -59,12 +65,19 @@ impl App {
         }
         match event {
             Event::Listening { addresses, code } => {
-                let address = addresses.into_iter().next().unwrap_or_default();
-                self.computers.invite = Some((address, code));
+                let code = with_dash(&code);
+                let address = sharing::home_address(&addresses).unwrap_or_default();
+                let tailscale =
+                    sharing::tailscale_address(&addresses).filter(|other| *other != address);
+                self.computers.invite = Some(Invite {
+                    address,
+                    tailscale,
+                    code,
+                });
             }
             Event::Paired { name, token, code } => {
                 if let Some(invite) = &mut self.computers.invite {
-                    invite.1 = code;
+                    invite.code = with_dash(&code);
                 }
                 self.toast_success(format!("{name} can now watch from here"));
                 self.core.sharing.devices.push(Device { name, token });
@@ -231,8 +244,9 @@ pub fn settings(s: &App) -> El {
 fn share_row(s: &App) -> El {
     let th = t();
     let on = s.core.sharing.on;
+    let port = s.core.sharing.port;
     let what = match &s.computers.invite {
-        Some((address, code)) => col()
+        Some(invite) => col()
             .gap(8.0)
             .child(muted(
                 "On the other computer, go to Settings, then Other computers, and enter:",
@@ -240,8 +254,14 @@ fn share_row(s: &App) -> El {
             .child(
                 row()
                     .gap(28.0)
-                    .child(shown("Address", with_port(address, s.core.sharing.port)))
-                    .child(shown("Code", format!("{}-{}", &code[..4], &code[4..]))),
+                    .child(shown("Address", with_port(&invite.address, port)))
+                    .children(
+                        invite
+                            .tailscale
+                            .as_ref()
+                            .map(|a| shown("Or over Tailscale", with_port(a, port))),
+                    )
+                    .child(shown("Code", invite.code.clone())),
             ),
         None if s.computers.server.is_some() => busy("Starting…"),
         None => muted("Other computers can't see this library."),
@@ -267,6 +287,13 @@ fn share_row(s: &App) -> El {
                 .on_press(move |s: &mut App, _| s.set_sharing(!on))
                 .build(),
         )
+}
+
+fn with_dash(code: &str) -> String {
+    match code.split_at_checked(4) {
+        Some((start, end)) => format!("{start}-{end}"),
+        None => code.to_string(),
+    }
 }
 
 fn with_port(address: &str, port: u16) -> String {

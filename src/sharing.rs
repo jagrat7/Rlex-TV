@@ -241,6 +241,31 @@ pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
     Ok(files)
 }
 
+/// The address to read out: the one this computer reaches its network from,
+/// not one a virtual machine or a VPN added. Finding it sends nothing.
+pub fn home_address(addresses: &[String]) -> Option<String> {
+    let route = || {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    };
+    let used = route().map(|a| a.ip().to_string()).unwrap_or_default();
+    addresses
+        .iter()
+        .find(|a| **a == used)
+        .or(addresses.first())
+        .cloned()
+}
+
+/// Its address on Tailscale, which works away from home too.
+pub fn tailscale_address(addresses: &[String]) -> Option<String> {
+    let on_tailscale = |a: &&String| {
+        a.parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)
+    };
+    addresses.iter().find(on_tailscale).cloned()
+}
+
 fn with_port(address: &str) -> anyhow::Result<String> {
     let address = address
         .trim()
