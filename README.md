@@ -64,8 +64,7 @@ Expand-Archive rlex-windows-x64.zip
 .\rlex-windows-x64\rlex.exe
 ```
 
-Keep `libmpv-2.dll` and `rlex-share.exe` next to `rlex.exe`: they play the videos and share your
-library. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
+Keep the files next to `rlex.exe` where they are: they play the videos and share your library. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
 ### Ratings
 
