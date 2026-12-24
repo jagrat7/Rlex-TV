@@ -145,6 +145,9 @@ One computer shares its library, and the others watch from it:
 Its titles then show up with your own, for as long as Rlex is open and sharing there. Each
 computer keeps its own watch history.
 
+To share from Linux with a firewall such as `ufw` on, let the other computers in first:
+`sudo ufw allow from 192.168.0.0/16 to any port 7575 proto tcp`.
+
 Both have to reach each other: the same home network, or a VPN such as
 [Tailscale](https://tailscale.com). Rlex remembers every address the other computer has, and uses
 whichever answers first. Don't open the port (TCP 7575) to the internet: videos aren't encrypted
