@@ -1,0 +1,52 @@
+# Library
+
+The user points Rlex at folders of videos. Rlex reads the file names, matches them to titles
+and posters, and shows one card per title, however many files it has.
+
+## Sub-features
+
+- `library-add` adds a folder and scans it.
+- `library-match` gives a recognised title its poster, year and details.
+- `library-unmatched` still shows a title nothing online matches, with its files.
+- `library-copies` lists copies of one video as sources, best first.
+- `library-remove` drops a folder's titles when the folder is removed.
+- `library-empty` invites a new user to add a folder.
+
+## How to get to it (user POV)
+
+- **My Library** in the top bar, or Ctrl+2.
+- The **New in your library** row on Home.
+- **Settings → Library folders**: Add folder, Rescan, Retry unmatched, Remove this folder.
+
+## Driving it with scripts/verify/rlex
+
+Preconditions: the baseline. `library-add` and `library-empty` need `$R up --empty`.
+
+- **See the library.** `$R click "My Library"`. Cards `Inception` (2010) and `Zorbl Quux`
+  (2 episodes) show. `$R data library.json` has four files; Inception's have a `matched` id of
+  `tt1375666`, Zorbl Quux's have `null`.
+- **Copies.** `$R click "Inception"`, `$R wait "Sources (2)"`, `$R click "Sources (2)"`. The 1080p
+  BluRay copy is listed above the 720p WEB-DL one.
+- **Unmatched title.** `$R click Close`, `$R click "Zorbl Quux"`. The sheet says the title didn't
+  match anything online and lists `S1 E1` and `S1 E2` with their files.
+- **Remove a folder.** `$R click Close`, `$R click Settings`, `$R click "Remove this folder"`,
+  `$R wait "No folders yet"`. `library_folders` in `$R data settings.json` is empty, and
+  My Library says `Your library is empty`.
+- **Add a folder.** On `$R up --empty`, save this as `pick.json` with the library folder `up`
+  printed, then run `$R snap picked --scene library --script pick.json --at mark:end+3`. The
+  picture shows both titles.
+
+  ```json
+  [{"t": 0.5, "type": "tap", "key": "library-add-empty"},
+   {"t": 1, "type": "file-dialog", "path": "/tmp/rlex-verify-.../library"},
+   {"t": 2, "type": "mark", "name": "end"}]
+  ```
+
+## Gotchas
+
+- Add folder opens the desktop's own file picker, which the hidden desktop can't drive. The
+  headless script answers it instead, and headless runs save nothing: `library-add` is proven
+  on screen, but not in `settings.json`.
+- Files that are hard links of one another count once. Copy a file to make a second copy.
+- `up` waits for the scan. After `Rescan`, wait for `Scanning…` to go: `$R wait "Scanning" --gone`.
+- Without the network nothing matches, and Inception looks like an unmatched title.

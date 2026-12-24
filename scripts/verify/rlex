@@ -1,0 +1,557 @@
+#!/usr/bin/python3
+"""Drives a private copy of Rlex the way a user does, and saves proof.
+
+  up [--empty]            build, then start Rlex on a hidden desktop with throwaway data
+  doctor                  is this instance worth driving? (read-only)
+  tree [TEXT]             what's on screen: role, name, position (only names with TEXT; fails if none)
+  click NAME              press the element with this accessible name
+        [--role R] [--nth N] [--has]   N counts from 1; --has matches part of the name
+  type TEXT               type into whatever has the keyboard
+  key COMBO               Escape, Return, ctrl+f, ctrl+2, ...
+  scroll DY               turn the wheel over the middle of the window (positive: down)
+  wait TEXT [--gone] [--timeout S]     until some element's name contains TEXT
+  shot NAME               screenshot and tree, into the evidence folder
+  data FILE               a file Rlex saved (settings.json, library.json, watch.json),
+                          also copied into the evidence folder
+  player [--quit]         the video player's command line (fails if none); --quit closes it
+  snap NAME [RUNE ARGS]   headless render of this instance's data, e.g. --scene library --at 1
+  restart                 quit and reopen Rlex on the same data
+  down                    stop everything `up` started; keeps the evidence
+
+RLEX_VERIFY=name picks the instance (default "default"), so several can run side by side.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+BIN = REPO / "target/debug/rlex"
+NAME = os.environ.get("RLEX_VERIFY", "default")
+RUN = Path(f"/tmp/rlex-verify-{os.getuid()}-{NAME}")
+STATE = RUN / "state.json"
+WIDTH, HEIGHT = 1280, 800
+TOOLS = ["sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg", "mpv", "xdg-mime"]
+
+
+def die(message):
+    sys.exit(f"rlex: {message}")
+
+
+def check_run():
+    """/tmp is shared: only a folder this user made privately is trusted."""
+    if not NAME.replace("-", "").replace("_", "").isalnum():
+        die("RLEX_VERIFY is letters, digits, - and _ only")
+    if RUN.is_symlink() or RUN.exists():
+        info = RUN.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            die(f"{RUN} isn't a private folder of yours; not using it")
+
+
+def state():
+    if not STATE.exists():
+        die(f"no instance named {NAME!r}; start one with `up`")
+    return json.loads(STATE.read_text())
+
+
+def app_env(**more):
+    """Nothing of the user's session or home reaches Rlex: only what's listed here."""
+    keep = {k: os.environ[k] for k in ("PATH", "LANG", "USER", "LOGNAME") if k in os.environ}
+    return keep | {
+        "HOME": str(RUN / "home"),
+        "XDG_DATA_HOME": str(RUN / "data"),
+        "XDG_CONFIG_HOME": str(RUN / "config"),
+        "XDG_CACHE_HOME": str(RUN / "cache"),
+        "XDG_RUNTIME_DIR": str(RUN / "run"),
+        "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
+    } | more
+
+
+def owned():
+    """Every process of this instance and its arguments, found by its private runtime folder."""
+    mark = f"XDG_RUNTIME_DIR={RUN}/run".encode()
+    # Sway's file capabilities hide its environment, so it's known by its config.
+    sway = [b"sway", b"-c", f"{RUN}/sway.conf".encode()]
+    found = {}
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+            mine = args[:3] == sway or mark in (proc / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if mine and args[0] and int(proc.name) != os.getpid():
+            found[int(proc.name)] = [a.decode(errors="replace") for a in args if a]
+    return found
+
+
+def alive(pid):
+    return pid in owned()
+
+
+def until(check, seconds, what):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if result := check():
+            return result
+        time.sleep(0.2)
+    die(f"gave up after {seconds:g}s waiting for {what}")
+
+
+# Starting and stopping
+
+
+def build():
+    cargo = shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
+    if not Path(cargo).exists():
+        die("cargo not found; install Rust with rustup")
+    subprocess.run([cargo, "build", "--locked", "--target-dir", str(REPO / "target")], cwd=REPO, check=True)
+
+
+def fixtures(port):
+    """A small library, and a local Stremio addon to add as a source."""
+    clip = RUN / "clip.mkv"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=5", "-t", "600",
+         "-c:v", "libx264", "-preset", "ultrafast", str(clip)], check=True)
+    for name in ("Movies/Inception (2010)/Inception.2010.1080p.BluRay.mkv",
+                 "Movies/Inception.2010.720p.WEB-DL.mkv",
+                 "TV/Zorbl Quux/Season 1/Zorbl.Quux.S01E01.mkv",
+                 "TV/Zorbl Quux/Season 1/Zorbl.Quux.S01E02.mkv"):
+        path = RUN / "library" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Copies, not links: Rlex counts a hard-linked file once.
+        shutil.copy(clip, path)
+
+    addon = RUN / "addon"
+    film = {"id": "tt1254207", "type": "movie", "name": "Big Buck Bunny"}
+    files = {
+        "manifest.json": {
+            "id": "local.verify", "version": "1.0.0", "name": "Verify Source",
+            "description": "Local fixture for scripts/verify/rlex", "types": ["movie"],
+            "resources": ["catalog", "stream"],
+            "catalogs": [{"type": "movie", "id": "picks", "name": "Verify Picks"}]},
+        "catalog/movie/picks.json": {"metas": [film]},
+        "stream/movie/tt1254207.json": {"streams": [
+            {"name": "Verify 180p", "title": "Fixture clip", "url": f"http://127.0.0.1:{port}/clip.mkv"}]},
+    }
+    for name, body in files.items():
+        path = addon / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(body))
+    clip.rename(addon / "clip.mkv")
+
+
+def up(args):
+    if RUN.exists():
+        die(f"{NAME!r} already exists ({RUN}); run `down` first, or set RLEX_VERIFY to another name")
+    if missing := missing_tools():
+        die(f"missing: {', '.join(missing)}")
+    build()
+    evidence = REPO / "target/verify" / f"{time.strftime('%Y%m%d-%H%M%S')}-{NAME}"
+    evidence.mkdir(parents=True)
+    RUN.mkdir(mode=0o700)
+    for name in ("home", "data/rlex", "config", "cache", "run", "library"):
+        (RUN / name).mkdir(parents=True)
+    (RUN / "run").chmod(0o700)
+    try:
+        start(args, evidence)
+    except BaseException:
+        shutil.copytree(RUN, evidence / "failed-start", dirs_exist_ok=True,
+                        ignore=lambda d, names: [n for n in names if not n.endswith((".log", ".conf"))
+                                                 and not (Path(d) == RUN and n == "data")])
+        stop()
+        raise
+
+
+def start(args, evidence):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    fixtures(port)
+    subprocess.Popen(
+        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(RUN / "addon")],
+        env=app_env(), stdout=open(RUN / "addon.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    if not args.empty:
+        (RUN / "data/rlex/settings.json").write_text(json.dumps({"library_folders": [str(RUN / "library")]}))
+    (RUN / "config/mimeapps.list").write_text("[Default Applications]\nvideo/x-matroska=mpv.desktop\n")
+    (RUN / "sway.conf").write_text(
+        f"output HEADLESS-1 resolution {WIDTH}x{HEIGHT}\n"
+        "default_border none\n"
+        "xwayland disable\n"
+        # The player floats in a corner and leaves the keyboard to Rlex.
+        'for_window [app_id="mpv"] floating enable, resize set 400 225, move position 860 555\n'
+        'no_focus [app_id="mpv"]\n'
+        f"exec env > {RUN}/session.env\n")
+    subprocess.Popen(
+        ["dbus-run-session", "--", "sway", "-c", str(RUN / "sway.conf")],
+        env=app_env(WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1"),
+        stdout=open(RUN / "sway.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+
+    def session():
+        path = RUN / "session.env"
+        env = dict(l.split("=", 1) for l in path.read_text().splitlines() if "=" in l) if path.exists() else {}
+        keys = ("WAYLAND_DISPLAY", "SWAYSOCK", "DBUS_SESSION_BUS_ADDRESS")
+        return all(k in env for k in keys) and {k: env[k] for k in keys}
+
+    env = app_env(**until(session, 15, "the hidden desktop (see sway.log)"))
+    # Rlex publishes its accessibility tree once something asks for it. Started by hand:
+    # the bus would otherwise ask systemd for the user's own registry.
+    subprocess.Popen([registry()], env=env, stdout=open(RUN / "registry.log", "w"),
+                     stderr=subprocess.STDOUT, start_new_session=True)
+    until(lambda: "running" in (RUN / "registry.log").read_text(), 10, "the accessibility registry")
+    subprocess.run(
+        ["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus", "--method",
+         "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
+        env=env, check=True, stdout=subprocess.DEVNULL)
+    STATE.write_text(json.dumps({"env": env, "port": port, "evidence": str(evidence), "empty": args.empty}))
+    launch()
+    print(f"ready: {NAME}\nsource to add: http://127.0.0.1:{port}/manifest.json\n"
+          f"library folder: {RUN / 'library'}\nevidence: {evidence}")
+
+
+def launch():
+    st = state()
+    library = RUN / "data/rlex/library.json"
+    before = library.stat().st_mtime_ns if library.exists() else 0
+    app = subprocess.Popen([str(BIN)], env=st["env"], stdout=open(RUN / "app.log", "a"),
+                           stderr=subprocess.STDOUT, start_new_session=True)
+    STATE.write_text(json.dumps(st | {"app": app.pid, "built": BIN.stat().st_mtime_ns}))
+    until(lambda: any(e["name"] == "My Library" for e in elements()), 30, "Rlex's window (see app.log)")
+    if json.loads((RUN / "data/rlex/settings.json").read_text() if (RUN / "data/rlex/settings.json").exists()
+                  else "{}").get("library_folders"):
+        until(lambda: library.exists() and library.stat().st_mtime_ns > before, 40, "the library scan")
+
+
+def restart(_):
+    pid = state()["app"]
+    if alive(pid):
+        os.kill(pid, signal.SIGTERM)
+        until(lambda: not alive(pid), 10, "Rlex to quit")
+    launch()
+    print("ready")
+
+
+def stop():
+    for sig, seconds in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        for pid in owned():
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        end = time.monotonic() + seconds
+        while owned() and time.monotonic() < end:
+            time.sleep(0.1)
+    # Desktop services mount folders under the runtime dir; never delete through one.
+    for line in Path("/proc/mounts").read_text().splitlines():
+        mount = line.split()[1]
+        if mount.startswith(f"{RUN}/"):
+            subprocess.run(["fusermount3", "-u", mount], check=True)
+    if left := owned():
+        die(f"still running, nothing deleted: {left}")
+    shutil.rmtree(RUN)
+
+
+def down(_):
+    evidence = Path(state()["evidence"]) if STATE.exists() else None
+    if not RUN.exists():
+        die(f"no instance named {NAME!r}")
+    if evidence and evidence.exists():
+        for log in RUN.glob("*.log"):
+            shutil.copy(log, evidence)
+    stop()
+    print(f"stopped {NAME}" + (f"; evidence kept in {evidence}" if evidence else ""))
+
+
+# Checking
+
+
+def registry():
+    return next((p for p in ("/usr/lib/at-spi2-registryd", "/usr/libexec/at-spi2-registryd",
+                             "/usr/lib/at-spi2-core/at-spi2-registryd") if Path(p).exists()), None)
+
+
+def missing_tools():
+    missing = [t for t in TOOLS if not shutil.which(t)]
+    if not registry():
+        missing.append("at-spi2-registryd (at-spi2-core)")
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+    except (ImportError, ValueError):
+        missing.append("gi with Atspi 2.0 for /usr/bin/python3 (python-gobject)")
+    return missing
+
+
+def doctor(_):
+    failed = False
+
+    def check(ok, what):
+        nonlocal failed
+        failed |= not ok
+        print(("ok    " if ok else "FAIL  ") + what)
+
+    missing = missing_tools()
+    check(not missing, "tools installed" if not missing else f"missing: {', '.join(missing)}")
+    if not STATE.exists():
+        print(f"      no instance named {NAME!r}; `up` starts one")
+        sys.exit(failed)
+    st = state()
+    check(alive(st["app"]), f"Rlex running (pid {st['app']})")
+    sources = [REPO / "Cargo.toml", REPO / "Cargo.lock", *(REPO / "src").rglob("*.rs")]
+    newest = max(p.stat().st_mtime_ns for p in sources)
+    built = BIN.stat().st_mtime_ns if BIN.exists() else 0
+    check(built == st["built"] and newest <= built, "runs the current source (if not: `down`, then `up`)")
+    check(any(e["role"] == "frame" for e in elements()), "window answers")
+    try:
+        with socket.create_connection(("127.0.0.1", st["port"]), 2):
+            served = True
+    except OSError:
+        served = False
+    check(served, f"fixture source on port {st['port']}")
+    check(st["env"]["XDG_DATA_HOME"] == str(RUN / "data"), f"data is throwaway ({RUN / 'data/rlex'})")
+    sys.exit(failed)
+
+
+# Looking
+
+
+def elements():
+    """The window's accessibility tree, as a flat list in tree order."""
+    # These would outrank the private session's own accessibility bus.
+    for name in ("AT_SPI_BUS_ADDRESS", "AT_SPI_DISPLAY"):
+        os.environ.pop(name, None)
+    os.environ.update(state()["env"])
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
+    out = []
+
+    def walk(node, depth):
+        try:
+            role, name = node.get_role_name(), node.get_name() or ""
+            component = node.get_component_iface()
+            box = component and component.get_extents(Atspi.CoordType.WINDOW)
+            count = node.get_child_count()
+        except GLib.Error:
+            return  # It left the screen while being read.
+        out.append({"role": role, "name": name, "depth": depth,
+                    "box": (box.x, box.y, box.width, box.height) if box else None})
+        for i in range(count):
+            try:
+                child = node.get_child_at_index(i)
+            except GLib.Error:
+                continue
+            if child:
+                walk(child, depth + 1)
+
+    desktop = Atspi.get_desktop(0)
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app and app.get_name() == "rlex":
+            walk(app, 0)
+    return out
+
+
+def lines(items):
+    return "\n".join(f"{'  ' * e['depth']}{e['role']} {e['name']!r} {e['box']}" for e in items if e["name"])
+
+
+def tree(args):
+    found = [e for e in elements() if e["name"] and args.text.lower() in e["name"].lower()]
+    if not found:
+        die(f"nothing on screen contains {args.text!r}")
+    print(lines(found))
+
+
+def wait(args):
+    text = args.text.lower()
+    until(lambda: any(text in e["name"].lower() for e in elements()) != args.gone, args.timeout,
+          f"{args.text!r} to {'go' if args.gone else 'show'}")
+
+
+def shot(args):
+    st = state()
+    out = Path(st["evidence"]) / args.name
+    subprocess.run(["grim", f"{out}.png"], env=st["env"], check=True)
+    Path(f"{out}.txt").write_text(lines(elements()) + "\n")
+    print(f"{out}.png\n{out}.txt")
+
+
+def data(args):
+    path = RUN / "data/rlex" / args.file
+    if not path.exists():
+        die(f"Rlex hasn't saved {args.file}")
+    evidence = Path(state()["evidence"])
+    print(path.read_text())
+    shutil.copy(path, evidence / f"{time.strftime('%H%M%S')}-{Path(args.file).name}")
+
+
+def player(args):
+    playing = {pid: args for pid, args in owned().items() if Path(args[0]).name == "mpv"}
+    if not playing:
+        die("no player is open")
+    print("\n".join(" ".join(a) for a in playing.values()))
+    if args.quit:
+        for pid in playing:
+            os.kill(pid, signal.SIGTERM)
+        until(lambda: not playing.keys() & owned().keys(), 10, "the player to close")
+        time.sleep(0.7)
+
+
+def snap(args):
+    out = Path(state()["evidence"]) / args.name
+    subprocess.run([str(BIN), "--snap", f"{out}.png", "--tree", f"{out}.json", *args.rune],
+                   env=app_env(RUST_LOG="warn"), check=True)
+    print(f"{out}.png\n{out}.json")
+
+
+# Driving
+
+
+class Pointer:
+    """A mouse on the hidden desktop: just enough Wayland to use wlr-virtual-pointer."""
+
+    def __init__(self):
+        env = state()["env"]
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(5)
+        self.sock.connect(f"{env['XDG_RUNTIME_DIR']}/{env['WAYLAND_DISPLAY']}")
+        self.send(1, 1, struct.pack("I", 2))  # wl_display.get_registry -> 2
+        self.send(1, 0, struct.pack("I", 3))  # wl_display.sync -> 3
+        interface = b"zwlr_virtual_pointer_manager_v1\0"
+        name, buffer, synced = None, b"", False
+        while not synced:
+            buffer += self.sock.recv(65536)
+            while len(buffer) >= 8:
+                sender, word = struct.unpack("II", buffer[:8])
+                if len(buffer) < word >> 16:
+                    break
+                body, buffer = buffer[8:word >> 16], buffer[word >> 16:]
+                if sender == 2 and body[8:8 + len(interface)] == interface:
+                    name = struct.unpack("I", body[:4])[0]
+                synced |= sender == 3
+        if name is None:
+            die("this Sway has no virtual pointer support")
+        padded = interface + b"\0" * (-len(interface) % 4)
+        self.send(2, 0, struct.pack("II", name, len(interface)) + padded + struct.pack("II", 1, 4))
+        self.send(4, 0, struct.pack("II", 0, 5))  # create_virtual_pointer(any seat) -> 5
+        time.sleep(0.3)  # Rlex notices the mouse.
+
+    def send(self, target, opcode, body=b""):
+        self.sock.sendall(struct.pack("II", target, (8 + len(body)) << 16 | opcode) + body)
+
+    def frame(self, opcode, *values):
+        self.send(5, opcode, struct.pack(f"{len(values) + 1}I", int(time.monotonic() * 1000) & 0xFFFFFFFF, *values))
+        self.send(5, 4)
+        time.sleep(0.08)
+
+    def move(self, x, y):
+        self.frame(1, int(x), int(y), WIDTH, HEIGHT)
+
+    def click(self, x, y):
+        self.move(x, y)
+        self.frame(2, 0x110, 1)
+        self.frame(2, 0x110, 0)
+
+    def wheel(self, dy):
+        self.frame(3, 0, int(dy * 256) & 0xFFFFFFFF)
+
+
+def find(args):
+    # Rlex leaves whatever is behind an open sheet or dialog out of the tree.
+    def named(e):
+        return args.name in e["name"] if args.has else e["name"] == args.name
+
+    hits = [e for e in elements() if named(e) and e["box"] and e["box"][2] > 0 and e["box"][3] > 0
+            and (e["role"] == args.role if args.role else True)]
+    # A button and its caption share a name; count the button only.
+    if not args.role:
+        hits = [e for e in hits if e["role"] != "label"] or hits
+    if len(hits) < (args.nth or 1):
+        die(f"found {len(hits)} called {args.name!r}; see `tree`")
+    if len(hits) > 1 and not args.nth:
+        die(f"{len(hits)} are called {args.name!r}; add --role or --nth:\n{lines(hits)}")
+    return hits[(args.nth or 1) - 1]
+
+
+def click(args):
+    pointer = Pointer()
+    for _ in range(60):
+        hit = find(args)
+        x, y, w, h = hit["box"]
+        cx, cy = x + w / 2, y + h / 2
+        if 0 <= cy < HEIGHT - 10:
+            break
+        pointer.move(WIDTH / 2, HEIGHT / 2)
+        pointer.wheel(max(-200, min(200, cy - HEIGHT / 2)))
+        time.sleep(0.3)
+    if not (0 <= cx < WIDTH and 0 <= cy < HEIGHT):
+        die(f"{args.name!r} is off screen at {hit['box']}")
+    pointer.click(cx, cy)
+    time.sleep(0.7)
+    print(f"clicked {hit['role']} {hit['name']!r} at {cx:g},{cy:g}")
+
+
+def scroll(args):
+    pointer = Pointer()
+    pointer.move(WIDTH / 2, HEIGHT / 2)
+    pointer.wheel(args.dy)
+    time.sleep(0.7)
+
+
+# The app drops the first key of a keyboard that only just appeared, hence "-s".
+def type_text(args):
+    subprocess.run(["wtype", "-s", "400", "-d", "30", args.text], env=state()["env"], check=True)
+
+
+def key(args):
+    *mods, name = args.combo.split("+")
+    command = ["wtype", "-s", "400"]
+    for mod in mods:
+        command += ["-M", mod]
+    subprocess.run(command + ["-k", name], env=state()["env"], check=True)
+    time.sleep(0.7)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(name, run, *arguments):
+        sub = commands.add_parser(name)
+        sub.set_defaults(run=run)
+        for flags, options in arguments:
+            sub.add_argument(*flags, **options)
+
+    flag = {"action": "store_true"}
+    command("up", up, (["--empty"], flag))
+    command("doctor", doctor)
+    command("tree", tree, (["text"], {"nargs": "?", "default": ""}))
+    command("click", click, (["name"], {}), (["--role"], {}), (["--nth"], {"type": int}), (["--has"], flag))
+    command("type", type_text, (["text"], {}))
+    command("key", key, (["combo"], {}))
+    command("scroll", scroll, (["dy"], {"type": float}))
+    command("wait", wait, (["text"], {}), (["--gone"], flag), (["--timeout"], {"type": float, "default": 20}))
+    command("shot", shot, (["name"], {}))
+    command("data", data, (["file"], {}))
+    command("player", player, (["--quit"], flag))
+    command("snap", snap, (["name"], {}), (["rune"], {"nargs": argparse.REMAINDER}))
+    command("restart", restart)
+    command("down", down)
+    args = parser.parse_args()
+    check_run()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()
