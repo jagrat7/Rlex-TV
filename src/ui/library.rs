@@ -62,10 +62,7 @@ impl App {
         let scan = async move {
             tokio::task::spawn_blocking(move || {
                 let files = library::scan(&folders, &previous);
-                Library {
-                    files,
-                    misses: previous.misses,
-                }
+                Library { files, ..previous }
             })
             .await
         };
@@ -76,7 +73,7 @@ impl App {
             }
             Ok(library) => {
                 // Show the files straight away; posters follow once matched.
-                s.core.library = library.clone();
+                s.core.set_library(library.clone());
                 let client = s.core.client.clone();
                 let matched = async move {
                     let mut library = library;
@@ -85,7 +82,7 @@ impl App {
                 };
                 s.bg.run(matched, |s, library, _| {
                     s.core.scanning = false;
-                    s.core.library = library;
+                    s.core.set_library(library);
                     s.core.save_library();
                 });
             }

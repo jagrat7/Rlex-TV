@@ -1,12 +1,20 @@
-//! The user's other computers: sharing this library with them.
+//! The user's other computers: sharing this library with them, and watching
+//! from theirs. Their files join the library's own once a minute, and leave
+//! it while their computer can't be reached.
 
-use rune::{El, col, icon, row, text};
+use std::collections::HashMap;
+use std::time::Duration;
+
+use rune::{El, TextEdit, Tx, col, icon, row, text};
+use rune_kit::TextInput;
 
 use super::settings::panel_row;
 use super::theme::{t, ty};
 use super::widgets::{Button, Size, Variant, busy, error_text, muted, ruled, section};
 use super::{App, icons};
-use crate::sharing::{self, Device, Event, Server};
+use crate::sharing::{self, Computer, Device, Event, Server};
+
+const REFRESH_SECS: f64 = 60.0;
 
 #[derive(Default)]
 pub struct Computers {
@@ -15,6 +23,14 @@ pub struct Computers {
     run: u64,
     invite: Option<Invite>,
     share_error: Option<String>,
+    address: TextEdit,
+    code: TextEdit,
+    connecting: bool,
+    connect_error: Option<String>,
+    /// By token: how many videos a computer shares, or why it can't be reached.
+    found: HashMap<String, Result<usize, String>>,
+    /// When to ask them again, on the poll clock.
+    next: f64,
 }
 
 /// Where others find this computer, and the code that lets the next one in.
@@ -102,11 +118,82 @@ impl App {
             self.save_sharing();
         }
     }
+
+    fn connect(&mut self) {
+        if self.computers.connecting {
+            return;
+        }
+        self.computers.connecting = true;
+        self.computers.connect_error = None;
+        let (address, code) = (
+            self.computers.address.text.clone(),
+            self.computers.code.text.clone(),
+        );
+        let work = async move { sharing::pair(&address, &code).await };
+        self.bg.run(work, |s, paired, _| {
+            s.computers.connecting = false;
+            let added = paired.and_then(|computer| {
+                s.core.add_computer(computer.clone())?;
+                Ok(computer)
+            });
+            match added {
+                Ok(computer) => {
+                    s.computers.address.clear();
+                    s.computers.code.clear();
+                    s.toast_success(format!("Connected to {}", computer.name));
+                    s.load_computer(computer);
+                }
+                Err(err) => s.computers.connect_error = Some(format!("{err:#}")),
+            }
+        });
+    }
+
+    fn load_computer(&mut self, computer: Computer) {
+        let token = computer.token.clone();
+        let work = async move { sharing::files(&computer).await };
+        self.bg.run(work, move |s, files, _| {
+            // Removed while it was answering.
+            if !s.core.settings.computers.iter().any(|c| c.token == token) {
+                return;
+            }
+            let (files, found) = match files {
+                Ok(files) => {
+                    let count = files.len();
+                    (files, Ok(count))
+                }
+                Err(err) => (Vec::new(), Err(format!("{err:#}"))),
+            };
+            s.core.set_shared(&token, files);
+            s.computers.found.insert(token, found);
+        });
+    }
+
+    /// Asks the other computers what they share, once a minute.
+    pub fn refresh_computers(&mut self, clock: f64, tx: &mut Tx) {
+        if !self.started || self.core.settings.computers.is_empty() {
+            return;
+        }
+        if clock >= self.computers.next {
+            self.computers.next = clock + REFRESH_SECS;
+            for computer in self.core.settings.computers.clone() {
+                self.load_computer(computer);
+            }
+        }
+        tx.wake_after(Duration::from_secs_f64(self.computers.next - clock));
+    }
+
+    fn remove_computer(&mut self, token: &str) {
+        self.computers.found.remove(token);
+        if let Err(err) = self.core.remove_computer(token) {
+            self.toast_error(format!("{err:#}"));
+        }
+    }
 }
 
 pub fn settings(s: &App) -> El {
     let c = &s.computers;
     let sharing = &s.core.sharing;
+    let computers = &s.core.settings.computers;
     let devices = sharing.devices.iter().enumerate().map(|(i, device)| {
         let token = device.token.clone();
         computer_row(
@@ -116,14 +203,41 @@ pub fn settings(s: &App) -> El {
             move |s| s.remove_device(&token),
         )
     });
+    let theirs = computers.iter().enumerate().map(|(i, computer)| {
+        let status = match c.found.get(&computer.token) {
+            None => busy("Connecting…"),
+            Some(Ok(1)) => text("Connected, 1 video")
+                .font(ty::SMALL)
+                .color(t().success),
+            Some(Ok(n)) => text(format!("Connected, {n} videos"))
+                .font(ty::SMALL)
+                .color(t().success),
+            Some(Err(err)) => error_text(err.clone()),
+        };
+        let token = computer.token.clone();
+        computer_row(i, &computer.name, status, move |s| {
+            s.remove_computer(&token)
+        })
+    });
     section(
         "Other computers",
         col()
             .w_full()
             .gap(14.0)
-            .child(muted("Let another computer with Rlex watch what's here."))
+            .child(muted(
+                "Watch what's on another computer with Rlex, or let it watch what's here.",
+            ))
             .child(ruled(std::iter::once(share_row(s)).chain(devices)))
-            .children(c.share_error.clone().map(error_text)),
+            .children(c.share_error.clone().map(error_text))
+            .child(
+                text("Watch from another computer")
+                    .font(ty::SUBHEAD)
+                    .color(t().text)
+                    .mt(10.0),
+            )
+            .child(connect_form(c))
+            .children(c.connect_error.clone().map(error_text))
+            .children((!computers.is_empty()).then(|| ruled(theirs))),
     )
 }
 
@@ -197,6 +311,46 @@ fn shown(label: &'static str, value: String) -> El {
         .gap(2.0)
         .child(text(label).font(ty::CAPTION).color(t().muted))
         .child(text(value).font(ty::MONO).color(t().text).selectable(true))
+}
+
+fn connect_form(c: &Computers) -> El {
+    let th = t();
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            TextInput::new(&c.address)
+                .placeholder("Address, like 192.168.0.5")
+                .label("Its address")
+                .width(None)
+                .height(34.0)
+                .disabled(c.connecting)
+                .on_edit(|s: &mut App| &mut s.computers.address)
+                .on_change(|s: &mut App, _| s.computers.connect_error = None)
+                .on_submit(|s: &mut App, _| s.connect())
+                .build(&th.kit)
+                .grow(1.0),
+        )
+        .child(
+            TextInput::new(&c.code)
+                .placeholder("Code")
+                .label("Its code")
+                .width(Some(150.0))
+                .height(34.0)
+                .disabled(c.connecting)
+                .on_edit(|s: &mut App| &mut s.computers.code)
+                .on_change(|s: &mut App, _| s.computers.connect_error = None)
+                .on_submit(|s: &mut App, _| s.connect())
+                .build(&th.kit),
+        )
+        .child(
+            Button::new("Connect")
+                .variant(Variant::Accent)
+                .busy(c.connecting)
+                .on_press(|s: &mut App, _| s.connect())
+                .build(),
+        )
 }
 
 fn computer_row(i: usize, name: &str, status: El, remove: impl Fn(&mut App) + 'static) -> El {
