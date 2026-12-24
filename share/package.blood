@@ -1,0 +1,15 @@
+/// `rlex-share`: lets the user's other computers list this one's library and play from it.
+/// `build.sh` and `build.ps1` build it. Only `http`'s parser and header writer are used.
+Package {
+    name: "rlex_share"
+    entry: "rlex_share.main"
+    toolchain: "0.0.22"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
