@@ -1,4 +1,4 @@
-# Builds rlex.exe on GitHub's Windows runners, and releases it.
+# Builds rlex.exe on GitHub's Windows runners, and releases it in a zip with libmpv.
 #
 # Two ways to release, both from main:
 #   - Run this workflow (Actions → Windows build → Run workflow) and pick patch, minor or
@@ -11,7 +11,7 @@
 # anything else is a full release and becomes /releases/latest.
 #
 # Pull requests that touch the build, and runs started on any branch but main, build and
-# test the same way and upload the exe to the run page, without publishing anything.
+# test the same way and upload the zip to the run page, without publishing anything.
 name: Windows build
 
 on:
@@ -158,10 +158,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # What plays the videos: an LGPL build, from the Flutter player media-kit's releases.
+      # To update it, change the version and take the hash from the release's page.
+      - name: Get libmpv
+        shell: bash
+        env:
+          TAG: "20261123"
+          FILE: mpv-dev-x86_64-20261123-git-b0841e8c4d.7z
+          SHA256: 437191bc801cd6f9f87c24e79a7f4afd117d07f609d196184a031634bcc1dcd3
+        run: |
+          curl -fsSLo libmpv.7z "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/$TAG/$FILE"
+          echo "$SHA256 *libmpv.7z" | sha256sum --check
+          7z e libmpv.7z -olibmpv libmpv-2.dll
+          # Rlex loads it from the folder its exe is in; for the tests, that's deps.
+          mkdir -p target/release/deps
+          cp libmpv/libmpv-2.dll target/release/deps/
+
       # --release shares its compiled dependencies with the build below.
       - name: Test
         shell: bash
         run: cargo test --release --locked
+
+      - name: Test playback with libmpv
+        shell: bash
+        run: cargo test --release --locked player::live_tests -- --ignored
 
       - name: Build
         shell: bash
@@ -171,12 +191,15 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p dist
-          cp target/release/rlex.exe dist/rlex-windows-x64.exe
+          cp target/release/rlex.exe libmpv/
+          echo "libmpv-2.dll is mpv and FFmpeg, under the LGPL 2.1 or later." \
+            "Source and build: https://github.com/media-kit/libmpv-win32-video-cmake" > libmpv/libmpv.txt
+          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll libmpv.txt)
 
       - uses: actions/upload-artifact@v4
         with:
           name: rlex-windows-x64
-          path: dist/rlex-windows-x64.exe
+          path: dist/rlex-windows-x64.zip
 
   release:
     name: Publish
@@ -241,6 +264,6 @@ jobs:
         run: |
           flags=()
           [[ $PRERELEASE == true ]] && flags+=(--prerelease)
-          gh release create "v$VERSION" dist/rlex-windows-x64.exe \
+          gh release create "v$VERSION" dist/rlex-windows-x64.zip \
             --target "$TARGET" --title "Rlex v$VERSION" --generate-notes "${flags[@]}"
           echo "Published https://github.com/${{ github.repository }}/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"
