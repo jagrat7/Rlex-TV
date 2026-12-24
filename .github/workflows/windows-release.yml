@@ -1,4 +1,5 @@
-# Builds rlex.exe on GitHub's Windows runners, and releases it in a zip with libmpv.
+# Builds rlex.exe and rlex-share.exe on GitHub's Windows runners, and releases them in a zip with
+# libmpv.
 #
 # Two ways to release, both from main:
 #   - Run this workflow (Actions → Windows build → Run workflow) and pick patch, minor or
@@ -22,6 +23,7 @@ on:
     paths:
       - .github/workflows/windows-release.yml
       - scripts/release-version.sh
+      - share/**
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -185,6 +187,10 @@ jobs:
           cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
           cargo test --release --locked player::live_tests -- --ignored
 
+      - name: Build the sharing server
+        shell: pwsh
+        run: share/build.ps1 release
+
       - name: Build
         shell: bash
         env:
@@ -193,10 +199,10 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p dist
-          cp target/release/rlex.exe libmpv/
+          cp target/release/rlex.exe target/release/rlex-share.exe libmpv/
           echo "libmpv-2.dll is mpv and FFmpeg, under the LGPL 2.1 or later." \
             "Source and build: https://github.com/media-kit/libmpv-win32-video-cmake" > libmpv/libmpv.txt
-          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll libmpv.txt)
+          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe rlex-share.exe libmpv-2.dll libmpv.txt)
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1,7 +1,7 @@
 //! Playback: start a title or episode without choosing a source, or a
 //! chosen file or stream, in Rlex's own player.
 //!
-//! The pick is the best copy on this computer, then the first direct (URL)
+//! The pick is the best copy on this computer or the user's others, then the first direct (URL)
 //! stream a source offers, then the first torrent. A series without a chosen
 //! episode plays its next-up episode: the one in progress, the one after the
 //! last finished, or the first.
@@ -59,9 +59,8 @@ impl App {
     }
 
     pub fn play_file(&mut self, file: LocalFile, item: PlayItem) {
-        let path = file.path.to_string_lossy().into_owned();
-        if self.claim(&path) {
-            self.launch(path, item);
+        if self.claim(&file.target()) {
+            self.launch_file(&file, item);
         }
     }
 
@@ -105,7 +104,7 @@ impl App {
             .next()
             .or_else(|| self.local_copy(&item));
         if let Some(file) = file {
-            return self.launch(file.path.to_string_lossy().into_owned(), item);
+            return self.launch_file(&file, item);
         }
         if item.meta_id.starts_with("local:") {
             return self.play_failed(anyhow!("The file for this is gone. Rescan the library."));
@@ -170,11 +169,21 @@ impl App {
         start
     }
 
-    /// Opens `target` in the player, resuming where the history says.
+    fn launch_file(&mut self, file: &LocalFile, item: PlayItem) {
+        let token = file.remote.as_ref().map(|r| r.token.clone());
+        self.open_player(file.target(), token, item);
+    }
+
     pub(super) fn launch(&mut self, target: String, item: PlayItem) {
+        self.open_player(target, None, item);
+    }
+
+    /// Opens `target` in the player, resuming where the history says.
+    fn open_player(&mut self, target: String, token: Option<String>, item: PlayItem) {
         let (volume, muted) = self.sound;
         let launch = Launch {
             target,
+            token,
             start: self.core.watch.resume_position(&item.video_id),
             volume,
             muted,
@@ -233,7 +242,7 @@ impl App {
             return self.play_failed(anyhow!("No files found for this title."));
         };
         let item = local_item(target, video);
-        self.launch(file.path.to_string_lossy().into_owned(), item);
+        self.launch_file(&file, item);
     }
 }
 
@@ -249,7 +258,7 @@ pub fn pick_stream(results: &StreamResults) -> Option<&FoundStream> {
 /// Why nothing could be picked, worded for a toast.
 pub fn no_stream_reason(results: &StreamResults) -> anyhow::Error {
     if results.asked == 0 {
-        anyhow!("Nothing on this computer, and no sources added. Add one in Settings.")
+        anyhow!("Nothing on your computers, and no sources added. Add one in Settings.")
     } else if results.streams.is_empty() && !results.failures.is_empty() {
         anyhow!("Your sources didn't answer. Try again in a moment.")
     } else {

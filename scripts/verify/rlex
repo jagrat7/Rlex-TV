@@ -41,7 +41,7 @@ NAME = os.environ.get("RLEX_VERIFY", "default")
 RUN = Path(f"/tmp/rlex-verify-{os.getuid()}-{NAME}")
 STATE = RUN / "state.json"
 WIDTH, HEIGHT = 1280, 800
-TOOLS = ["sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg"]
+TOOLS = ["clang", "sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg"]
 
 
 def die(message):
@@ -115,6 +115,7 @@ def build():
     if not Path(cargo).exists():
         die("cargo not found; install Rust with rustup")
     subprocess.run([cargo, "build", "--locked", "--target-dir", str(REPO / "target")], cwd=REPO, check=True)
+    subprocess.run([str(REPO / "share/build.sh"), "debug"], check=True)
 
 
 def fixtures(port):
@@ -181,16 +182,22 @@ def up(args):
         raise
 
 
-def start(args, evidence):
+def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+        return s.getsockname()[1]
+
+
+def start(args, evidence):
+    port = free_port()
     fixtures(port)
     subprocess.Popen(
         [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(RUN / "addon")],
         env=app_env(), stdout=open(RUN / "addon.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
     if not args.empty:
         (RUN / "data/rlex/settings.json").write_text(json.dumps({"library_folders": [str(RUN / "library")]}))
+    # A port of its own, so several instances can share, and a name to tell them apart.
+    (RUN / "data/rlex/sharing.json").write_text(json.dumps({"name": f"PC {NAME}", "port": free_port()}))
     (RUN / "sway.conf").write_text(
         f"output HEADLESS-1 resolution {WIDTH}x{HEIGHT}\n"
         "default_border none\n"

@@ -7,6 +7,7 @@ mod library;
 mod player;
 mod ratings;
 mod runtime;
+mod sharing;
 mod state;
 mod store;
 mod torrent;
