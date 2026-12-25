@@ -17,6 +17,7 @@ use futures::future::{BoxFuture, Shared, join_all};
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
 use crate::library::{Library, LibraryTitle, LocalFile};
 use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
+use crate::sharing::{Computer, Sharing};
 use crate::store::{self, Settings};
 use crate::torrent::{Engine, TorrentInfo};
 use crate::watch::WatchState;
@@ -75,6 +76,7 @@ impl StreamResults {
 
 pub struct Core {
     pub settings: Settings,
+    pub sharing: Sharing,
     pub library: Library,
     pub watch: WatchState,
     pub engine: EngineStatus,
@@ -89,6 +91,7 @@ impl Core {
     pub fn load() -> Self {
         Self {
             settings: store::load(SETTINGS_FILE),
+            sharing: store::load(Sharing::FILE),
             library: store::load(Library::FILE),
             watch: store::load(WatchState::FILE),
             engine: EngineStatus::Off,
@@ -104,6 +107,7 @@ impl Core {
     pub fn empty() -> Self {
         Self {
             settings: Settings::default(),
+            sharing: Sharing::default(),
             library: Library::default(),
             watch: WatchState::default(),
             engine: EngineStatus::Off,
@@ -189,6 +193,42 @@ impl Core {
     /// best first.
     pub fn local_files(&self, meta_id: &str, video_id: Option<&str>) -> Vec<LocalFile> {
         self.library.files_for(meta_id, video_id)
+    }
+
+    /// Takes the result of a scan. Other computers' files stay as they are.
+    pub fn set_library(&mut self, library: Library) {
+        let shared = std::mem::take(&mut self.library.shared);
+        self.library = Library { shared, ..library };
+    }
+
+    // Other computers
+
+    /// Connected again after a removal there, a computer gets a new token: the
+    /// old entry goes.
+    pub fn add_computer(&mut self, computer: Computer) -> anyhow::Result<()> {
+        self.settings
+            .computers
+            .retain(|c| c.addresses[0] != computer.addresses[0]);
+        self.settings.computers.push(computer);
+        self.save_settings()
+    }
+
+    pub fn remove_computer(&mut self, token: &str) -> anyhow::Result<()> {
+        self.settings.computers.retain(|c| c.token != token);
+        self.set_shared(token, Vec::new());
+        self.save_settings()
+    }
+
+    /// Replaces what one computer shares.
+    pub fn set_shared(&mut self, token: &str, files: Vec<LocalFile>) {
+        let shared = &mut self.library.shared;
+        shared.retain(|f| f.remote.as_ref().is_some_and(|r| r.token != token));
+        shared.extend(files);
+    }
+
+    pub fn save_sharing(&self) -> anyhow::Result<()> {
+        store::save(Sharing::FILE, &self.sharing)
+            .map_err(|err| anyhow!("Couldn't save who may watch from here: {err:#}"))
     }
 
     pub fn save_library(&self) {

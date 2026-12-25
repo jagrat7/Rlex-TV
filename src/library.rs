@@ -4,13 +4,14 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::UNIX_EPOCH;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::addons::{self, CINEMETA_URL, Meta};
+use crate::sharing::Remote;
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "mov", "webm", "wmv", "ts", "m2ts", "mpg", "mpeg", "flv", "ogv",
@@ -147,6 +148,9 @@ pub struct LocalFile {
     #[serde(default)]
     pub cluster: String,
     pub matched: Option<Match>,
+    /// The other computer it's on, when it isn't on this one.
+    #[serde(skip)]
+    pub remote: Option<Arc<Remote>>,
 }
 
 impl LocalFile {
@@ -173,10 +177,35 @@ impl LocalFile {
     }
 
     pub fn file_name(&self) -> String {
-        self.path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        self.folder_and_name().1
+    }
+
+    /// Another computer's path may use Windows' separators on Linux, or the
+    /// other way round.
+    pub fn folder_and_name(&self) -> (String, String) {
+        let path = self.path.to_string_lossy();
+        let split = match &self.remote {
+            Some(_) => path.rfind(['/', '\\']),
+            None => path.rfind(std::path::is_separator),
+        };
+        match split {
+            Some(at) => (path[..at].to_string(), path[at + 1..].to_string()),
+            None => (String::new(), path.into_owned()),
+        }
+    }
+
+    /// What the player opens: the path, or the address of a file on another
+    /// computer.
+    pub fn target(&self) -> String {
+        let path = self.path.to_string_lossy();
+        match &self.remote {
+            Some(r) => format!(
+                "http://{}/file?path={}",
+                r.address,
+                urlencoding::encode(&path)
+            ),
+            None => path.into_owned(),
+        }
     }
 
     /// `S1 E2`, for episodes.
@@ -188,9 +217,15 @@ impl LocalFile {
         })
     }
 
-    /// Orders copies of the same video: resolution, then source, then size.
-    fn rank(&self) -> (u16, Option<Source>, u64) {
-        (self.quality.resolution, self.quality.source, self.size)
+    /// Orders copies of the same video: resolution, then source, then this
+    /// computer's own, then size.
+    fn rank(&self) -> (u16, Option<Source>, bool, u64) {
+        (
+            self.quality.resolution,
+            self.quality.source,
+            self.remote.is_none(),
+            self.size,
+        )
     }
 }
 
@@ -247,6 +282,9 @@ impl LibraryTitle {
 #[serde(default)]
 pub struct Library {
     pub files: Vec<LocalFile>,
+    /// Files on the user's other computers, listed with this one's.
+    #[serde(skip)]
+    pub shared: Vec<LocalFile>,
     /// Clusters Cinemeta had no answer for, so rescans don't keep asking.
     pub misses: HashSet<String>,
 }
@@ -259,7 +297,7 @@ impl Library {
     /// group by cluster.
     pub fn titles(&self) -> Vec<LibraryTitle> {
         let mut titles: HashMap<String, LibraryTitle> = HashMap::new();
-        for file in &self.files {
+        for file in self.files.iter().chain(&self.shared) {
             let title = titles
                 .entry(file.meta_id())
                 .or_insert_with(|| LibraryTitle {
@@ -316,6 +354,7 @@ impl Library {
         let mut files: Vec<LocalFile> = self
             .files
             .iter()
+            .chain(&self.shared)
             .filter(|f| match video_id {
                 Some(video_id) => f.video_id() == video_id,
                 None => f.meta_id() == meta_id,
@@ -377,6 +416,7 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
                 quality: quality_of_path(path),
                 cluster: String::new(),
                 matched,
+                remote: None,
             });
         }
     }
@@ -1044,6 +1084,7 @@ mod tests {
             quality: quality_of_path(Path::new(path)),
             cluster: String::new(),
             matched: None,
+            remote: None,
         }
     }
 
@@ -1084,7 +1125,7 @@ mod tests {
         triage(&mut files);
         let library = Library {
             files,
-            misses: HashSet::new(),
+            ..Default::default()
         };
         let titles = library.titles();
         assert_eq!(titles.len(), 2, "one movie and one show");
@@ -1222,7 +1263,7 @@ mod live_tests {
 
         let mut library = Library {
             files: scan(std::slice::from_ref(&root), &Library::default()),
-            misses: HashSet::new(),
+            ..Default::default()
         };
         assert_eq!(library.files.len(), 6, "the sample is skipped");
         let matched = match_files(&addons::Client::new(), &mut library).await;

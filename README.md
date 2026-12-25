@@ -15,6 +15,8 @@ a GPU-rendered UI framework with its own layout, text and springs.
   URL as a source.
 - **Torrent streaming built in.** An in-process [librqbit](https://github.com/ikatson/rqbit)
   engine streams torrents from their first bytes, with a downloads page.
+- **Your other computers.** Watch what's on your Windows PC from your Linux laptop, or the other
+  way round.
 - **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
   subtitle tracks and full screen. Resume points, Continue watching and watched marks all work.
 
@@ -132,6 +134,30 @@ three steps:
 
 Files that match nothing still show up, under the name parsed from the file. Samples are skipped.
 
+## Other computers
+
+One computer shares its library, and the others watch from it:
+
+1. On the computer with the videos, *Settings → Other computers → Start sharing*. It shows an
+   address and a code. Windows asks once whether `rlex-share` may use the network: allow it.
+2. On the other one, enter both under *Settings → Other computers → Watch from another computer*.
+
+Its titles then show up with your own, for as long as Rlex is open and sharing there. Each
+computer keeps its own watch history.
+
+To share from Linux with a firewall such as `ufw` on, let the other computers in first:
+`sudo ufw allow from 192.168.0.0/16 to any port 7575 proto tcp`.
+
+Both have to reach each other: the same home network, or a VPN such as
+[Tailscale](https://tailscale.com). Rlex remembers every address the other computer has, and uses
+whichever answers first. Don't open the port (TCP 7575) to the internet: videos aren't encrypted
+on the way.
+
+The sharing is done by `rlex-share` (`share/main.blood`), a small server in
+[Blood](https://github.com/anomalyco/blood) that Rlex runs while sharing is on. It sends only the
+library list and the files in it, and only to computers that were given a code. A code works once,
+and removing a computer in Settings shuts it out.
+
 ## Sources
 
 A source is a Stremio addon base URL. Paste the `stremio://…` link or the `…/manifest.json`
@@ -151,7 +177,7 @@ directly. Addons with catalogs also get rows on the home page.
 
 | What | Where |
 | --- | --- |
-| Settings, sources, library index, watch history | `~/.local/share/rlex/*.json` |
+| Settings, sources, other computers, library index, watch history | `~/.local/share/rlex/*.json` |
 | Torrent session (resumes on launch) | `~/.local/share/rlex/torrents/` |
 | Downloads | `~/Downloads/Rlex/` |
 
@@ -165,6 +191,7 @@ directly. Addons with catalogs also get rows on the home page.
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
 | `src/picture.rs` | The video's way from mpv to the screen |
+| `src/sharing.rs` | Other computers: running `rlex-share`, pairing, and listing what they share |
 | `share/` | `rlex-share`, the server that shares a library, in Blood |
 | `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/watch.rs` | Watch history, resume points, Continue watching |

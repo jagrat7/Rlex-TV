@@ -1,7 +1,7 @@
 //! Where Rlex keeps its files, and the small JSON documents it saves there.
 
-use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,13 +9,16 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::addons::Addon;
+use crate::sharing::Computer;
 
-/// User preferences: library folders, installed sources, the download folder
-/// and the OMDb key.
+/// User preferences: library folders, other computers, installed sources, the
+/// download folder and the OMDb key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub library_folders: Vec<PathBuf>,
+    /// Computers whose libraries show up in this one.
+    pub computers: Vec<Computer>,
     /// Stremio addons the user added. Rlex ships with none.
     pub addons: Vec<Addon>,
     pub download_dir: Option<PathBuf>,
@@ -87,7 +90,16 @@ pub fn save<T: Serialize>(name: &str, value: &T) -> anyhow::Result<()> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    write_private(&tmp, &serde_json::to_vec_pretty(value)?)?;
     std::fs::rename(&tmp, dir.join(name))?;
     Ok(())
+}
+
+/// Only the user may read these files: some hold keys to other computers.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
 }
