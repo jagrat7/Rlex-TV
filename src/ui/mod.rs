@@ -440,6 +440,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.search.land();
     changed |= s.toasts.tick(clock, tx);
     changed |= s.refresh_downloads(clock, tx);
+    s.refresh_computers(clock, tx);
     changed |= s.tick_player(clock, tx);
     s.images.trim();
     changed

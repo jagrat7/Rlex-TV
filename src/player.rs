@@ -23,6 +23,8 @@ use crate::picture::Pictures;
 pub struct Launch {
     /// A local path, or an `http(s)` URL.
     pub target: String,
+    /// Lets this in at the target, when it's on another of the user's computers.
+    pub token: Option<String>,
     /// Seconds to resume from.
     pub start: Option<f64>,
     /// 0–100.
@@ -119,6 +121,10 @@ impl Player {
                 Err(err)
             };
             let start = launch.start.map(|s| format!("{s:.0}"));
+            let header = launch
+                .token
+                .as_ref()
+                .map(|token| format!("Authorization: Bearer {token}"));
             let silent = cfg!(test) || rune::is_headless();
             let options = [
                 ("vo", Some("libmpv")),
@@ -133,6 +139,14 @@ impl Player {
                 ("volume", Some(&*format!("{:.0}", launch.volume))),
                 ("mute", launch.muted.then_some("yes")),
                 ("start", start.as_deref()),
+                ("http-header-fields", header.as_deref()),
+                // Carries on after the Wi-Fi drops or the other computer restarts Rlex.
+                (
+                    "stream-lavf-o",
+                    header.is_some().then_some(
+                        "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=30",
+                    ),
+                ),
             ];
             for (name, value) in options {
                 let Some(value) = value else { continue };
@@ -633,6 +647,7 @@ mod live_tests {
     fn open(target: &str, start: Option<f64>) -> Player {
         let launch = Launch {
             target: target.into(),
+            token: None,
             start,
             volume: 100.0,
             muted: false,
