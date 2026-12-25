@@ -17,6 +17,7 @@ use futures::future::{BoxFuture, Shared, join_all};
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
 use crate::library::{Library, LibraryTitle, LocalFile};
 use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
+use crate::sharing::Sharing;
 use crate::store::{self, Settings};
 use crate::torrent::{Engine, TorrentInfo};
 use crate::watch::WatchState;
@@ -75,6 +76,7 @@ impl StreamResults {
 
 pub struct Core {
     pub settings: Settings,
+    pub sharing: Sharing,
     pub library: Library,
     pub watch: WatchState,
     pub engine: EngineStatus,
@@ -89,6 +91,7 @@ impl Core {
     pub fn load() -> Self {
         Self {
             settings: store::load(SETTINGS_FILE),
+            sharing: store::load(Sharing::FILE),
             library: store::load(Library::FILE),
             watch: store::load(WatchState::FILE),
             engine: EngineStatus::Off,
@@ -104,6 +107,7 @@ impl Core {
     pub fn empty() -> Self {
         Self {
             settings: Settings::default(),
+            sharing: Sharing::default(),
             library: Library::default(),
             watch: WatchState::default(),
             engine: EngineStatus::Off,
@@ -189,6 +193,11 @@ impl Core {
     /// best first.
     pub fn local_files(&self, meta_id: &str, video_id: Option<&str>) -> Vec<LocalFile> {
         self.library.files_for(meta_id, video_id)
+    }
+
+    pub fn save_sharing(&self) -> anyhow::Result<()> {
+        store::save(Sharing::FILE, &self.sharing)
+            .map_err(|err| anyhow!("Couldn't save who may watch from here: {err:#}"))
     }
 
     pub fn save_library(&self) {

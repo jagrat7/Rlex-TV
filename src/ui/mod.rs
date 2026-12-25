@@ -8,6 +8,7 @@
 //! carries what it does instead of a closure.
 
 mod bg;
+mod computers;
 mod detail;
 mod dev;
 mod downloads;
@@ -221,6 +222,7 @@ pub struct App {
     pub home: home::Home,
     pub search: search::Search,
     pub settings: settings::Form,
+    pub computers: computers::Computers,
     pub downloads: downloads::Downloads,
     pub toasts: Toasts,
     /// The title, video, file or stream whose player is starting.
@@ -260,6 +262,7 @@ impl App {
             home: home::Home::default(),
             search: search::Search::default(),
             settings: settings::Form::default(),
+            computers: computers::Computers::default(),
             downloads: downloads::Downloads::default(),
             toasts: Toasts::default(),
             starting: None,
@@ -275,7 +278,7 @@ impl App {
     }
 
     /// The slow work of launch: home rows, then (in a window) the library
-    /// rescan and torrents to resume.
+    /// rescan, torrents to resume and sharing.
     fn start(&mut self, in_window: bool) {
         if std::mem::replace(&mut self.started, true) {
             return;
@@ -298,6 +301,9 @@ impl App {
             }
             if !self.core.settings.library_folders.is_empty() {
                 self.rescan(false);
+            }
+            if self.core.sharing.on {
+                self.start_sharing();
             }
         }
     }
