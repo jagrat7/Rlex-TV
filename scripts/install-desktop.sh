@@ -3,11 +3,12 @@
 # launchers find the app and Wayland compositors can show its icon (they look
 # it up by app_id, "rlex", through the desktop entry).
 #
-#   cargo build --release && scripts/install-desktop.sh
+# Runs from a release's folder, or from the source after `cargo build --release`.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-bin="$here/target/release/rlex"
+bin="$here/rlex"
+[ -x "$bin" ] || bin="$here/target/release/rlex"
 [ -x "$bin" ] || { echo "build first: cargo build --release" >&2; exit 1; }
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
