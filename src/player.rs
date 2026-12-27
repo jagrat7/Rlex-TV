@@ -1,6 +1,6 @@
 //! Plays video inside Rlex with libmpv, in this process: it reads the file or
-//! stream, decodes it and plays the sound, and draws each picture into memory
-//! for a [`NativeSurface`] the interface shows.
+//! stream, decodes it and plays the sound, and draws each picture for the
+//! interface to show ([`Pictures`]).
 //!
 //! libmpv is loaded when the first video plays, so Rlex starts without it.
 //! Linux uses the system's; on Windows it ships next to `rlex.exe`.
@@ -15,9 +15,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
-use rune::NativeSurface;
-use rune::native_surface::{ByteFrame, ColorInfo, Format};
 use serde::Deserialize;
+
+use crate::picture::Pictures;
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -80,22 +80,13 @@ pub fn finish() {
 }
 
 struct Shared {
-    surface: NativeSurface,
+    pictures: Arc<Pictures>,
     status: Mutex<Status>,
     /// `None` once mpv has shut down (and in UI tests, which play nothing).
     mpv: Mutex<Option<Handle>>,
-    canvas: Mutex<Canvas>,
-    canvas_changed: Condvar,
     changed: Box<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     sent: Mutex<Vec<String>>,
-}
-
-#[derive(Default)]
-struct Canvas {
-    size: [u32; 2],
-    due: bool,
-    stop: bool,
 }
 
 /// An `mpv_handle`, or an `mpv_render_context`.
@@ -172,7 +163,7 @@ impl Player {
             }
 
             let shared = Arc::new(Shared {
-                surface: NativeSurface::new(),
+                pictures: Arc::default(),
                 status: Mutex::new(Status {
                     loading: true,
                     position: launch.start.unwrap_or_default(),
@@ -181,11 +172,6 @@ impl Player {
                     ..Status::default()
                 }),
                 mpv: Mutex::new(Some(Handle(mpv))),
-                canvas: Mutex::new(Canvas {
-                    size: [1280, 800],
-                    ..Canvas::default()
-                }),
-                canvas_changed: Condvar::new(),
                 changed: Box::new(changed),
                 #[cfg(test)]
                 sent: Mutex::default(),
@@ -207,7 +193,7 @@ impl Player {
                 let shared = shared.clone();
                 move || {
                     shared.listen(api, mpv);
-                    shared.canvas(|c| c.stop = true);
+                    shared.pictures.stop();
                     let _ = painter.join();
                     shared.mpv.lock().unwrap().take();
                     // SAFETY: the render context is freed, and nothing else holds the handle.
@@ -222,22 +208,12 @@ impl Player {
         }
     }
 
-    pub fn surface(&self) -> &NativeSurface {
-        &self.0.surface
+    pub fn pictures(&self) -> &Arc<Pictures> {
+        &self.0.pictures
     }
 
     pub fn status(&self) -> Status {
         self.0.status.lock().unwrap().clone()
-    }
-
-    /// Draws at `size` device pixels from now on.
-    pub fn resize(&self, size: [u32; 2]) {
-        self.0.canvas(|c| {
-            if size != c.size && size[0] > 0 && size[1] > 0 {
-                c.size = size;
-                c.due = true;
-            }
-        });
     }
 
     pub fn toggle_pause(&self) {
@@ -305,11 +281,9 @@ impl Player {
     #[cfg(test)]
     pub fn silent(status: Status) -> Self {
         Self(Arc::new(Shared {
-            surface: NativeSurface::new(),
+            pictures: Arc::default(),
             status: Mutex::new(status),
             mpv: Mutex::new(None),
-            canvas: Mutex::default(),
-            canvas_changed: Condvar::new(),
             changed: Box::new(|| {}),
             sent: Mutex::default(),
         }))
@@ -333,65 +307,29 @@ impl Drop for Player {
 }
 
 impl Shared {
-    fn canvas(&self, change: impl FnOnce(&mut Canvas)) {
-        change(&mut self.canvas.lock().unwrap());
-        self.canvas_changed.notify_one();
-    }
-
     fn paint(&self, api: &Api, render: Handle) {
-        let (mut frame, mut drawn) = (0, [0, 0]);
-        loop {
-            let size = {
-                let mut canvas = self
-                    .canvas_changed
-                    .wait_while(self.canvas.lock().unwrap(), |c| !c.due && !c.stop)
-                    .unwrap();
-                if canvas.stop {
-                    break;
-                }
-                canvas.due = false;
-                canvas.size
-            };
+        self.pictures.paint(|[w, h], mut stride, into, resized| {
             // SAFETY: only this thread uses the render context.
             let fresh = unsafe { (api.render_update)(render.0) } & UPDATE_FRAME != 0;
-            if !fresh && size == drawn {
-                continue;
+            if !fresh && !resized {
+                return false;
             }
-            drawn = size;
-            let [w, h] = size;
             let mut wh = [w as c_int, h as c_int];
-            let mut stride = w as usize * 4;
-            let mut pixels = vec![0u8; stride * h as usize];
             let mut params = [
                 Param(PARAM_SW_SIZE, wh.as_mut_ptr().cast()),
                 Param(PARAM_SW_FORMAT, c"bgr0".as_ptr() as *mut c_void),
                 Param(PARAM_SW_STRIDE, (&raw mut stride).cast()),
-                Param(PARAM_SW_POINTER, pixels.as_mut_ptr().cast()),
+                Param(PARAM_SW_POINTER, into.cast()),
                 Param(0, std::ptr::null_mut()),
             ];
-            // SAFETY: `pixels` holds `stride * h` bytes, and every parameter
+            // SAFETY: `into` holds `stride * h` bytes, and every parameter
             // outlives the call. It returns when the picture should show.
             let code = unsafe { (api.render)(render.0, params.as_mut_ptr()) };
             if code < 0 {
                 log::warn!("mpv couldn't draw: {}", api.error(code));
-                continue;
             }
-            // mpv leaves the fourth byte undefined; the surface reads it as alpha.
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel[3] = 255;
-            }
-            frame += 1;
-            let picture = ByteFrame {
-                width: w,
-                height: h,
-                format: Format::Bgra,
-                color: ColorInfo::default(),
-                planes: [pixels, Vec::new()],
-            };
-            if let Err(err) = self.surface.push_bytes(picture, frame) {
-                log::warn!("video frame: {err}");
-            }
-        }
+            code >= 0
+        });
         // SAFETY: the context's last use, before the mpv handle goes.
         unsafe { (api.render_free)(render.0) };
     }
@@ -471,7 +409,7 @@ impl Shared {
 unsafe extern "C" fn picture_due(shared: *mut c_void) {
     // SAFETY: the drawing thread holds the `Arc` until it frees the context.
     let shared = unsafe { &*(shared as *const Shared) };
-    shared.canvas(|c| c.due = true);
+    shared.pictures.due();
 }
 
 fn reason(api: &Api, code: c_int) -> String {

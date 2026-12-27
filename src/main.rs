@@ -4,6 +4,7 @@
 mod addons;
 mod awake;
 mod library;
+mod picture;
 mod player;
 mod ratings;
 mod runtime;
