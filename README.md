@@ -29,32 +29,39 @@ Inspired by [Ventic](https://github.com/ventic/ventic).
 
 ## Running
 
-Requirements (Linux, X11 or Wayland):
+### Linux
 
-- Recent stable Rust via `rustup` (developed on 1.99)
-- A Vulkan driver (Mesa is fine, including older Intel)
-- To build: `libxkbcommon` and `wayland` development files (Arch: `pacman -S libxkbcommon wayland`;
-  Debian/Ubuntu: `apt install libxkbcommon-dev libwayland-dev`)
-- libmpv, which plays the video (Arch: `pacman -S mpv`; Debian/Ubuntu: `apt install libmpv2`)
+Every release has a build for 64-bit Intel and AMD computers, on X11 or Wayland. To install
+the latest, or update to it:
 
 ```sh
-cargo run --release
-```
-
-To get a launcher entry and the app icon in your dock (Wayland compositors find it through
-the desktop entry's `app_id`):
-
-```sh
-cargo build --release && scripts/install-desktop.sh
+curl -fL https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-linux-x64.tar.gz | tar -xz
+rlex-linux-x64/scripts/install-desktop.sh
 ```
 
 This puts the binary in `~/.local/bin`, the desktop entry in `~/.local/share/applications`,
-and the icons from `assets/logo/` into the hicolor theme.
+and the icons into the hicolor theme. It needs:
+
+- glibc 2.39 or newer (Ubuntu 24.04, Debian 13, or anything more recent)
+- A Vulkan driver (Mesa is fine, including older Intel)
+- libmpv, which plays the video (Arch: `pacman -S mpv`; Debian/Ubuntu: `apt install libmpv2`)
+
+### From source
+
+On Linux, this also needs:
+
+- Recent stable Rust via `rustup` (developed on 1.99)
+- `libxkbcommon` and `wayland` development files (Arch: `pacman -S libxkbcommon wayland`;
+  Debian/Ubuntu: `apt install libxkbcommon-dev libwayland-dev`)
+
+```sh
+cargo run --release                                    # try it
+cargo build --release && scripts/install-desktop.sh    # install it
+```
 
 ### Windows
 
-Every release has a Windows build, made on GitHub's Windows runners (see
-[Releasing](#releasing)). To get the latest:
+Every release has a Windows build too. To get the latest:
 
 ```powershell
 curl.exe -LO https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.zip
@@ -228,19 +235,23 @@ accessible name, and really plays videos, so saving and resuming can be checked 
 
 ## Releasing
 
-`.github/workflows/windows-release.yml` tests, builds and publishes the Windows zip: `rlex.exe`
-and the libmpv it plays with, from [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake)
-(LGPL), pinned by version and hash in the workflow. There are
-two ways to start a release, both from `main`:
+`.github/workflows/release.yml` tests, builds and publishes Rlex for both systems:
 
-- **The button.** Actions → Windows build → Run workflow, then pick `patch`, `minor` or `major`,
+- **Linux:** a tar.gz with `rlex`, its icons and the install script. It uses the system's libmpv.
+- **Windows:** a zip with `rlex.exe` and the libmpv it plays with, from
+  [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake) (LGPL), pinned by
+  version and hash in the workflow.
+
+There are two ways to start a release, both from `main`:
+
+- **The button.** Actions → Release → Run workflow, then pick `patch`, `minor` or `major`,
   or type an exact version. The workflow writes the new version into `Cargo.toml` and
   `Cargo.lock`, commits `Release vX` to `main`, and tags that commit. Run `git pull` afterwards.
 
   ```sh
-  gh workflow run windows-release.yml                         # patch: 0.2.0 → 0.2.1
-  gh workflow run windows-release.yml -f bump=minor           # 0.2.0 → 0.3.0
-  gh workflow run windows-release.yml -f version=1.0.0-beta.1
+  gh workflow run release.yml                         # patch: 0.2.0 → 0.2.1
+  gh workflow run release.yml -f bump=minor           # 0.2.0 → 0.3.0
+  gh workflow run release.yml -f version=1.0.0-beta.1
   ```
 
 - **A version bump.** Change `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock`

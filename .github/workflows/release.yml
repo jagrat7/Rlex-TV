@@ -1,7 +1,7 @@
-# Builds rlex.exe on GitHub's Windows runners, and releases it in a zip with libmpv.
+# Builds Rlex on GitHub's runners, and releases a zip for Windows and a tar.gz for Linux.
 #
 # Two ways to release, both from main:
-#   - Run this workflow (Actions → Windows build → Run workflow) and pick patch, minor or
+#   - Run this workflow (Actions → Release → Run workflow) and pick patch, minor or
 #     major, or type an exact version. It writes the version into Cargo.toml and Cargo.lock,
 #     builds and tests, commits "Release vX" to main, then tags that commit and publishes.
 #   - Push a new version in Cargo.toml to main. Pushes that touch Cargo.toml without a new
@@ -11,8 +11,8 @@
 # anything else is a full release and becomes /releases/latest.
 #
 # Pull requests that touch the build, and runs started on any branch but main, build and
-# test the same way and upload the zip to the run page, without publishing anything.
-name: Windows build
+# test the same way and upload both to the run page, without publishing anything.
+name: Release
 
 on:
   push:
@@ -20,8 +20,9 @@ on:
     paths: [Cargo.toml]
   pull_request:
     paths:
-      - .github/workflows/windows-release.yml
+      - .github/workflows/release.yml
       - scripts/release-version.sh
+      - scripts/install-desktop.sh
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -42,7 +43,7 @@ on:
 
 # One release at a time; pull request runs replace their own older runs.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.ref || 'windows-release' }}
+  group: ${{ github.event_name == 'pull_request' && github.ref || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -141,8 +142,8 @@ jobs:
             Cargo.toml
             Cargo.lock
 
-  build:
-    name: Test and build
+  windows:
+    name: Test and build for Windows
     needs: plan
     if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
@@ -206,9 +207,56 @@ jobs:
           name: rlex-windows-x64
           path: dist/rlex-windows-x64.zip
 
+  linux:
+    name: Test and build for Linux
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    # Rlex runs on this Ubuntu's glibc (2.39) and newer, so an older runner reaches further.
+    # This is the oldest that has libmpv.so.2.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - if: needs.plan.outputs.stamp == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Get the libraries Rlex builds and plays with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2
+
+      # --release shares its compiled dependencies with the build below.
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Test playback with libmpv
+        run: cargo test --release --locked player::live_tests -- --ignored
+
+      - name: Build
+        env:
+          # Optional repo secret; without it Rlex has no built-in OMDb key.
+          RLEX_OMDB_KEY: ${{ secrets.RLEX_OMDB_KEY }}
+        run: |
+          cargo build --release --locked
+          mkdir -p dist rlex-linux-x64
+          cp target/release/rlex rlex-linux-x64/
+          cp --parents -r assets/linux assets/logo scripts/install-desktop.sh rlex-linux-x64/
+          tar -czf dist/rlex-linux-x64.tar.gz rlex-linux-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rlex-linux-x64
+          path: dist/rlex-linux-x64.tar.gz
+
   release:
     name: Publish
-    needs: [plan, build]
+    needs: [plan, windows, linux]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -256,7 +304,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: rlex-windows-x64
+          pattern: rlex-*
+          merge-multiple: true
           path: dist
 
       - name: Tag and publish
@@ -269,6 +318,6 @@ jobs:
         run: |
           flags=()
           [[ $PRERELEASE == true ]] && flags+=(--prerelease)
-          gh release create "v$VERSION" dist/rlex-windows-x64.zip \
+          gh release create "v$VERSION" dist/rlex-windows-x64.zip dist/rlex-linux-x64.tar.gz \
             --target "$TARGET" --title "Rlex v$VERSION" --generate-notes "${flags[@]}"
           echo "Published https://github.com/${{ github.repository }}/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"
