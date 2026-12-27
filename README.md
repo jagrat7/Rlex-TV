@@ -29,6 +29,11 @@ Inspired by [Ventic](https://github.com/ventic/ventic).
 
 ## Running
 
+> [!NOTE]
+> While this repository is private, the `curl` links below give a 404. Download from the
+> [latest release](https://github.com/jagrat7/Rlex-TV/releases/latest) in a signed-in browser, or
+> with `gh release download -R jagrat7/Rlex-TV -p 'rlex-linux*'` (`'rlex-windows*'` on Windows).
+
 ### Linux
 
 Every release has a build for 64-bit Intel and AMD computers, on X11 or Wayland. To install
