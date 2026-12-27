@@ -194,9 +194,12 @@ jobs:
           cargo build --release --locked
           mkdir -p dist
           cp target/release/rlex.exe libmpv/
+          # rlex.exe needs it, and a new Windows doesn't have it. Microsoft lets apps ship it.
+          vs=$(cygpath "$("$(cygpath "$PROGRAMFILES (x86)")/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath | tr -d '\r')")
+          cp "$(ls "$vs"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll | tail -1)" libmpv/
           echo "libmpv-2.dll is mpv and FFmpeg, under the LGPL 2.1 or later." \
             "Source and build: https://github.com/media-kit/libmpv-win32-video-cmake" > libmpv/libmpv.txt
-          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll libmpv.txt)
+          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt)
 
       - uses: actions/upload-artifact@v4
         with:

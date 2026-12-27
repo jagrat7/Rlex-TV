@@ -8,6 +8,8 @@ mod picture;
 mod player;
 mod ratings;
 mod runtime;
+mod server;
+mod sharing;
 mod state;
 mod store;
 mod torrent;

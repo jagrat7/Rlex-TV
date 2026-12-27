@@ -60,7 +60,7 @@ Expand-Archive rlex-windows-x64.zip
 .\rlex-windows-x64\rlex.exe
 ```
 
-Keep `libmpv-2.dll` next to `rlex.exe`: it plays the videos. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
+Keep the files next to `rlex.exe` where they are: they play the videos. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
 ### Ratings
 
@@ -130,6 +130,19 @@ three steps:
 
 Files that match nothing still show up, under the name parsed from the file. Samples are skipped.
 
+## Other computers
+
+*Settings → Other computers → Start sharing* lets another computer in, with the address and the
+code it shows. Windows may ask once whether Rlex may use the network: allow it.
+
+To share from Linux with a firewall such as `ufw` on, let the other computers in first:
+`sudo ufw allow from 192.168.0.0/16 to any port 7575 proto tcp`.
+
+Don't open the port (TCP 7575) to the internet: videos aren't encrypted on the way.
+
+While sharing is on, Rlex sends only the library list and the files in it, and only to computers
+that were given a code. A code works once, and removing a computer in Settings shuts it out.
+
 ## Sources
 
 A source is a Stremio addon base URL. Paste the `stremio://…` link or the `…/manifest.json`
@@ -149,7 +162,7 @@ directly. Addons with catalogs also get rows on the home page.
 
 | What | Where |
 | --- | --- |
-| Settings, sources, library index, watch history | `~/.local/share/rlex/*.json` |
+| Settings, sources, sharing, library index, watch history | `~/.local/share/rlex/*.json` |
 | Torrent session (resumes on launch) | `~/.local/share/rlex/torrents/` |
 | Downloads | `~/Downloads/Rlex/` |
 
@@ -163,6 +176,8 @@ directly. Addons with catalogs also get rows on the home page.
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
 | `src/picture.rs` | The video's way from mpv to the screen |
+| `src/sharing.rs` | Other computers: whether this one shares, and with whom |
+| `src/server.rs` | Sends this library to them |
 | `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |
