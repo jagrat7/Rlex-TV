@@ -1,6 +1,6 @@
 //! The lower half of a details sheet: a series' episodes by season, a
 //! title's files when it matched nothing online, and the full list of
-//! sources (copies on this computer first, then addon streams) for when you
+//! sources (copies on the user's computers first, then addon streams) for when you
 //! want to choose.
 
 use rune::{Color, Cursor, El, Icon, SurfaceFit, col, el, icon, row, text};
@@ -195,7 +195,13 @@ fn episode_row(
     }
     match files.len() {
         0 => {}
-        1 => title_line = title_line.child(tag("On disk", Tone::Neutral)),
+        1 => {
+            let place = files[0]
+                .remote
+                .as_ref()
+                .map_or("On disk".to_string(), |r| format!("On {}", r.computer));
+            title_line = title_line.child(tag(place, Tone::Neutral));
+        }
         n => title_line = title_line.child(tag(format!("{n} copies"), Tone::Neutral)),
     }
     let mut details = col().gap(4.0).grow(1.0).shrink().child(title_line);
@@ -384,7 +390,7 @@ fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
     let resume = entry.and_then(|e| e.resume_position());
     let mut out = row().gap(10.0).center_y();
     if let Some(best) = files.first().cloned() {
-        let key = best.path.to_string_lossy().into_owned();
+        let key = best.target();
         let starting = s.is_starting(&key);
         let label = match (starting, resume) {
             (true, _) => "Starting…".to_string(),
@@ -414,7 +420,7 @@ fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
     )
 }
 
-/// Everything that can play one video: copies on this computer, then addon
+/// Everything that can play one video: copies on the user's computers, then addon
 /// streams when `stream_video_id` is given.
 fn sources_section(
     s: &App,
@@ -449,7 +455,7 @@ fn sources_section(
         .child(list)
 }
 
-/// One row per local copy, best first.
+/// One row per copy, best first.
 fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
     let several = files.len() > 1;
     col()
@@ -461,15 +467,16 @@ fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
                 label if label.is_empty() => "Unknown quality".to_string(),
                 label => label,
             };
-            let folder = file
-                .path
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let (folder, name) = file.folder_and_name();
+            let place = file
+                .remote
+                .as_ref()
+                .map_or("This computer", |r| r.computer.as_str())
+                .to_string();
             let mut title = row()
                 .gap(8.0)
                 .center_y()
-                .child(text("This computer").font(ty::SMALL_STRONG).color(th.text))
+                .child(text(place).font(ty::SMALL_STRONG).color(th.text))
                 .child(tag(quality, Tone::Neutral));
             if several && i == 0 {
                 title = title.child(tag("Best", Tone::Success));
@@ -478,7 +485,7 @@ fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
                 .gap(3.0)
                 .child(title)
                 .child(
-                    text(format!("{}  ·  {}", file.file_name(), fmt_bytes(file.size)))
+                    text(format!("{name}  ·  {}", fmt_bytes(file.size)))
                         .font(ty::CAPTION)
                         .color(th.text.alpha(0.85))
                         .truncate(),
@@ -490,7 +497,7 @@ fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
                         .truncate_middle(),
                 );
             let (file, item) = (file.clone(), item.clone());
-            let key = file.path.to_string_lossy().into_owned();
+            let key = file.target();
             source_row(
                 s,
                 format!("file-{i}"),
