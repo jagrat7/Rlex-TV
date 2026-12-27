@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 dirs = "6"
 env_logger = "0.11"
 futures = "0.3"
@@ -20,8 +19,6 @@ librqbit-dualstack-sockets = "0.7"
 # Loads libmpv when the first video plays.
 libloading = "0.8"
 log = "0.4"
-network-interface = "2"
-rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", features = ["json"] }
 # Rune is pre-release: pin a rev of its `dev` branch, which is never rewritten.
@@ -29,9 +26,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "8ee30954add065098f043
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "8ee30954add065098f043335ece9d9ea0914d21d" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-subtle = "2"
-tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "time", "sync", "macros"] }
-tower-http = { version = "0.7", features = ["fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 url = "2"
 urlencoding = "2"
 walkdir = "2"

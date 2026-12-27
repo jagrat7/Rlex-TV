@@ -1,21 +1,25 @@
 //! Watching what's on the user's other computers. One computer shares its
-//! library ([`crate::server`]); the others pair with it once, with a code, and
-//! then list and play its files next to their own.
+//! library through `rlex-share`, a small server written in Blood that Rlex
+//! runs beside itself (`share/`); the others pair with it once, with a code,
+//! and then list and play its files next to their own.
 
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context as _, anyhow, bail};
 use futures::FutureExt as _;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::library::{Library, LocalFile};
-use crate::server::Paired;
+use crate::store;
 
 pub const PORT: u16 = 7575;
 
-/// Whether this computer shares its library, and with whom.
+/// What this computer shares, and with whom. `rlex-share` reads the name and
+/// the devices from the file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sharing {
@@ -45,6 +49,81 @@ impl Sharing {
 pub struct Device {
     pub name: String,
     pub token: String,
+}
+
+/// What `rlex-share` reports, a line of JSON each.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    Listening {
+        addresses: Vec<String>,
+        code: String,
+    },
+    Paired {
+        name: String,
+        token: String,
+        code: String,
+    },
+    /// It ended, and why.
+    #[serde(skip)]
+    Stopped(String),
+}
+
+/// `rlex-share`, running until this is dropped.
+pub struct Server(Child);
+
+impl Server {
+    /// `heard` gets each event, on another thread.
+    pub fn start(port: u16, heard: impl Fn(Event) + Send + 'static) -> anyhow::Result<Self> {
+        let program = std::env::current_exe()?
+            .with_file_name(format!("rlex-share{}", std::env::consts::EXE_SUFFIX));
+        if !program.exists() {
+            bail!(
+                "rlex-share is missing from Rlex's folder ({})",
+                program.display()
+            );
+        }
+        let mut command = Command::new(program);
+        command
+            .arg(store::data_dir())
+            .arg(port.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().context("starting rlex-share")?;
+        let (out, mut err) = (child.stdout.take(), child.stderr.take());
+        std::thread::Builder::new()
+            .name("rlex-share".into())
+            .spawn(move || {
+                for line in BufReader::new(out.expect("piped"))
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    match serde_json::from_str(&line) {
+                        Ok(event) => heard(event),
+                        Err(problem) => log::warn!("rlex-share said {line:?}: {problem}"),
+                    }
+                }
+                let mut why = String::new();
+                let _ = err.as_mut().expect("piped").read_to_string(&mut why);
+                heard(Event::Stopped(why.trim().to_string()));
+            })?;
+        Ok(Self(child))
+    }
+}
+
+impl Drop for Server {
+    /// It stops once its input closes.
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
 }
 
 /// A computer this one watches from.
@@ -77,6 +156,12 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 
 /// Trades the code another computer shows for a lasting way in.
 pub async fn pair(address: &str, code: &str) -> anyhow::Result<Computer> {
+    #[derive(Deserialize)]
+    struct Paired {
+        name: String,
+        token: String,
+        addresses: Vec<String>,
+    }
     let typed = with_port(address)?;
     let code: String = code
         .chars()

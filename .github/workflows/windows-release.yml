@@ -1,4 +1,5 @@
-# Builds rlex.exe on GitHub's Windows runners, and releases it in a zip with libmpv.
+# Builds rlex.exe and rlex-share.exe on GitHub's Windows runners, and releases them in a zip with
+# libmpv.
 #
 # Two ways to release, both from main:
 #   - Run this workflow (Actions → Windows build → Run workflow) and pick patch, minor or
@@ -22,6 +23,7 @@ on:
     paths:
       - .github/workflows/windows-release.yml
       - scripts/release-version.sh
+      - share/**
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -154,6 +156,10 @@ jobs:
         with:
           name: release-manifest
 
+      - name: Build the sharing server
+        shell: pwsh
+        run: share/build.ps1 release
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -193,13 +199,13 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p dist
-          cp target/release/rlex.exe libmpv/
-          # rlex.exe needs it, and a new Windows doesn't have it. Microsoft lets apps ship it.
+          cp target/release/rlex.exe target/release/rlex-share.exe libmpv/
+          # Both exes need it, and a new Windows doesn't have it. Microsoft lets apps ship it.
           vs=$(cygpath "$("$(cygpath "$PROGRAMFILES (x86)")/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath | tr -d '\r')")
           cp "$(ls "$vs"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll | tail -1)" libmpv/
           echo "libmpv-2.dll is mpv and FFmpeg, under the LGPL 2.1 or later." \
             "Source and build: https://github.com/media-kit/libmpv-win32-video-cmake" > libmpv/libmpv.txt
-          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt)
+          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe rlex-share.exe libmpv-2.dll vcruntime140.dll libmpv.txt)
 
       - uses: actions/upload-artifact@v4
         with:

@@ -12,16 +12,16 @@ use super::settings::panel_row;
 use super::theme::{t, ty};
 use super::widgets::{Button, Size, Variant, busy, error_text, muted, ruled, section};
 use super::{App, icons};
-use crate::library::Library;
-use crate::server::{self, Server};
-use crate::sharing::{self, Computer, Device};
-use crate::store;
+use crate::sharing::{self, Computer, Device, Event, Server};
 
 const REFRESH_SECS: f64 = 60.0;
 
 #[derive(Default)]
 pub struct Computers {
-    serving: Option<Serving>,
+    server: Option<Server>,
+    /// Which server events belong to: a stopped one still reports its end.
+    run: u64,
+    invite: Option<Invite>,
     share_error: Option<String>,
     address: TextEdit,
     code: TextEdit,
@@ -33,60 +33,75 @@ pub struct Computers {
     next: f64,
 }
 
-struct Serving {
-    server: Server,
-    /// Where others find this computer.
+/// Where others find this computer, and the code that lets the next one in.
+struct Invite {
     address: String,
     tailscale: Option<String>,
+    code: String,
 }
 
 impl App {
-    /// Starts the server, or starts it again so it forgets a removed device.
+    /// Starts `rlex-share`, or starts it again so it forgets a removed device.
     pub fn start_sharing(&mut self) {
-        self.stop_sharing();
-        let bg = self.bg.clone();
-        let paired = move |device| bg.update(move |s, _| s.let_in(device));
-        let sharing = &self.core.sharing;
-        let server = Server::start(
-            sharing.port,
-            sharing.name.clone(),
-            sharing.devices.clone(),
-            store::data_dir().join(Library::FILE),
-            paired,
-        );
-        match server {
-            Ok(server) => {
-                let addresses = server::addresses();
-                let address = sharing::home_address(&addresses).unwrap_or_default();
-                self.computers.serving = Some(Serving {
-                    server,
-                    tailscale: sharing::tailscale_address(&addresses).filter(|a| *a != address),
-                    address,
-                });
-            }
+        let c = &mut self.computers;
+        c.server = None;
+        c.invite = None;
+        c.share_error = None;
+        c.run += 1;
+        let (run, bg) = (c.run, self.bg.clone());
+        let heard = move |event| bg.update(move |s, _| s.sharing_heard(run, event));
+        // The server reads both files.
+        self.save_sharing();
+        self.core.save_library();
+        match Server::start(self.core.sharing.port, heard) {
+            Ok(server) => self.computers.server = Some(server),
             Err(err) => self.computers.share_error = Some(format!("{err:#}")),
         }
     }
 
-    fn let_in(&mut self, device: Device) {
-        self.toast_success(format!("{} can now watch from here", device.name));
-        self.core.sharing.devices.push(device);
-        self.save_sharing();
+    fn sharing_heard(&mut self, run: u64, event: Event) {
+        if run != self.computers.run {
+            return;
+        }
+        match event {
+            Event::Listening { addresses, code } => {
+                let code = with_dash(&code);
+                let address = sharing::home_address(&addresses).unwrap_or_default();
+                let tailscale =
+                    sharing::tailscale_address(&addresses).filter(|other| *other != address);
+                self.computers.invite = Some(Invite {
+                    address,
+                    tailscale,
+                    code,
+                });
+            }
+            Event::Paired { name, token, code } => {
+                if let Some(invite) = &mut self.computers.invite {
+                    invite.code = with_dash(&code);
+                }
+                self.toast_success(format!("{name} can now watch from here"));
+                self.core.sharing.devices.push(Device { name, token });
+                self.save_sharing();
+            }
+            Event::Stopped(why) => {
+                self.computers.server = None;
+                self.computers.invite = None;
+                self.computers.share_error = Some(format!("Sharing stopped. {why}"));
+            }
+        }
     }
 
     fn set_sharing(&mut self, on: bool) {
         self.core.sharing.on = on;
-        self.save_sharing();
         if on {
-            self.start_sharing();
-        } else {
-            self.stop_sharing();
+            return self.start_sharing();
         }
-    }
-
-    fn stop_sharing(&mut self) {
-        self.computers.serving = None;
+        self.save_sharing();
+        let run = self.computers.run + 1;
+        self.computers.server = None;
+        self.computers.invite = None;
         self.computers.share_error = None;
+        self.computers.run = run;
     }
 
     fn save_sharing(&mut self) {
@@ -97,9 +112,10 @@ impl App {
 
     fn remove_device(&mut self, token: &str) {
         self.core.sharing.devices.retain(|d| d.token != token);
-        self.save_sharing();
         if self.core.sharing.on {
             self.start_sharing();
+        } else {
+            self.save_sharing();
         }
     }
 
@@ -229,8 +245,8 @@ fn share_row(s: &App) -> El {
     let th = t();
     let on = s.core.sharing.on;
     let port = s.core.sharing.port;
-    let what = match &s.computers.serving {
-        Some(serving) => col()
+    let what = match &s.computers.invite {
+        Some(invite) => col()
             .gap(8.0)
             .child(muted(
                 "On the other computer, go to Settings, then Other computers, and enter:",
@@ -238,15 +254,16 @@ fn share_row(s: &App) -> El {
             .child(
                 row()
                     .gap(28.0)
-                    .child(shown("Address", with_port(&serving.address, port)))
+                    .child(shown("Address", with_port(&invite.address, port)))
                     .children(
-                        serving
+                        invite
                             .tailscale
                             .as_ref()
                             .map(|a| shown("Or over Tailscale", with_port(a, port))),
                     )
-                    .child(shown("Code", with_dash(&serving.server.code()))),
+                    .child(shown("Code", invite.code.clone())),
             ),
+        None if s.computers.server.is_some() => busy("Starting…"),
         None => muted("Other computers can't see this library."),
     };
     panel_row(0)

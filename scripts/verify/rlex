@@ -41,7 +41,7 @@ NAME = os.environ.get("RLEX_VERIFY", "default")
 RUN = Path(f"/tmp/rlex-verify-{os.getuid()}-{NAME}")
 STATE = RUN / "state.json"
 WIDTH, HEIGHT = 1280, 800
-TOOLS = ["sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg"]
+TOOLS = ["clang", "sway", "swaymsg", "dbus-run-session", "gdbus", "grim", "wtype", "ffmpeg"]
 
 
 def die(message):
@@ -115,6 +115,7 @@ def build():
     if not Path(cargo).exists():
         die("cargo not found; install Rust with rustup")
     subprocess.run([cargo, "build", "--locked", "--target-dir", str(REPO / "target")], cwd=REPO, check=True)
+    subprocess.run([str(REPO / "share/build.sh"), "debug"], check=True)
 
 
 def fixtures(port):

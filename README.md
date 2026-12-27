@@ -35,9 +35,11 @@ Requirements (Linux, X11 or Wayland):
 - A Vulkan driver (Mesa is fine, including older Intel)
 - To build: `libxkbcommon` and `wayland` development files (Arch: `pacman -S libxkbcommon wayland`;
   Debian/Ubuntu: `apt install libxkbcommon-dev libwayland-dev`)
+- To share your library: clang 16 or newer, which `share/build.sh` uses
 - libmpv, which plays the video (Arch: `pacman -S mpv`; Debian/Ubuntu: `apt install libmpv2`)
 
 ```sh
+share/build.sh        # rlex-share, which shares your library; Rlex runs without it too
 cargo run --release
 ```
 
@@ -45,10 +47,10 @@ To get a launcher entry and the app icon in your dock (Wayland compositors find 
 the desktop entry's `app_id`):
 
 ```sh
-cargo build --release && scripts/install-desktop.sh
+cargo build --release && share/build.sh && scripts/install-desktop.sh
 ```
 
-This puts the binary in `~/.local/bin`, the desktop entry in `~/.local/share/applications`,
+This puts the binaries in `~/.local/bin`, the desktop entry in `~/.local/share/applications`,
 and the icons from `assets/logo/` into the hicolor theme.
 
 ### Windows
@@ -62,7 +64,7 @@ Expand-Archive rlex-windows-x64.zip
 .\rlex-windows-x64\rlex.exe
 ```
 
-Keep the files next to `rlex.exe` where they are: they play the videos. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
+Keep the files next to `rlex.exe` where they are: they play the videos and share your library. Data lives in `%APPDATA%\rlex\`, downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
 ### Ratings
 
@@ -72,7 +74,7 @@ Rlex asks [OMDb](https://www.omdbapi.com/apikey.aspx), which needs a free key. B
 every install has it:
 
 ```sh
-RLEX_OMDB_KEY=your-key cargo build --release && scripts/install-desktop.sh
+RLEX_OMDB_KEY=your-key cargo build --release && share/build.sh && scripts/install-desktop.sh
 ```
 
 The key ends up inside the binary, so build in only a free key. Users can set their own under
@@ -137,7 +139,7 @@ Files that match nothing still show up, under the name parsed from the file. Sam
 One computer shares its library, and the others watch from it:
 
 1. On the computer with the videos, *Settings → Other computers → Start sharing*. It shows an
-   address and a code. Windows may ask once whether Rlex may use the network: allow it.
+   address and a code. Windows asks once whether `rlex-share` may use the network: allow it.
 2. On the other one, enter both under *Settings → Other computers → Watch from another computer*.
 
 Its titles then show up with your own, for as long as Rlex is open and sharing there. Each
@@ -151,8 +153,10 @@ Both have to reach each other: the same home network, or a VPN such as
 whichever answers first. Don't open the port (TCP 7575) to the internet: videos aren't encrypted
 on the way.
 
-While sharing is on, Rlex sends only the library list and the files in it, and only to computers
-that were given a code. A code works once, and removing a computer in Settings shuts it out.
+The sharing is done by `rlex-share` (`share/main.blood`), a small server in
+[Blood](https://github.com/anomalyco/blood) that Rlex runs while sharing is on. It sends only the
+library list and the files in it, and only to computers that were given a code. A code works once,
+and removing a computer in Settings shuts it out.
 
 ## Sources
 
@@ -187,8 +191,8 @@ directly. Addons with catalogs also get rows on the home page.
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
 | `src/picture.rs` | The video's way from mpv to the screen |
-| `src/sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
-| `src/server.rs` | Sends this library to them |
+| `src/sharing.rs` | Other computers: running `rlex-share`, pairing, and listing what they share |
+| `share/` | `rlex-share`, the server that shares a library, in Blood |
 | `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |
@@ -228,8 +232,8 @@ accessible name, and really plays videos, so saving and resuming can be checked 
 
 ## Releasing
 
-`.github/workflows/windows-release.yml` tests, builds and publishes the Windows zip: `rlex.exe`
-and the libmpv it plays with, from [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake)
+`.github/workflows/windows-release.yml` tests, builds and publishes the Windows zip: `rlex.exe`,
+`rlex-share.exe` and the libmpv it plays with, from [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake)
 (LGPL), pinned by version and hash in the workflow. There are
 two ways to start a release, both from `main`:
 

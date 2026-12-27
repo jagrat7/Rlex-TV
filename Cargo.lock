@@ -1859,12 +1859,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "http-range-header"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
-
-[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4271,7 +4265,6 @@ name = "rlex"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "axum",
  "dirs",
  "env_logger",
  "futures",
@@ -4280,17 +4273,13 @@ dependencies = [
  "librqbit",
  "librqbit-dualstack-sockets",
  "log",
- "network-interface",
- "rand 0.10.3",
  "regex",
  "reqwest",
  "rune",
  "rune-kit",
  "serde",
  "serde_json",
- "subtle",
  "tokio",
- "tower-http 0.7.1",
  "url",
  "urlencoding",
  "walkdir",
@@ -5467,19 +5456,10 @@ checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
- "futures-core",
- "futures-util",
  "http",
  "http-body",
- "http-body-util",
- "http-range-header",
- "httpdate",
- "mime",
- "mime_guess",
  "percent-encoding",
  "pin-project-lite",
- "tokio",
- "tokio-util",
  "tower-layer",
  "tower-service",
  "tracing",
