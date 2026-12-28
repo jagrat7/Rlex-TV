@@ -40,3 +40,4 @@ Each file has a title, one paragraph on what the user sees, then four sections i
 - [Other computers](./other-computers.md): sharing a library, and watching from another one.
 - [Sources](./sources.md): adding a Stremio addon, its catalogs and streams.
 - [Downloads](./downloads.md): the torrent list and removing a download.
+- [Installing on Windows](./windows-install.md): the setup program, shortcuts, upgrading, uninstalling.

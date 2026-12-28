@@ -46,6 +46,7 @@ RLEX_OMDB_KEY=your-key cargo build --release
 | `src/sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
 | `src/server.rs` | Sends this library to them |
 | `src/awake.rs` | Keeps the screen on while a video plays |
+| `src/window_icon.rs` | The window's icon on Windows |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |
 | `src/runtime.rs` | The Tokio runtime |
@@ -79,8 +80,10 @@ network before each frame, so it shows what a window would a moment after launch
 
 `scripts/verify/rlex` runs Rlex in a hidden window with throwaway data, clicks and types by
 accessible name, and really plays videos, so saving and resuming can be checked too
-(Linux; it uses Sway). `scripts/verify/rlex --help` lists the commands, and
-[docs/features](docs/features/README.md) has a recipe for each feature.
+(Linux; it uses Sway). `scripts/verify/rlex --help` lists the commands. `scripts/verify/rlex.ps1`
+does the same on Windows, with the installed Rlex. Both are explained in the
+[verify-rlex skill](../.agents/skills/verify-rlex/SKILL.md), and
+[docs/features](features/README.md) has a recipe for each feature.
 
 ## Releasing
 
