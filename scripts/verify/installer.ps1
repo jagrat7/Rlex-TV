@@ -26,7 +26,7 @@ function Check($ok, $what) {
   Write-Host "ok    $what"
 }
 function Installed {
-  Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+  Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
     Where-Object DisplayName -eq 'Rlex'
 }
 function Run($exe, $arguments) {

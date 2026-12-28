@@ -219,6 +219,13 @@ jobs:
           # The same Rlex as an earlier version, to test upgrading from.
           "$iscc" /Qp /DVersion=0.0.1 "/DFiles=$files" "/O$(cygpath -aw older)" 'assets\windows\rlex.iss'
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rlex-windows-x64
+          path: |
+            dist/rlex-windows-x64-setup.exe
+            dist/rlex-windows-x64.zip
+
       - name: Test the installer
         shell: powershell
         run: scripts\verify\installer.ps1 -Setup dist\rlex-windows-x64-setup.exe -Older older\rlex-windows-x64-setup.exe
@@ -229,13 +236,6 @@ jobs:
           name: installer-evidence
           path: installer-evidence
           if-no-files-found: ignore
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rlex-windows-x64
-          path: |
-            dist/rlex-windows-x64-setup.exe
-            dist/rlex-windows-x64.zip
 
   linux:
     name: Test and build for Linux
