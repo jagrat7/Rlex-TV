@@ -1,28 +1,39 @@
 //! The user's other computers: sharing this library with them, and watching
-//! from theirs. Their files join the library's own once a minute, and leave
+//! from theirs. One that shares shows up on the others by name; pressing
+//! Connect there asks the user here to allow it. Their files join the library's own once a minute, and leave
 //! it while their computer can't be reached.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::{El, TextEdit, Tx, col, icon, row, text};
+use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::TextInput;
+use tokio::sync::oneshot;
 
 use super::settings::panel_row;
-use super::theme::{t, ty};
+use super::theme::{float_shadow, t, ty};
 use super::widgets::{Button, Size, Variant, busy, error_text, muted, ruled, section};
-use super::{App, icons};
+use super::{App, Page, icons};
 use crate::library::Library;
-use crate::server::{self, Server};
-use crate::sharing::{self, Computer, Device};
+use crate::server::{self, Ask, Event, Server};
+use crate::sharing::{self, Computer, Device, Nearby};
 use crate::store;
 
 const REFRESH_SECS: f64 = 60.0;
+/// How often to look for computers that share, while Settings shows.
+const LOOK_SECS: f64 = 5.0;
 
 #[derive(Default)]
 pub struct Computers {
     serving: Option<Serving>,
     share_error: Option<String>,
+    /// Computers waiting for the user to allow them, the longest first.
+    asks: Vec<Ask>,
+    /// Computers on this network that share, once looked for.
+    nearby: Option<Vec<Nearby>>,
+    /// When to look for them again, on the poll clock.
+    look: f64,
+    asking: Option<Asking>,
     address: TextEdit,
     code: TextEdit,
     connecting: bool,
@@ -31,6 +42,14 @@ pub struct Computers {
     found: HashMap<String, Result<usize, String>>,
     /// When to ask them again, on the poll clock.
     next: f64,
+}
+
+/// Waiting to be allowed by another computer.
+struct Asking {
+    computer: Nearby,
+    number: u16,
+    /// Dropped to give up.
+    _keep: oneshot::Sender<()>,
 }
 
 struct Serving {
@@ -45,14 +64,14 @@ impl App {
     pub fn start_sharing(&mut self) {
         self.stop_sharing();
         let bg = self.bg.clone();
-        let paired = move |device| bg.update(move |s, _| s.let_in(device));
+        let tell = move |event| bg.update(move |s, _| s.hear(event));
         let sharing = &self.core.sharing;
         let server = Server::start(
             sharing.port,
             sharing.name.clone(),
             sharing.devices.clone(),
             store::data_dir().join(Library::FILE),
-            paired,
+            tell,
         );
         match server {
             Ok(server) => {
@@ -65,6 +84,21 @@ impl App {
                 });
             }
             Err(err) => self.computers.share_error = Some(format!("{err:#}")),
+        }
+    }
+
+    fn hear(&mut self, event: Event) {
+        match event {
+            Event::LetIn(device) => self.let_in(device),
+            Event::Asked(ask) => self.computers.asks.push(ask),
+            Event::AskOver(id) => self.computers.asks.retain(|ask| ask.id != id),
+        }
+    }
+
+    fn answer(&mut self, ask: u64, allow: bool) {
+        self.computers.asks.retain(|a| a.id != ask);
+        if let Some(serving) = &self.computers.serving {
+            serving.server.answer(ask, allow);
         }
     }
 
@@ -86,6 +120,7 @@ impl App {
 
     fn stop_sharing(&mut self) {
         self.computers.serving = None;
+        self.computers.asks.clear();
         self.computers.share_error = None;
     }
 
@@ -116,20 +151,68 @@ impl App {
         let work = async move { sharing::pair(&address, &code).await };
         self.bg.run(work, |s, paired, _| {
             s.computers.connecting = false;
-            let added = paired.and_then(|computer| {
-                s.core.add_computer(computer.clone())?;
-                Ok(computer)
-            });
-            match added {
-                Ok(computer) => {
-                    s.computers.address.clear();
-                    s.computers.code.clear();
-                    s.toast_success(format!("Connected to {}", computer.name));
-                    s.load_computer(computer);
-                }
-                Err(err) => s.computers.connect_error = Some(format!("{err:#}")),
+            if s.connected(paired) {
+                s.computers.address.clear();
+                s.computers.code.clear();
             }
         });
+    }
+
+    /// Asks `computer` to let this one in, and waits for its user.
+    fn ask(&mut self, computer: Nearby) {
+        let number = rand::random_range(1000..10000);
+        let (keep, given_up) = oneshot::channel::<()>();
+        self.computers.connect_error = None;
+        self.computers.asking = Some(Asking {
+            computer: computer.clone(),
+            number,
+            _keep: keep,
+        });
+        let work = async move {
+            tokio::select! {
+                paired = sharing::ask(&computer, number) => Some(paired),
+                _ = given_up => None,
+            }
+        };
+        self.bg.run(work, |s, paired, _| {
+            if let Some(paired) = paired {
+                s.computers.asking = None;
+                s.connected(paired);
+            }
+        });
+    }
+
+    /// Adds the computer that let this one in, or says why none did.
+    fn connected(&mut self, paired: anyhow::Result<Computer>) -> bool {
+        let added = paired.and_then(|computer| {
+            self.core.add_computer(computer.clone())?;
+            Ok(computer)
+        });
+        match added {
+            Ok(computer) => {
+                self.toast_success(format!("Connected to {}", computer.name));
+                self.load_computer(computer);
+                true
+            }
+            Err(err) => {
+                self.computers.connect_error = Some(format!("{err:#}"));
+                false
+            }
+        }
+    }
+
+    /// Looks for computers that share, every few seconds while Settings shows.
+    pub fn look_for_computers(&mut self, clock: f64, tx: &mut Tx) {
+        if !self.started || self.nav.page != Page::Settings || self.player.is_some() {
+            return;
+        }
+        if clock >= self.computers.look {
+            self.computers.look = clock + LOOK_SECS;
+            self.bg.run(sharing::nearby(), |s, nearby, _| {
+                s.computers.nearby = Some(nearby);
+            });
+        }
+        tx.wake_after(Duration::from_secs_f64(self.computers.look - clock));
     }
 
     fn load_computer(&mut self, computer: Computer) {
@@ -219,9 +302,129 @@ pub fn settings(s: &App) -> El {
                     .color(t().text)
                     .mt(10.0),
             )
-            .child(connect_form(c))
+            .child(nearby(c, computers))
             .children(c.connect_error.clone().map(error_text))
+            .child(muted("Not listed, or away from home? Enter what it shows."))
+            .child(connect_form(c))
             .children((!computers.is_empty()).then(|| ruled(theirs))),
+    )
+}
+
+/// The computers found on this network, to connect to.
+fn nearby(c: &Computers, connected: &[Computer]) -> El {
+    if let Some(asking) = &c.asking {
+        let name = &asking.computer.name;
+        return ruled([panel_row(0)
+            .child(icon(&icons::MONITOR, 18.0).color(t().muted))
+            .child(
+                col()
+                    .gap(4.0)
+                    .grow(1.0)
+                    .shrink()
+                    .child(
+                        text(format!("Press Allow on {name}"))
+                            .font(ty::LABEL)
+                            .color(t().text),
+                    )
+                    .child(busy(format!("It shows the number {}", asking.number))),
+            )
+            .child(
+                Button::new("Cancel")
+                    .variant(Variant::Ghost)
+                    .size(Size::Small)
+                    .on_press(|s: &mut App, _| s.computers.asking = None)
+                    .build(),
+            )]);
+    }
+    let Some(found) = &c.nearby else {
+        return busy("Looking for computers that share…");
+    };
+    let own = c.serving.as_ref().map(|serving| serving.server.id());
+    let mut others = found
+        .iter()
+        .filter(|n| Some(n.id) != own)
+        .filter(|n| !connected.iter().any(|c| c.addresses.contains(&n.address)))
+        .peekable();
+    if others.peek().is_none() {
+        return muted(
+            "Nothing else is sharing on this network. On the computer with the videos, press Start sharing here in Settings.",
+        );
+    }
+    ruled(others.enumerate().map(|(i, computer)| {
+        let ask = computer.clone();
+        panel_row(i)
+            .child(icon(&icons::MONITOR, 18.0).color(t().muted))
+            .child(
+                text(computer.name.clone())
+                    .font(ty::LABEL)
+                    .color(t().text)
+                    .truncate()
+                    .grow(1.0)
+                    .shrink(),
+            )
+            .child(
+                Button::new("Connect")
+                    .help(format!("Connect to {}", computer.name))
+                    .variant(Variant::Accent)
+                    .size(Size::Small)
+                    .on_press(move |s: &mut App, _| s.ask(ask.clone()))
+                    .build(),
+            )
+    }))
+}
+
+/// "Let this computer watch from here?", while one waits on the answer.
+pub fn ask_dialog(s: &App) -> Option<El> {
+    let ask = s.computers.asks.first()?;
+    let id = ask.id;
+    let th = t();
+    let title = format!("Let {} watch from here?", ask.name);
+    let dialog = col()
+        .key(format!("ask-{id}"))
+        .w(460.0)
+        .padding(24.0)
+        .gap(12.0)
+        .radius(14.0)
+        .fill(th.raised)
+        .border(1.0, th.line)
+        .box_shadow(float_shadow())
+        .role("alertdialog")
+        .label(title.clone())
+        .modal(true, move |s: &mut App| s.answer(id, false))
+        .transition(rune::Transition::scale(0.96).combined(rune::Transition::opacity()))
+        .child(text(title).font(ty::HEADING).color(th.text).wrap())
+        .child(
+            text("It will see your library and play the videos in it. Allow it only if it shows this number too:")
+                .font(ty::BODY)
+                .color(th.muted)
+                .wrap(),
+        )
+        .child(text(ask.number.to_string()).font(ty::HEADING).color(th.text))
+        .child(
+            row()
+                .gap(8.0)
+                .pt(12.0)
+                .justify_end()
+                .child(
+                    Button::new("Don't allow")
+                        .variant(Variant::Ghost)
+                        .on_press(move |s: &mut App, _| s.answer(id, false))
+                        .build(),
+                )
+                .child(
+                    Button::new("Allow")
+                        .variant(Variant::Accent)
+                        .on_press(move |s: &mut App, _| s.answer(id, true))
+                        .build(),
+                ),
+        );
+    Some(
+        el().key("ask-layer")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(Color::BLACK.alpha(0.55))
+            .transition(rune::Transition::opacity())
+            .child(dialog),
     )
 }
 
@@ -233,7 +436,7 @@ fn share_row(s: &App) -> El {
         Some(serving) => col()
             .gap(8.0)
             .child(muted(
-                "On the other computer, go to Settings, then Other computers, and enter:",
+                "On the other computer, open Settings, find this one under Other computers and press Connect. If it isn't listed there, enter:",
             ))
             .child(
                 row()

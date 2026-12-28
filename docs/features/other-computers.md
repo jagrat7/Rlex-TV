@@ -1,12 +1,16 @@
 # Other computers
 
-The user turns on sharing on the computer that has the videos, and types the address and code it
-shows into Rlex on another one. The first one's titles then show up in the second one's library, and
-play from there.
+The user turns on sharing on the computer that has the videos. It then shows up by name in Rlex on
+the others on the same network, where they press Connect, and the first computer asks whether to
+allow it. Its titles then show up in the other one's library, and play from there. Away from home,
+an address and a code do the same.
 
 ## Sub-features
 
 - `share-on` shows an address and a code, and `share-off` stops sharing.
+- `share-find` lists the computers that share on this network, and stops listing them.
+- `share-ask` lets a computer in once the user of the other one allows it, with a number on both
+  screens to tell who's asking. Either side can call it off.
 - `share-pair` lets a computer in with the code, once, and explains a wrong one.
 - `share-library` lists the other computer's titles and files with this one's.
 - `share-play` plays, skips and resumes a file on the other computer.
@@ -24,8 +28,13 @@ Preconditions: two instances. `export RLEX_VERIFY=den`, `$R up`; `export RLEX_VE
 
 - **Share.** `den $R click Settings`, `den $R click "Start sharing"`, `den $R tree`. Note the address
   and the code.
+- **Find and ask.** `couch $R click Settings`, `couch $R wait "PC den"`, `couch $R click Connect --nth 1`.
+  *den* asks "Let ... watch from here?"; `tree` shows the same number on both. `den $R click "Don't allow"`:
+  *couch* says so. Connect again, then `couch $R click Cancel`: the question goes on *den*. Connect
+  again, `den $R click Allow`, `couch $R wait "Connected, 4 videos"`. Remove it on both before pairing
+  with a code.
 - **Wrong code.** `couch $R click Settings`, `couch $R click "Its address"`, `couch $R type ADDRESS`,
-  `couch $R click "Its code"`, `couch $R type wrong`, `couch $R click Connect`. It says the code isn't
+  `couch $R click "Its code"`, `couch $R type wrong`, `couch $R key Return`. It says the code isn't
   right.
 - **Pair.** `couch $R click "Its code"`, `couch $R key ctrl+a`, `couch $R type CODE`,
   `couch $R key Return`, `couch $R wait "Connected, 4 videos"`. *den* lists the computer, and shows
@@ -43,6 +52,11 @@ Preconditions: two instances. `export RLEX_VERIFY=den`, `$R up`; `export RLEX_VE
 ## Gotchas
 
 - Both instances are on this machine, so this doesn't prove anything about firewalls.
+- Finding uses UDP port 7575 whatever port each shares on, so only one instance on a machine can be
+  found at a time, and a real Rlex sharing on this network is listed too. Don't connect to it.
+- An address from a VPN is only ever offered last. To see that without a VPN, run the instance in a
+  network namespace (`unshare -n --map-current-user --keep-caps`) with a dummy `192.168.0.5` and a
+  default route through a tun device.
 - `up` gives each instance a port of its own; a real install uses 7575 and shows the address
   without it.
 - Paired computers get the machine's own name, not the instance's.

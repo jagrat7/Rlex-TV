@@ -1,11 +1,16 @@
 //! Shares this computer's library with the user's others, over HTTP:
 //!
+//! - `POST /ask?name=NAME&number=NUMBER` answers with a token once the user here allows it.
+//!   `NUMBER` shows on both screens, so they know who's asking.
 //! - `POST /pair?code=CODE&name=NAME` trades the code for a token. Each code works once.
 //! - `GET /library` is `library.json`.
 //! - `GET /file?path=PATH` is a video, or part of one: only those in `library.json`.
 //!
-//! All but `/pair` need `Authorization: Bearer TOKEN`.
+//! All but `/ask` and `/pair` need `Authorization: Bearer TOKEN`.
+//!
+//! It also answers [`WHO`], broadcast over UDP by computers looking for one that shares.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -21,6 +26,7 @@ use network_interface::{NetworkInterface, NetworkInterfaceConfig as _};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::oneshot;
 use tower_http::services::ServeFile;
 
 use crate::library::Library;
@@ -29,6 +35,14 @@ use crate::sharing::Device;
 /// A wrong code holds off the next try this long, for everyone: 40-bit codes
 /// can't be guessed.
 const WRONG_CODE: Duration = Duration::from_secs(1);
+/// How long the user has to allow a computer that asks.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+/// Computers waiting to be allowed at once, so nobody can bury the user in them.
+const MOST_ASKS: usize = 3;
+/// What a computer looking for others broadcasts, and the UDP port it goes to. The
+/// port is the same everywhere: the one that shares says which it uses.
+pub const WHO: &[u8] = b"rlex: who shares?";
+pub const WHO_PORT: u16 = 7575;
 /// Read from the disk at a time.
 const CHUNK: usize = 1024 * 1024;
 
@@ -37,13 +51,41 @@ pub struct Server {
     /// Its own, since dropping one ends every connection on it.
     runtime: Option<Runtime>,
     shared: Arc<Shared>,
+    id: u64,
 }
 
 struct Shared {
     name: String,
     library: PathBuf,
     guests: Mutex<Guests>,
-    paired: Box<dyn Fn(Device) + Send + Sync>,
+    asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+    tell: Box<dyn Fn(Event) + Send + Sync>,
+}
+
+/// What the interface hears of, on another thread.
+pub enum Event {
+    LetIn(Device),
+    Asked(Ask),
+    /// The ask with this id was answered, given up on, or left too long.
+    AskOver(u64),
+}
+
+/// A computer waiting for the user to allow it.
+#[derive(Clone)]
+pub struct Ask {
+    pub id: u64,
+    pub name: String,
+    pub number: u16,
+}
+
+/// The answer to [`WHO`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Here {
+    /// Another each time sharing starts: the same one from two addresses is
+    /// one computer.
+    pub id: u64,
+    pub name: String,
+    pub port: u16,
 }
 
 struct Guests {
@@ -61,14 +103,13 @@ pub struct Paired {
 }
 
 impl Server {
-    /// `library` is the file to share; `paired` hears of each computer let in,
-    /// on another thread.
+    /// `library` is the file to share.
     pub fn start(
         port: u16,
         name: String,
         devices: Vec<Device>,
         library: PathBuf,
-        paired: impl Fn(Device) + Send + Sync + 'static,
+        tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let shared = Arc::new(Shared {
             name,
@@ -78,7 +119,8 @@ impl Server {
                 code: new_code(),
                 next_try: Instant::now(),
             }),
-            paired: Box::new(paired),
+            asks: Mutex::default(),
+            tell: Box::new(tell),
         });
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
@@ -89,15 +131,40 @@ impl Server {
             .block_on(tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
             .with_context(|| format!("Can't share on port {port}"))?;
         let app = Router::new()
+            .route("/ask", post(ask))
             .route("/pair", post(pair))
             .route("/library", get(library_file))
             .route("/file", get(video))
             .with_state(shared.clone());
         runtime.spawn(async move { axum::serve(listener, app).await });
+        let id = rand::random();
+        let here = Here {
+            id,
+            name: shared.name.clone(),
+            port,
+        };
+        runtime.spawn(async move {
+            if let Err(err) = answer_who(here).await {
+                log::warn!("others can connect by address, but not find this computer: {err}");
+            }
+        });
         Ok(Self {
             runtime: Some(runtime),
             shared,
+            id,
         })
+    }
+
+    /// Its [`Here::id`].
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The user's answer to an [`Ask`].
+    pub fn answer(&self, ask: u64, allow: bool) {
+        if let Some(answer) = self.shared.asks.lock().unwrap().remove(&ask) {
+            let _ = answer.send(allow);
+        }
     }
 
     /// The code that lets the next computer in.
@@ -123,7 +190,7 @@ struct Knock {
 }
 
 async fn pair(State(s): State<Arc<Shared>>, Query(knock): Query<Knock>) -> Response {
-    let device = {
+    {
         let mut guests = s.guests.lock().unwrap();
         let now = Instant::now();
         if now < guests.next_try {
@@ -133,22 +200,74 @@ async fn pair(State(s): State<Arc<Shared>>, Query(knock): Query<Knock>) -> Respo
             guests.next_try = now + WRONG_CODE;
             return StatusCode::FORBIDDEN.into_response();
         }
-        let token = rand::random::<[u8; 32]>().map(|b| format!("{b:02x}"));
-        let device = Device {
-            name: knock.name,
-            token: token.concat(),
-        };
         guests.code = new_code();
-        guests.devices.push(device.clone());
-        device
-    };
-    let paired = Paired {
-        name: s.name.clone(),
-        token: device.token.clone(),
-        addresses: addresses(),
-    };
-    (s.paired)(device);
-    Json(paired).into_response()
+    }
+    s.let_in(knock.name)
+}
+
+#[derive(Deserialize)]
+struct Asking {
+    #[serde(default)]
+    name: String,
+    number: u16,
+}
+
+async fn ask(State(s): State<Arc<Shared>>, Query(asking): Query<Asking>) -> Response {
+    let name: String = asking
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect();
+    let (answer, answered) = oneshot::channel();
+    let id = rand::random();
+    {
+        let mut asks = s.asks.lock().unwrap();
+        if asks.len() >= MOST_ASKS {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        asks.insert(id, answer);
+    }
+    // Dropped too when the other computer hangs up.
+    let _over = AskOver { id, shared: &s };
+    (s.tell)(Event::Asked(Ask {
+        id,
+        name: name.clone(),
+        number: asking.number,
+    }));
+    match tokio::time::timeout(ANSWER_WITHIN, answered).await {
+        Ok(Ok(true)) => s.let_in(name),
+        Ok(_) => StatusCode::FORBIDDEN.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+struct AskOver<'a> {
+    id: u64,
+    shared: &'a Shared,
+}
+
+impl Drop for AskOver<'_> {
+    fn drop(&mut self) {
+        self.shared.asks.lock().unwrap().remove(&self.id);
+        (self.shared.tell)(Event::AskOver(self.id));
+    }
+}
+
+async fn answer_who(here: Here) -> std::io::Result<()> {
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, WHO_PORT)).await?;
+    let here = serde_json::to_vec(&here)?;
+    let mut heard = [0; WHO.len() + 1];
+    loop {
+        // Windows reports an answer that couldn't be delivered as an error here.
+        match socket.recv_from(&mut heard).await {
+            Ok((n, from)) if &heard[..n] == WHO => {
+                let _ = socket.send_to(&here, from).await;
+            }
+            Ok(_) => {}
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
 }
 
 async fn library_file(State(s): State<Arc<Shared>>, request: Request) -> Response {
@@ -191,6 +310,23 @@ async fn send(file: ServeFile, request: Request) -> Response {
 }
 
 impl Shared {
+    /// Gives a computer its token.
+    fn let_in(&self, name: String) -> Response {
+        let token = rand::random::<[u8; 32]>().map(|b| format!("{b:02x}"));
+        let device = Device {
+            name,
+            token: token.concat(),
+        };
+        self.guests.lock().unwrap().devices.push(device.clone());
+        let paired = Paired {
+            name: self.name.clone(),
+            token: device.token.clone(),
+            addresses: addresses(),
+        };
+        (self.tell)(Event::LetIn(device));
+        Json(paired).into_response()
+    }
+
     fn lets_in(&self, headers: &HeaderMap) -> bool {
         let token = headers
             .get(header::AUTHORIZATION)
@@ -287,7 +423,7 @@ mod tests {
         dir: PathBuf,
         port: u16,
         server: Option<Server>,
-        paired: mpsc::Receiver<Device>,
+        told: mpsc::Receiver<Event>,
     }
 
     impl Shared {
@@ -307,19 +443,19 @@ mod tests {
                 .and_then(|l| l.local_addr())
                 .unwrap()
                 .port();
-            let (tell, paired) = mpsc::channel();
+            let (tell, told) = mpsc::channel();
             let server = Server::start(
                 port,
                 "Den".into(),
                 devices,
                 dir.join("library.json"),
-                move |device| tell.send(device).unwrap(),
+                move |event| drop(tell.send(event)),
             );
             Self {
                 dir,
                 port,
                 server: Some(server.unwrap()),
-                paired,
+                told,
             }
         }
 
@@ -406,7 +542,9 @@ mod tests {
             let code = s.code();
             let paired: Paired = s.pair(&code).await.json().await.unwrap();
             assert_eq!(paired.name, "Den");
-            let told = s.paired.recv().unwrap();
+            let Event::LetIn(told) = s.told.recv().unwrap() else {
+                panic!("it was let in");
+            };
             assert_eq!(
                 (told.name, told.token),
                 ("Couch".into(), paired.token.clone())
@@ -422,8 +560,63 @@ mod tests {
                 429,
                 "too soon after a wrong one"
             );
-            assert!(s.paired.try_recv().is_err());
+            assert!(s.told.try_recv().is_err());
         });
+    }
+
+    #[test]
+    fn a_computer_that_asks_gets_in_only_when_allowed() {
+        let s = Shared::start(Vec::new());
+        let asked = || match s.told.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::Asked(ask)) => ask,
+            _ => panic!("the user hears who asks"),
+        };
+        let over = |id| {
+            let event = s.told.recv_timeout(Duration::from_secs(5));
+            assert!(matches!(event, Ok(Event::AskOver(over)) if over == id));
+        };
+        let ask = || {
+            let url = s.url("/ask?name=Couch&number=4821");
+            tokio::spawn(http().post(url).send())
+        };
+        let runtime = Runtime::new().unwrap();
+        let _on_tokio = runtime.enter();
+
+        let refused = ask();
+        let first = asked();
+        assert_eq!((first.name.as_str(), first.number), ("Couch", 4821));
+        s.server.as_ref().unwrap().answer(first.id, false);
+        assert_eq!(runtime.block_on(refused).unwrap().unwrap().status(), 403);
+        over(first.id);
+
+        let gave_up = ask();
+        let second = asked();
+        gave_up.abort();
+        over(second.id);
+
+        let allowed = ask();
+        let third = asked();
+        s.server.as_ref().unwrap().answer(third.id, true);
+        runtime.block_on(async {
+            let paired: Paired = allowed.await.unwrap().unwrap().json().await.unwrap();
+            let file = s.file("a b&é.mkv").bearer_auth(paired.token);
+            assert_eq!(status(file).await, 200);
+        });
+    }
+
+    #[test]
+    fn only_a_few_can_ask_at_once() {
+        let s = Shared::start(Vec::new());
+        let runtime = Runtime::new().unwrap();
+        let _on_tokio = runtime.enter();
+        let url = s.url("/ask?name=Couch&number=1");
+        let waiting: Vec<_> = (0..MOST_ASKS)
+            .map(|_| tokio::spawn(http().post(&url).send()))
+            .collect();
+        for _ in &waiting {
+            s.told.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert_eq!(runtime.block_on(status(http().post(&url))), 429);
     }
 
     #[test]
