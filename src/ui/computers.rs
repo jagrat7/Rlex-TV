@@ -438,8 +438,10 @@ fn share_row(s: &App) -> El {
             .child(muted(
                 "On the other computer, open Settings, find this one under Other computers and press Connect. If it isn't listed there, enter:",
             ))
-            .children(cfg!(windows).then(|| {
-                muted("If Windows asks about Rlex, choose Allow. Otherwise it keeps other computers out.")
+            .child(muted(if cfg!(windows) {
+                "If Windows asks about Rlex, choose Allow. Otherwise it keeps other computers out.".to_string()
+            } else {
+                format!("If they can't find or reach it, let port {port} through this computer's firewall.")
             }))
             .child(
                 row()
