@@ -69,6 +69,10 @@ pub fn run() {
     let mut app = rune::App::new(spec)
         .args(args)
         .compositor(crate::picture::Screen::default());
+    #[cfg(windows)]
+    {
+        app = app.on_window(crate::window_icon::set);
+    }
     let handle = app.handle();
     let full = player::add_full(&mut app, Bg::new(handle.clone()));
     let ready = handle.clone();

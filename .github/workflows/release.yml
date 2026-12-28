@@ -1,4 +1,5 @@
-# Builds Rlex on GitHub's runners, and releases a zip for Windows and a tar.gz for Linux.
+# Builds Rlex on GitHub's runners, and releases an installer and a zip for Windows, and a
+# tar.gz for Linux.
 #
 # Two ways to release, both from main:
 #   - Run this workflow (Actions → Release → Run workflow) and pick patch, minor or
@@ -11,7 +12,7 @@
 # anything else is a full release and becomes /releases/latest.
 #
 # Pull requests that touch the build, and runs started on any branch but main, build and
-# test the same way and upload both to the run page, without publishing anything.
+# test the same way and upload them all to the run page, without publishing anything.
 name: Release
 
 on:
@@ -23,6 +24,9 @@ on:
       - .github/workflows/release.yml
       - scripts/release-version.sh
       - scripts/install-desktop.sh
+      - scripts/verify/installer.ps1
+      - assets/windows/**
+      - build.rs
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -202,10 +206,36 @@ jobs:
             "Source and build: https://github.com/media-kit/libmpv-win32-video-cmake" > libmpv/libmpv.txt
           (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt)
 
+      - name: Build the installer
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          # Git Bash would turn iscc's /options into paths.
+          MSYS2_ARG_CONV_EXCL: "*"
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          files=$(cygpath -aw libmpv)
+          "$iscc" /Qp "/DVersion=$VERSION" "/DFiles=$files" "/O$(cygpath -aw dist)" 'assets\windows\rlex.iss'
+          # The same Rlex as an earlier version, to test upgrading from.
+          "$iscc" /Qp /DVersion=0.0.1 "/DFiles=$files" "/O$(cygpath -aw older)" 'assets\windows\rlex.iss'
+
+      - name: Test the installer
+        shell: powershell
+        run: scripts\verify\installer.ps1 -Setup dist\rlex-windows-x64-setup.exe -Older older\rlex-windows-x64-setup.exe
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-evidence
+          path: installer-evidence
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
           name: rlex-windows-x64
-          path: dist/rlex-windows-x64.zip
+          path: |
+            dist/rlex-windows-x64-setup.exe
+            dist/rlex-windows-x64.zip
 
   linux:
     name: Test and build for Linux
@@ -318,6 +348,7 @@ jobs:
         run: |
           flags=()
           [[ $PRERELEASE == true ]] && flags+=(--prerelease)
-          gh release create "v$VERSION" dist/rlex-windows-x64.zip dist/rlex-linux-x64.tar.gz \
+          gh release create "v$VERSION" \
+            dist/rlex-windows-x64-setup.exe dist/rlex-windows-x64.zip dist/rlex-linux-x64.tar.gz \
             --target "$TARGET" --title "Rlex v$VERSION" --generate-notes "${flags[@]}"
           echo "Published https://github.com/${{ github.repository }}/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"

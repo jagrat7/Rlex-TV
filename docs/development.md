@@ -87,9 +87,12 @@ accessible name, and really plays videos, so saving and resuming can be checked 
 `.github/workflows/release.yml` tests, builds and publishes Rlex for both systems:
 
 - **Linux:** a tar.gz with `rlex`, its icons and the install script. It uses the system's libmpv.
-- **Windows:** a zip with `rlex.exe` and the libmpv it plays with, from
+- **Windows:** an installer, and a zip to run without installing. Both have `rlex.exe` and the
+  libmpv it plays with, from
   [media-kit's builds](https://github.com/media-kit/libmpv-win32-video-cmake) (LGPL), pinned by
-  version and hash in the workflow.
+  version and hash in the workflow. The installer is `assets/windows/rlex.iss`, for
+  [Inno Setup](https://jrsoftware.org/isinfo.php), and `scripts/verify/installer.ps1` installs,
+  upgrades and uninstalls it on every build. Neither is signed: there's no certificate.
 
 There are two ways to start a release, both from `main`:
 

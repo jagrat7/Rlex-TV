@@ -30,7 +30,7 @@ Inspired by [Ventic](https://github.com/ventic/ventic).
 ## Download and install
 
 Download the latest build from the [Releases page](https://github.com/jagrat7/Rlex-TV/releases/latest).
-Rlex currently provides portable builds for 64-bit Windows and Linux computers.
+There are builds for 64-bit Windows and Linux computers.
 
 ### Linux
 
@@ -55,22 +55,22 @@ and the icons into the hicolor theme. It needs:
 
 ### Windows
 
-Every release has a Windows build too. This PowerShell command downloads and extracts the
-latest portable build under your local application data folder, then starts Rlex:
+Download and run
+[`rlex-windows-x64-setup.exe`](https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64-setup.exe).
+It installs Rlex for your user, without an administrator, and adds it to the Start Menu. To
+update, run the newest one over it.
 
-```powershell
-$rlexDir = Join-Path $env:LOCALAPPDATA "Rlex"
-$zip = Join-Path $env:TEMP "rlex-windows-x64.zip"
-New-Item -ItemType Directory -Force $rlexDir | Out-Null
-Invoke-WebRequest `
-  -Uri "https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.zip" `
-  -OutFile $zip
-Expand-Archive -Path $zip -DestinationPath $rlexDir -Force
-Remove-Item $zip
-Start-Process (Join-Path $rlexDir "rlex.exe")
-```
+- **"Windows protected your PC":** the installer isn't signed, so Windows asks the first time.
+  Choose *More info → Run anyway*.
+- **Firewall:** Windows asks about it when you first share your library. Allow private networks,
+  or other computers can't connect.
+- **Uninstall:** from *Settings → Apps → Installed apps*. Your settings and history stay in
+  `%APPDATA%\rlex\`; delete that folder too if you don't want them.
 
-Keep the files next to `rlex.exe` because the bundled media library is loaded from that folder.
+To run Rlex without installing it, unzip
+[`rlex-windows-x64.zip`](https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-windows-x64.zip)
+and open `rlex.exe`. Keep the files next to it: they play the videos.
+
 Rlex stores settings in `%APPDATA%\rlex\` and downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
 ### Ratings
