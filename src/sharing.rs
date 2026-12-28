@@ -89,7 +89,7 @@ pub async fn pair(address: &str, code: &str) -> anyhow::Result<Computer> {
     );
     let answer = HTTP.post(url).send().await.map_err(|err| {
         log::warn!("pairing: {err:?}");
-        anyhow!("Nothing answered at {typed}. Check that Rlex is open and sharing there, and that both computers are on the same network.")
+        anyhow!("Nothing answered at {typed}. Check that Rlex is open and sharing there, that both computers are on the same network, and that no VPN or firewall is in the way on either.")
     })?;
     match answer.status() {
         StatusCode::OK => {}
@@ -154,22 +154,6 @@ pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
         file.remote = Some(remote.clone());
     }
     Ok(files)
-}
-
-/// The address to read out: the one this computer reaches its network from,
-/// not one a virtual machine or a VPN added. Finding it sends nothing.
-pub fn home_address(addresses: &[String]) -> Option<String> {
-    let route = || {
-        let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
-        socket.connect("192.0.2.1:9")?;
-        socket.local_addr()
-    };
-    let used = route().map(|a| a.ip().to_string()).unwrap_or_default();
-    addresses
-        .iter()
-        .find(|a| **a == used)
-        .or(addresses.first())
-        .cloned()
 }
 
 /// Its address on Tailscale, which works away from home too.

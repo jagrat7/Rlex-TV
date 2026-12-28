@@ -6,7 +6,7 @@
 //!
 //! All but `/pair` need `Authorization: Bearer TOKEN`.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -216,20 +216,53 @@ fn new_code() -> String {
         .collect()
 }
 
-/// Where other computers can try this one: on the home network first, then
-/// over Tailscale.
+/// Where other computers can try this one, the likeliest first.
 pub fn addresses() -> Vec<String> {
-    let mut found: Vec<(u8, Ipv4Addr)> = NetworkInterface::show()
-        .unwrap_or_default()
+    likeliest_first(
+        &NetworkInterface::show().unwrap_or_default(),
+        used_address(),
+    )
+}
+
+/// The address this computer reaches the internet from. Finding it sends nothing.
+fn used_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+/// The home network first, on the interface in use if there are several. Then
+/// what only some computers can reach: Tailscale, a VPN (which often is the
+/// one in use), and a virtual machine's network.
+fn likeliest_first(interfaces: &[NetworkInterface], used: Option<IpAddr>) -> Vec<String> {
+    let mut found: Vec<_> = interfaces
         .iter()
-        .flat_map(|interface| &interface.addr)
-        .filter_map(|address| match address.ip() {
-            std::net::IpAddr::V4(ip) => Some((rank(ip)?, ip)),
-            std::net::IpAddr::V6(_) => None,
+        .flat_map(|interface| interface.addr.iter().map(move |a| (interface, a.ip())))
+        .filter_map(|(interface, ip)| {
+            let IpAddr::V4(v4) = ip else { return None };
+            let order = (!on_a_real_network(interface), Some(ip) != used, rank(v4)?);
+            Some((order, ip.to_string()))
         })
         .collect();
-    found.sort_by_key(|(rank, _)| *rank);
-    found.iter().map(|(_, ip)| ip.to_string()).collect()
+    found.sort_by_key(|(order, _)| *order);
+    found.into_iter().map(|(_, ip)| ip).collect()
+}
+
+/// Whether other devices are on this interface's network. A VPN's has no
+/// hardware address, and virtual machines' go by their names, or by the
+/// hardware addresses VirtualBox and VMware give the computer they run on.
+fn on_a_real_network(interface: &NetworkInterface) -> bool {
+    const VIRTUAL: [&str; 9] = [
+        "docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "podman", "lxcbr", "lxdbr",
+    ];
+    let name = interface.name.to_ascii_lowercase();
+    let mac = interface.mac_addr.as_deref().unwrap_or_default();
+    let mac = mac.to_ascii_lowercase();
+    mac.contains(|c| matches!(c, '1'..='9' | 'a'..='f'))
+        && !VIRTUAL.iter().any(|virt| name.starts_with(virt))
+        && !["0a:00:27", "00:50:56:c0:00"]
+            .iter()
+            .any(|virt| mac.starts_with(virt))
 }
 
 fn rank(ip: Ipv4Addr) -> Option<u8> {
@@ -327,6 +360,43 @@ mod tests {
 
     fn on_tokio(test: impl Future<Output = ()>) {
         Runtime::new().unwrap().block_on(test);
+    }
+
+    fn interface(name: &str, mac: &str, ip: [u8; 4]) -> NetworkInterface {
+        let mut interface =
+            NetworkInterface::new_afinet(name, ip.into(), None, None, 1, name == "lo");
+        interface.mac_addr = Some(mac.to_string()).filter(|mac| !mac.is_empty());
+        interface
+    }
+
+    #[test]
+    fn the_home_network_comes_before_vpns_and_virtual_machines() {
+        let interfaces = [
+            interface("lo", "00:00:00:00:00:00", [127, 0, 0, 1]),
+            interface("NordLynx", "", [10, 5, 0, 2]),
+            interface("Tailscale", "", [100, 99, 240, 110]),
+            interface("vEthernet (WSL)", "00:15:5D:1A:2B:3C", [172, 28, 0, 1]),
+            interface("Ethernet 2", "0A:00:27:00:00:0E", [192, 168, 56, 1]),
+            interface("Wi-Fi", "9C:B6:D0:11:22:33", [192, 168, 0, 5]),
+            interface("Ethernet", "D8:9E:F3:44:55:66", [10, 0, 0, 7]),
+        ];
+        let first = |used: [u8; 4]| {
+            let addresses = likeliest_first(&interfaces, Some(used.into()));
+            assert_eq!(
+                addresses.len(),
+                6,
+                "all but this computer's own: {addresses:?}"
+            );
+            addresses[0].clone()
+        };
+        assert_eq!(first([10, 5, 0, 2]), "192.168.0.5", "with the VPN on");
+        assert_eq!(first([192, 168, 0, 5]), "192.168.0.5", "over Wi-Fi");
+        assert_eq!(first([10, 0, 0, 7]), "10.0.0.7", "over a cable");
+        assert_eq!(
+            likeliest_first(&interfaces[1..2], None),
+            ["10.5.0.2"],
+            "when there's nothing else"
+        );
     }
 
     #[test]

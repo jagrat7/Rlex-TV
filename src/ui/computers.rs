@@ -57,7 +57,7 @@ impl App {
         match server {
             Ok(server) => {
                 let addresses = server::addresses();
-                let address = sharing::home_address(&addresses).unwrap_or_default();
+                let address = addresses.first().cloned().unwrap_or_default();
                 self.computers.serving = Some(Serving {
                     server,
                     tailscale: sharing::tailscale_address(&addresses).filter(|a| *a != address),
