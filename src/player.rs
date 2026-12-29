@@ -69,6 +69,21 @@ pub struct Track {
     pub selected: bool,
 }
 
+/// For a file on another computer, which may not be what it says it is: mpv
+/// plays that one file as a video, or not at all. Without these, a playlist
+/// named `.mkv` has mpv open whatever it lists, with the token.
+const ONLY_THE_VIDEO: [(&str, &str); 4] = [
+    ("access-references", "no"),
+    ("ordered-chapters", "no"),
+    // What VIDEO_EXTENSIONS hold. HLS and the like fetch more files.
+    (
+        "demuxer-lavf-o",
+        "format_whitelist=[matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,asf,mpegts,mpeg,flv,ogg]",
+    ),
+    // Fonts are files too, and a way in through the font reader.
+    ("embeddedfonts", "no"),
+];
+
 /// One video, playing until it ends or this is dropped.
 pub struct Player(Arc<Shared>);
 
@@ -140,11 +155,14 @@ impl Player {
                 ("mute", launch.muted.then_some("yes")),
                 ("start", start.as_deref()),
                 ("http-header-fields", header.as_deref()),
-                // Carries on after the Wi-Fi drops or the other computer restarts Rlex.
+                // mpv's newer way to download, which the next option doesn't reach.
+                ("curl-enabled", header.is_some().then_some("no")),
+                // Carries on after the Wi-Fi drops or the other computer restarts Rlex,
+                // and doesn't let that computer send mpv elsewhere.
                 (
                     "stream-lavf-o",
                     header.is_some().then_some(
-                        "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=30",
+                        "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=30,max_redirects=0",
                     ),
                 ),
             ];
@@ -155,6 +173,16 @@ impl Player {
                 if code < 0 {
                     // An older or trimmed libmpv may lack one; it still plays.
                     log::warn!("mpv option {name}: {}", api.error(code));
+                }
+            }
+            for (name, value) in ONLY_THE_VIDEO.iter().filter(|_| header.is_some()) {
+                let (name_c, value_c) = (CString::new(*name)?, CString::new(*value)?);
+                let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
+                if code < 0 {
+                    return fail(anyhow!(
+                        "this libmpv is too old to play safely from another computer ({name}: {})",
+                        api.error(code)
+                    ));
                 }
             }
             (api.request_log_messages)(mpv, c"warn".as_ptr());
@@ -638,6 +666,7 @@ mod tests {
 #[cfg(test)]
 mod live_tests {
     use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -645,9 +674,13 @@ mod live_tests {
     const CLIP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/test/clip.mkv");
 
     fn open(target: &str, start: Option<f64>) -> Player {
+        open_with(target, start, None)
+    }
+
+    fn open_with(target: &str, start: Option<f64>, token: Option<&str>) -> Player {
         let launch = Launch {
             target: target.into(),
-            token: None,
+            token: token.map(String::from),
             start,
             volume: 100.0,
             muted: false,
@@ -723,10 +756,38 @@ mod live_tests {
     #[test]
     #[ignore = "needs libmpv"]
     fn live_streams_over_http() {
-        let player = open(&serve_clip(), None);
-        wait(&player, "the stream", |s| !s.loading && s.position > 0.5);
-        player.seek_to(9.0);
-        wait(&player, "the seek", |s| !s.loading && s.position >= 9.0);
+        for token in [None, Some("key")] {
+            let player = open_with(&serve_clip().0, None, token);
+            wait(&player, "the stream", |s| !s.loading && s.position > 0.5);
+            player.seek_to(9.0);
+            wait(&player, "the seek", |s| !s.loading && s.position >= 9.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs libmpv"]
+    fn live_another_computer_cant_send_mpv_elsewhere() {
+        let (elsewhere, asked) = serve_clip();
+        for answer in [
+            format!("#EXTM3U\n{elsewhere}\n"),
+            format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\n{elsewhere}\n#EXT-X-ENDLIST\n"
+            ),
+            format!("# mpv EDL v0\n{elsewhere}\n"),
+            format!("[playlist]\nFile1={elsewhere}\nNumberOfEntries=1\n"),
+        ] {
+            let (url, _) = serve(answer.clone().into(), None);
+            let player = open_with(&url, None, Some("key"));
+            let status = wait(&player, "the refusal", |s| s.ended.is_some());
+            assert!(status.ended.unwrap().is_err(), "{answer}");
+        }
+        // An FFmpeg too old for `max_redirects` follows this one, and plays the clip.
+        let (url, _) = serve(Vec::new(), Some(elsewhere));
+        let player = open_with(&url, None, Some("key"));
+        wait(&player, "the end", |s| s.ended.is_some() || !s.loading);
+        if player.status().ended.is_some() {
+            assert_eq!(asked.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]
@@ -747,16 +808,32 @@ mod live_tests {
         assert!(status.ended.unwrap().is_err());
     }
 
-    fn serve_clip() -> String {
+    fn serve_clip() -> (String, Arc<AtomicUsize>) {
+        serve(std::fs::read(CLIP).unwrap(), None)
+    }
+
+    /// Serves `clip`, or sends whoever asks to `elsewhere`, and counts them.
+    fn serve(clip: Vec<u8>, elsewhere: Option<String>) -> (String, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/clip.mkv", listener.local_addr().unwrap());
-        let clip = std::fs::read(CLIP).unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mut stream, clip) = (stream.unwrap(), clip.clone());
+                count.fetch_add(1, Ordering::Relaxed);
+                let elsewhere = elsewhere.clone();
                 std::thread::spawn(move || {
                     let mut request = [0; 4096];
                     let n = stream.read(&mut request).unwrap_or(0);
+                    if let Some(elsewhere) = elsewhere {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\n\
+                             Content-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        return;
+                    }
                     let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
                     let from: usize = request
                         .split("range: bytes=")
@@ -777,6 +854,6 @@ mod live_tests {
                 });
             }
         });
-        url
+        (url, asked)
     }
 }
