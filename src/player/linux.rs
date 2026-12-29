@@ -2,6 +2,7 @@
 //! read-only view of just the runtime, system fonts and executable. Once the
 //! worker starts, seccomp allows only the calls needed for decoding.
 
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 pub(super) fn command() -> anyhow::Result<Command> {
@@ -34,6 +35,22 @@ pub(super) fn command() -> anyhow::Result<Command> {
     cmd.arg("--ro-bind")
         .arg(std::env::current_exe()?)
         .arg("/rlex");
+    // Even descriptors opened without CLOEXEC by a library must stay here.
+    // SAFETY: the child only makes a syscall before exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     Ok(cmd)
 }
 
@@ -63,14 +80,13 @@ pub(super) fn restrict() -> std::io::Result<()> {
     let allow = ret(SECCOMP_RET_ALLOW);
     let deny = ret(SECCOMP_RET_ERRNO | EPERM as u32);
     let mut rules = vec![
-        load(4),
-        equal(0xc000003e, 1),
-        load(0), // x86-64
-    ];
-    rules[1].jt = 1;
-    rules[1].jf = 0;
-    rules.insert(2, ret(SECCOMP_RET_KILL_PROCESS));
-    rules.extend([
+        load(4), // arch
+        sock_filter {
+            jt: 1,
+            ..equal(0xc000003e, 0)
+        }, // x86-64
+        ret(SECCOMP_RET_KILL_PROCESS),
+        load(0), // syscall number
         equal(SYS_clone3 as u32, 1),
         ret(SECCOMP_RET_ERRNO | ENOSYS as u32),
         equal(SYS_clone as u32, 4),
@@ -89,7 +105,7 @@ pub(super) fn restrict() -> std::io::Result<()> {
         ),
         allow,
         deny,
-    ]);
+    ];
     for call in [
         SYS_read,
         SYS_write,

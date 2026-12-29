@@ -4,8 +4,8 @@
 use super::*;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::{fs::FileExt, net::UnixStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::time::Instant;
@@ -105,6 +105,7 @@ pub(super) fn start(
     };
     let (mut control, child_control) = UnixStream::pair()?;
     let (input, child_input) = UnixStream::pair()?;
+    // SAFETY: the name is a static C string. Only a successful call owns a descriptor.
     let fd = unsafe {
         libc::memfd_create(
             c"pixels".as_ptr(),
@@ -125,7 +126,9 @@ pub(super) fn start(
             )
         } == 0
     );
-    cmd.args(["--setenv", "RLEX_CHILD", "1", "--remount-ro", "/", "/rlex"]);
+    #[cfg(test)]
+    cmd.args(["--setenv", "RLEX_CHILD", "1"]);
+    cmd.args(["--remount-ro", "/", "/rlex"]);
     #[cfg(test)]
     cmd.args([
         "--exact",
@@ -208,9 +211,7 @@ pub(super) fn start(
             // SAFETY: the GPU page size and stride both come from Pictures.
             // pread copies into it without trusting a shared pointer or length.
             n <= CAPACITY
-                && frame
-                    .read_exact_at(unsafe { std::slice::from_raw_parts_mut(into, n) }, 0)
-                    .is_ok()
+                && unsafe { libc::pread(frame.as_raw_fd(), into.cast(), n, 0) } == n as isize
         });
     })?;
     shared.pictures.due();
@@ -239,6 +240,7 @@ fn run(
     beat: mpsc::SyncSender<()>,
 ) -> anyhow::Result<()> {
     let mut last = Instant::now();
+    let mut second = 0.;
     let mut progress = last;
     let mut position = 0.;
     loop {
@@ -286,13 +288,14 @@ fn run(
         let mut old = shared.status.lock().unwrap();
         let notify = ended
             || (last.elapsed() >= Duration::from_millis(50)
-                && (old.position.floor() != status.position.floor()
+                && (second != status.position.floor()
                     || *old
                         != Status {
                             position: old.position,
                             ..status.clone()
                         }));
         if notify {
+            second = status.position.floor();
             *old = status;
             drop(old);
             last = Instant::now();
@@ -318,6 +321,15 @@ fn decode() {
 }
 
 pub fn worker() -> ! {
+    // Move the stream off stderr before any library can log to it.
+    // SAFETY: fd 2 is the inherited socket. Replace it with a read-only
+    // descriptor, so diagnostics never become file requests.
+    let input = unsafe { libc::dup(2) };
+    if input < 0
+        || !File::open("/rlex").is_ok_and(|file| unsafe { libc::dup2(file.as_raw_fd(), 2) } >= 0)
+    {
+        std::process::exit(1);
+    }
     if api().is_ok() && linux::restrict().is_ok() {
         // The worker has no UI, data folder, or single-instance listener.
         let mut pipe = unsafe { UnixStream::from_raw_fd(0) };
@@ -330,7 +342,7 @@ pub fn worker() -> ! {
                 volume,
                 muted,
             };
-            if let Ok(_player) = Player::open_mpv(&launch, || {}, true) {
+            if let Ok(_player) = Player::open_mpv(&launch, || {}, Some(input)) {
                 loop {
                     std::thread::park();
                 }

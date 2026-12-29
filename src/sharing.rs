@@ -251,11 +251,11 @@ pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
                 .timeout(Duration::from_secs(60))
                 .send()
                 .await?;
-            anyhow::Ok((address, answer))
+            anyhow::Ok(answer)
         }
         .boxed()
     });
-    let ((_address, answer), _) = futures::future::select_ok(tries).await.map_err(|err| {
+    let (answer, _) = futures::future::select_ok(tries).await.map_err(|err| {
         log::debug!("{}: {err:?}", computer.name);
         anyhow!("Can't reach it. Is Rlex open and sharing there?")
     })?;

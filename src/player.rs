@@ -1,4 +1,5 @@
-//! Plays video inside Rlex with libmpv, in this process: it reads the file or
+//! Plays video with libmpv. For linked videos it runs in a separate worker.
+//! For local files and addon streams it runs here. It reads the file or
 //! stream, decodes it and plays the sound, and draws each picture for the
 //! interface to show ([`Pictures`]).
 //!
@@ -80,7 +81,7 @@ pub struct Track {
 
 /// For a file on another computer, which may not be what it says it is: mpv
 /// plays that one file as a video, or not at all. Without these, a playlist
-/// named `.mkv` has mpv open whatever it lists, with the token.
+/// named `.mkv` could ask mpv to open whatever it lists.
 const ONLY_THE_VIDEO: [(&str, &str); 4] = [
     ("access-references", "no"),
     ("ordered-chapters", "no"),
@@ -137,14 +138,15 @@ impl Player {
                 "This build can't isolate the decoder. Playing from another computer is disabled."
             );
         }
-        Self::open_mpv(launch, changed, false)
+        Self::open_mpv(launch, changed, None)
     }
 
     fn open_mpv(
         launch: &Launch,
         changed: impl Fn() + Send + Sync + 'static,
-        isolated: bool,
+        input: Option<c_int>,
     ) -> anyhow::Result<Self> {
+        let isolated = input.is_some();
         let local = !launch.target.contains("://");
         if local && !Path::new(&launch.target).exists() {
             bail!("{} no longer exists", launch.target);
@@ -220,9 +222,9 @@ impl Player {
                 return fail(anyhow!("libmpv didn't start: {}", api.error(code)));
             }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            if isolated {
+            if let Some(fd) = input {
                 use std::os::fd::FromRawFd;
-                stream::register(api, mpv, std::os::unix::net::UnixStream::from_raw_fd(2))?;
+                stream::register(api, mpv, std::os::unix::net::UnixStream::from_raw_fd(fd))?;
             }
             for (id, (name, format)) in OBSERVED.iter().enumerate() {
                 (api.observe_property)(mpv, id as u64, name.as_ptr(), *format);
@@ -875,12 +877,30 @@ mod live_tests {
         assert!(status.ended.unwrap().is_err());
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "needs libmpv and bubblewrap"]
+    fn live_continues_after_a_broken_connection() {
+        let (url, asked) = serve_inner(std::fs::read(CLIP).unwrap(), None, true);
+        let player = open_with(&url, None, Some("key"));
+        wait(&player, "playback after the drop", |s| s.position > 0.5);
+        assert!(asked.load(Ordering::Relaxed) >= 2);
+    }
+
     fn serve_clip() -> (String, Arc<AtomicUsize>) {
         serve(std::fs::read(CLIP).unwrap(), None)
     }
 
     /// Serves `clip`, or sends whoever asks to `elsewhere`, and counts them.
     fn serve(clip: Vec<u8>, elsewhere: Option<String>) -> (String, Arc<AtomicUsize>) {
+        serve_inner(clip, elsewhere, false)
+    }
+
+    fn serve_inner(
+        clip: Vec<u8>,
+        elsewhere: Option<String>,
+        interrupt: bool,
+    ) -> (String, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/clip.mkv", listener.local_addr().unwrap());
         let asked = Arc::new(AtomicUsize::new(0));
@@ -888,7 +908,7 @@ mod live_tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mut stream, clip) = (stream.unwrap(), clip.clone());
-                count.fetch_add(1, Ordering::Relaxed);
+                let first = count.fetch_add(1, Ordering::Relaxed) == 0;
                 let elsewhere = elsewhere.clone();
                 std::thread::spawn(move || {
                     let mut request = [0; 4096];
@@ -917,6 +937,11 @@ mod live_tests {
                         clip.len(),
                         body.len()
                     );
+                    let body = if interrupt && first {
+                        &body[..1024]
+                    } else {
+                        body
+                    };
                     let _ = stream.write_all(body);
                 });
             }
