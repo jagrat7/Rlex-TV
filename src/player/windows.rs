@@ -20,7 +20,8 @@ use windows_sys::Win32::{
     Foundation::*,
     Security::{
         Authorization::ConvertSidToStringSidW,
-        Isolation::DeriveAppContainerSidFromAppContainerName, *,
+        Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
+        *,
     },
     Storage::FileSystem::*,
     System::{
@@ -73,6 +74,7 @@ pub(super) struct Session {
     process: OwnedHandle,
     job: OwnedHandle,
     _files: tempfile::TempDir,
+    _sid: Sid,
 }
 impl Session {
     pub(super) fn running(&mut self) -> bool {
@@ -106,11 +108,12 @@ impl Frame {
     }
 }
 
-struct Sid(PSID);
+struct Sid(PSID, Vec<u16>);
 impl Drop for Sid {
     fn drop(&mut self) {
         unsafe {
             FreeSid(self.0);
+            DeleteAppContainerProfile(self.1.as_ptr());
         }
     }
 }
@@ -118,12 +121,21 @@ impl Sid {
     fn new() -> anyhow::Result<Self> {
         let name = wide(format!("Rlex.Video.{:032x}", rand::random::<u128>()));
         let mut sid = null_mut();
-        // Derive only. There is no persistent AppContainer profile or data folder.
+        // One throwaway profile. No capabilities, including network access.
         ensure!(
-            unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) } == 0,
+            unsafe {
+                CreateAppContainerProfile(
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    null(),
+                    0,
+                    &mut sid,
+                )
+            } == 0,
             "Windows couldn't create a decoder SID"
         );
-        Ok(Self(sid))
+        Ok(Self(sid, name))
     }
     fn grant(&self, dir: &std::path::Path) -> anyhow::Result<()> {
         let mut raw = null_mut();
@@ -180,9 +192,10 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         }
     }
     let sid = Sid::new()?;
-    sid.grant(dir.path())?;
-    let (control, commands) = pair()?;
-    let (input, stream) = pair()?;
+    sid.grant(dir.path())
+        .context("Grant access to the decoder files")?;
+    let (control, commands) = pair().context("Connect decoder pipes")?;
+    let (input, stream) = pair().context("Connect decoder pipes")?;
     // SAFETY: each successful creation transfers one owned handle. The
     // attribute list and everything it references outlive CreateProcessW.
     unsafe {
@@ -262,11 +275,14 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
                 len,
                 null_mut(),
                 null(),
-            ))?;
+            ))
+            .with_context(|| format!("Process attribute {attr}"))?;
         }
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
         startup.lpAttributeList = list.0;
+        let mut desktop = wide(r"WinSta0\Default");
+        startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         let mut info = PROCESS_INFORMATION::default();
         let args = if cfg!(test) {
             "rlex.exe --exact player::remote::decode --ignored --nocapture"
@@ -290,6 +306,21 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         env.extend(wide(
             std::env::var_os("SystemRoot").context("Missing Windows folder")?,
         ));
+        for key in [
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "APPDATA",
+            "SystemDrive",
+            "windir",
+        ] {
+            if let Some(val) = std::env::var_os(key) {
+                env.extend(wide(format!("{key}=")));
+                env.pop();
+                env.extend(wide(val));
+            }
+        }
         env.push(0);
         check(CreateProcessW(
             wide(&image).as_ptr(),
@@ -297,17 +328,19 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             null(),
             null(),
             1,
-            CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+            CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
             env.as_ptr().cast(),
             wide(dir.path()).as_ptr(),
             &startup.StartupInfo,
             &mut info,
-        ))?;
+        ))
+        .context("Start AppContainer")?;
         drop(owned(info.hThread)?);
         let session = Session {
             process: owned(info.hProcess)?,
             job,
             _files: dir,
+            _sid: sid,
         };
         check(SetHandleInformation(
             frame.0.as_raw_handle(),
@@ -369,11 +402,21 @@ pub(super) fn pixels() -> anyhow::Result<*mut c_void> {
 #[cfg(test)]
 fn probe(dir: &Path, port: u16) -> [bool; 5] {
     let marker = fs::read(dir.join("marker")).is_ok();
-    let socket = std::net::TcpStream::connect_timeout(
-        &([127, 0, 0, 1], port).into(),
-        std::time::Duration::from_secs(2),
-    )
-    .is_ok();
+    // Winsock initialization itself can be denied. Rust's socket wrapper
+    // asserts that it succeeds, so check it first.
+    use windows_sys::Win32::Networking::WinSock::{WSACleanup, WSADATA, WSAStartup};
+    let initialized = unsafe { WSAStartup(0x202, &mut WSADATA::default()) } == 0;
+    let socket = initialized
+        && std::net::TcpStream::connect_timeout(
+            &([127, 0, 0, 1], port).into(),
+            std::time::Duration::from_secs(2),
+        )
+        .is_ok();
+    if initialized {
+        unsafe {
+            WSACleanup();
+        }
+    }
     let process = Command::new("cmd.exe")
         .args(["/c", "exit", "0"])
         .creation_flags(CREATE_NO_WINDOW)
