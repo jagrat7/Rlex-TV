@@ -70,6 +70,10 @@ pub fn run(instance: Option<Instance>) {
     let mut app = rune::App::new(spec)
         .args(args)
         .compositor(crate::picture::Screen::default());
+    #[cfg(windows)]
+    {
+        app = app.on_window(crate::window_icon::set);
+    }
     let handle = app.handle();
     if let Some(instance) = &instance {
         let window = handle.clone();
