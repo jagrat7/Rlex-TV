@@ -146,7 +146,10 @@ fn pair() -> io::Result<(Pipe, Pipe)> {
 fn audio_pipe(sid: &Sid) -> anyhow::Result<(String, OwnedHandle)> {
     let owner = current_user_sid().context("Query current user SID")?;
     let worker = sid.string().context("Format worker AppContainer SID")?;
-    let sddl = format!("D:P(A;;GA;;;{owner})(A;;GW;;;{worker})S:(ML;;NW;;;LW)");
+    // 0x00120196 = FILE_GENERIC_WRITE (0x00120116) | FILE_READ_ATTRIBUTES (0x00000080).
+    // Windows requires FILE_READ_ATTRIBUTES when a client opens a named pipe for writing,
+    // while PIPE_ACCESS_INBOUND and omitting FILE_READ_DATA keep the pipe strictly write-only.
+    let sddl = format!("D:P(A;;GA;;;{owner})(A;;0x00120196;;;{worker})S:(ML;;NW;;;LW)");
     let name = format!(r"\\.\pipe\rlex-audio-{:032x}", rand::random::<u128>());
     // SAFETY: SDDL is NUL-terminated; the allocated security descriptor is freed
     // immediately after CreateNamedPipeW copies it.
@@ -1145,7 +1148,13 @@ fn decoder_audio_pipe_blocks_when_full() {
     }))
     .unwrap();
     let io_event = create_event(true).unwrap();
-    let ctrl = AudioControl::new().unwrap();
+    let ctrl = session.audio.0.clone();
+    let watch_ctrl = ctrl.clone();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(15));
+        watch_ctrl.stop.store(true, Ordering::SeqCst);
+        watch_ctrl.wake();
+    });
     assert!(matches!(
         wait_for_client(
             audio_server.as_raw_handle(),
@@ -1169,6 +1178,7 @@ fn decoder_audio_pipe_blocks_when_full() {
             _ => break,
         }
     }
+    drop(watchdog);
     assert_eq!(total, 32 * 1024);
     assert_eq!(
         unsafe { WaitForSingleObject(session.process.as_raw_handle(), 15000) },
