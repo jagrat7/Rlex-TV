@@ -217,7 +217,8 @@ impl Player {
                 let (name_c, value_c) = (CString::new(name)?, CString::new(value)?);
                 let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
                 if code < 0 {
-                    if isolated {
+                    // The Windows DLL omits the YouTube hook entirely.
+                    if isolated && name != "ytdl" {
                         return fail(anyhow!("unsupported worker option {name}"));
                     }
                     // An older or trimmed libmpv may lack one; it still plays.
