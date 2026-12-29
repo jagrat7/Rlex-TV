@@ -187,7 +187,7 @@ impl Player {
                     "ao",
                     if isolated
                         && ((cfg!(target_os = "linux") && Path::new("/audio").exists())
-                            || cfg!(windows))
+                            || (cfg!(windows) && !silent))
                     {
                         Some("pcm")
                     } else {
@@ -198,7 +198,7 @@ impl Player {
                     "ao-pcm-file",
                     if isolated && cfg!(target_os = "linux") {
                         Some("/audio")
-                    } else if isolated && cfg!(windows) {
+                    } else if isolated && cfg!(windows) && !silent {
                         Some("-")
                     } else {
                         None
