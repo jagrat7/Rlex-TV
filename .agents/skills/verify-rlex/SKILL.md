@@ -1,6 +1,6 @@
 ---
 name: verify-rlex
-description: Drives the real Rlex desktop app (Rust, Rune UI) on a hidden desktop with throwaway data, and captures proof. Use to verify a change to Rlex's UI, library scanning, sources, playback, resume or saved files, to reproduce a bug, or to take before/after screenshots for a PR.
+description: Drives the real Rlex desktop app (Rust, Rune UI) with throwaway data, on a hidden Linux desktop or on Windows, and captures proof. Use to verify a change to Rlex's UI, library scanning, sources, playback, resume or saved files, to reproduce a bug, to check the Windows installer, or to take before/after screenshots for a PR.
 ---
 
 # Verify Rlex
@@ -31,7 +31,7 @@ several minutes, so run the first `up` in the background or with a long timeout.
 - To run side by side with another agent: `export RLEX_VERIFY=some-name` first. Each name has
   its own data, ports and desktop. Never drive or stop a name you didn't start.
 
-Linux only. Needs `sway`, `grim`, `wtype`, libmpv, `ffmpeg`, `at-spi2-core`,
+Linux; for Windows see [below](#windows). Needs `sway`, `grim`, `wtype`, libmpv, `ffmpeg`, `at-spi2-core`,
 `python-gobject` and a Vulkan driver; `doctor` names what's missing. Titles and posters come
 from Cinemeta, so it needs the network too.
 
@@ -102,3 +102,47 @@ $R down
 
 Always run it, after failures too. It stops only the processes `up` started, deletes the
 scratch folder in `/tmp`, adds the logs to the evidence, and keeps the evidence.
+
+## Windows
+
+Use it for what only Windows can show: the installer, shortcuts, the console, icons, the firewall,
+`rlex.exe` finding its DLLs, and anything under `cfg(windows)`. It needs a signed-in Windows desktop
+with no Rlex on it, best a virtual machine you can put back to clean. If a `windows-testing` skill is
+available, it has one.
+
+**Get a build.** Nothing here cross-compiles. Push the branch, then:
+
+```sh
+gh workflow run release.yml --ref BRANCH -f version=0.0.2    # any unreleased version; about 12 minutes
+gh run download RUN_ID -n rlex-windows-x64                   # the installer and the zip
+```
+
+Off `main` this never publishes. A pull request that touches the build makes the same files.
+
+**Launch and drive.** Copy `scripts/verify/` and `assets/test/` to the computer, keeping their paths,
+and install Rlex. In PowerShell there:
+
+```powershell
+$R = 'scripts\verify\rlex.ps1'       # `Get-Help $R` lists every command
+& $R up                              # the installed Rlex; -Exe PATH for an unzipped one
+& $R doctor
+& $R tree "My Library"
+& $R click "My Library"
+& $R wait "Zorbl Quux"
+& $R shot library                    # to %USERPROFILE%\rlex-evidence
+& $R data library.json
+& $R down                            # deletes the throwaway data, keeps the evidence
+```
+
+- Rlex on Windows always uses `%APPDATA%\rlex`. `up` refuses if it exists; never delete it to get past
+  that on somebody's own computer.
+- `click` uses the real mouse, so an element has to be on screen: `key '{PGDN}'` scrolls. `key` takes
+  SendKeys' notation.
+- Run it as a normal user. As administrator, a missing permission doesn't show.
+- A firewall question covers the window, and clicks go to it. It's part of what the user sees:
+  capture it, then answer it.
+
+**The installer.** `scripts\verify\installer.ps1 -Setup NEW.exe -Older OLD.exe` installs, opens,
+upgrades and uninstalls, checking files, shortcuts, Installed apps and settings. Every CI build runs
+it. CI's computer already has Microsoft's runtime, so only a clean Windows proves that Rlex starts
+with the files it ships.
