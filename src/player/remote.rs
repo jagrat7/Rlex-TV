@@ -1,0 +1,381 @@
+//! One child for one video. Three inherited descriptors carry commands and
+//! status, raw pixels and file reads. No path, address or key goes to mpv.
+
+use super::platform::Pipe;
+use super::*;
+use std::io::{Read, Write};
+use std::sync::mpsc;
+use std::time::Instant;
+
+pub(super) const CAPACITY: usize = 64 << 20;
+const FAILED: &str = "The isolated video player stopped. Check the sandbox and libmpv.";
+
+fn send(pipe: &mut Pipe, value: &impl Serialize) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    anyhow::ensure!(bytes.len() <= 65536);
+    pipe.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    pipe.write_all(&bytes)?;
+    Ok(())
+}
+
+fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe) -> anyhow::Result<T> {
+    let mut len = [0; 4];
+    pipe.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    anyhow::ensure!(len <= 65536);
+    let mut bytes = vec![0; len];
+    pipe.read_exact(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Request {
+    size: [u32; 2],
+    force: bool,
+    commands: Vec<Vec<String>>,
+}
+
+fn checked(mut status: Status) -> anyhow::Result<Status> {
+    anyhow::ensure!(
+        (0.0..=100.).contains(&status.volume)
+            && [status.duration, status.position]
+                .iter()
+                .all(|t| (0.0..=31536000.).contains(t))
+            && status.tracks.len() <= 128
+    );
+    for t in &mut status.tracks {
+        anyhow::ensure!((1..=65535).contains(&t.id) && t.kind != TrackKind::Other);
+        for name in [&mut t.title, &mut t.lang].into_iter().flatten() {
+            *name = crate::library::plain(name, 100);
+        }
+    }
+    if let Some(Err(err)) = &mut status.ended {
+        *err = "The isolated player couldn't read this video.".into();
+    }
+    Ok(status)
+}
+
+pub(super) fn start(
+    launch: &Launch,
+    changed: impl Fn() + Send + Sync + 'static,
+) -> anyhow::Result<Player> {
+    let (started, ready) = mpsc::sync_channel(1);
+    let launch = launch.clone();
+    let (commands, rx) = mpsc::sync_channel(64);
+    let shared = Arc::new(Shared {
+        pictures: Arc::default(),
+        status: Mutex::new(Status {
+            loading: true,
+            position: launch.start.unwrap_or_default(),
+            volume: launch.volume,
+            muted: launch.muted,
+            ..Default::default()
+        }),
+        mpv: Mutex::new(None),
+        commands: Some(commands),
+        closing: Default::default(),
+        changed: Box::new(changed),
+        #[cfg(test)]
+        sent: Mutex::default(),
+    });
+    let player = Player(shared.clone());
+    let (beat, watch) = mpsc::sync_channel(1);
+    let (cancel, stop) = tokio::sync::oneshot::channel();
+    let pictures = shared.pictures.clone();
+    let watchdog = shared.clone();
+    std::thread::Builder::new().spawn(move || {
+        // --die-with-parent follows the spawning thread. A Tokio blocking
+        // thread can retire after ten idle seconds, so spawn here instead.
+        let mut session = match platform::spawn() {
+            Ok((session, control, input, frame, audio)) => {
+                *LIVE_PLAYERS.0.lock().unwrap() += 1;
+                let _ = started.send(Ok((control, input, frame, audio)));
+                session
+            }
+            Err(err) => {
+                let _ = started.send(Err(err));
+                return;
+            }
+        };
+        // The first video after an install or update waits for antivirus to scan
+        // libmpv, up to 81s on a slow Windows VM. Fail promptly if the worker exits;
+        // once it answers, require a heartbeat every 10s.
+        let startup = Instant::now() + Duration::from_secs(180);
+        let mut answered = false;
+        while Instant::now() < startup
+            && session.running()
+            && !watchdog.closing.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            match watch.recv_timeout(Duration::from_millis(250)) {
+                Ok(()) => {
+                    answered = true;
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if answered {
+            while watch.recv_timeout(Duration::from_secs(10)).is_ok() && session.running() {}
+        }
+        drop(cancel);
+        drop(session);
+        *LIVE_PLAYERS.0.lock().unwrap() -= 1;
+        LIVE_PLAYERS.1.notify_all();
+        pictures.stop();
+        if !watchdog.closing.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut status = watchdog.status.lock().unwrap();
+            if status.ended.is_none() {
+                status.ended = Some(Err(FAILED.into()));
+                drop(status);
+                (watchdog.changed)();
+            }
+        }
+    })?;
+    let (mut control, input, frame, audio) =
+        ready.recv()?.context("Couldn't isolate the video player")?;
+    send(&mut control, &(launch.start, launch.volume, launch.muted))?;
+    std::thread::Builder::new().spawn(move || {
+        let _ = stream::serve(input, launch, stop);
+    })?;
+    let surface = Arc::new(Mutex::new(Surface::default()));
+    let copy = surface.clone();
+    let pictures = shared.pictures.clone();
+    std::thread::Builder::new().spawn(move || {
+        pictures.paint(|size, stride, into, resized| {
+            let mut page = copy.lock().unwrap();
+            if page.size != size || !page.ready {
+                page.size = size;
+                page.force |= resized;
+                page.ready = false;
+                return false;
+            }
+            page.ready = false;
+            let n = stride * size[1] as usize;
+            // SAFETY: the GPU page size and stride both come from Pictures.
+            // Only the OS reads the shared page, which can change at any time.
+            n <= CAPACITY && unsafe { frame.copy(into, n) }
+        });
+    })?;
+    shared.pictures.due();
+    std::thread::Builder::new().spawn(move || {
+        if let Err(err) = run(&shared, &mut control, rx, surface, beat, audio) {
+            log::warn!("isolated playback: {err}");
+            let mut status = shared.status.lock().unwrap();
+            if status.ended.is_none() {
+                status.ended = Some(Err(FAILED.into()));
+                drop(status);
+                (shared.changed)();
+            }
+        }
+    })?;
+    Ok(player)
+}
+
+#[derive(Default)]
+struct Surface {
+    size: [u32; 2],
+    force: bool,
+    ready: bool,
+}
+
+fn run(
+    shared: &Shared,
+    pipe: &mut Pipe,
+    commands: mpsc::Receiver<Vec<String>>,
+    surface: Arc<Mutex<Surface>>,
+    beat: mpsc::SyncSender<()>,
+    audio: platform::Audio,
+) -> anyhow::Result<()> {
+    let mut last = Instant::now();
+    let mut second = 0.;
+    let mut progress = last;
+    let mut started = false;
+    let mut position = 0.;
+    let mut was_paused = false;
+    let mut was_loading = true;
+    loop {
+        if shared.closing.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        let commands: Vec<_> = commands.try_iter().take(64).collect();
+        let drops_audio = commands
+            .iter()
+            .any(|cmd| match cmd.first().map(String::as_str) {
+                Some("seek") => true,
+                Some("set") => matches!(cmd.get(1).map(String::as_str), Some("aid" | "mute")),
+                _ => false,
+            });
+        if drops_audio {
+            audio.reset();
+        }
+        let (size, force) = {
+            let mut page = surface.lock().unwrap();
+            if page.ready {
+                ([0; 2], false)
+            } else {
+                (page.size, std::mem::take(&mut page.force))
+            }
+        };
+        anyhow::ensure!(
+            size[0] <= 8192
+                && size[1] <= 8192
+                && (size[0].next_multiple_of(64) * 4 * size[1]) as usize <= CAPACITY
+        );
+        send(
+            pipe,
+            &Request {
+                size,
+                force,
+                commands,
+            },
+        )?;
+        let (status, fresh): (Status, bool) = receive(pipe)?;
+        let status = checked(status)?;
+        let _ = beat.try_send(());
+        if !started {
+            started = true;
+            progress = Instant::now();
+        }
+        if status.paused != was_paused {
+            audio.set_paused(status.paused);
+            was_paused = status.paused;
+        }
+        if status.loading && !was_loading {
+            audio.reset();
+        }
+        was_loading = status.loading;
+        if status.position != position || (status.paused && !status.loading) {
+            progress = Instant::now();
+            position = status.position;
+        }
+        anyhow::ensure!(progress.elapsed() < Duration::from_secs(65));
+        if fresh && size[0] > 0 {
+            let mut page = surface.lock().unwrap();
+            if page.size == size {
+                page.ready = true;
+                shared.pictures.due();
+            }
+        }
+        let ended = status.ended.is_some();
+        let mut old = shared.status.lock().unwrap();
+        let notify = ended
+            || (last.elapsed() >= Duration::from_millis(50)
+                && (second != status.position.floor()
+                    || *old
+                        != Status {
+                            position: old.position,
+                            ..status.clone()
+                        }));
+        if notify {
+            second = status.position.floor();
+            *old = status;
+            drop(old);
+            last = Instant::now();
+            (shared.changed)();
+        } else {
+            old.position = status.position;
+            drop(old);
+        }
+        if ended {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn decode() {
+    if std::env::var_os("RLEX_CHILD").is_some() {
+        worker()
+    }
+}
+
+static CONTROL: Mutex<Option<Pipe>> = Mutex::new(None);
+
+pub fn worker() -> ! {
+    if let Ok((mut pipe, input)) = platform::inside()
+        && let Ok((start, volume, muted)) = receive(&mut pipe)
+    {
+        *CONTROL.lock().unwrap() = Some(pipe);
+        let launch = Launch {
+            target: "rlex://video".into(),
+            token: None,
+            start,
+            volume,
+            muted,
+        };
+        if let Ok(_player) = Player::open_mpv(&launch, || {}, Some(input)) {
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+    std::process::exit(1)
+}
+
+pub(super) fn draw(
+    player: Player,
+    mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool,
+) -> anyhow::Result<()> {
+    let mut pipe = CONTROL
+        .lock()
+        .unwrap()
+        .take()
+        .context("missing control channel")?;
+    let pixels = platform::pixels()?;
+    loop {
+        let Request {
+            size,
+            force,
+            commands,
+        } = receive(&mut pipe)?;
+        for command in commands {
+            player.command(&command.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        let stride = (size[0] as usize).next_multiple_of(64) * 4;
+        anyhow::ensure!(
+            stride
+                .checked_mul(size[1] as usize)
+                .is_some_and(|n| n <= CAPACITY)
+        );
+        let fresh = size[0] > 0 && size[1] > 0 && paint(size, stride, pixels.cast(), force);
+        send(&mut pipe, &(player.status(), fresh))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_impossible_player_status() {
+        let mut status = Status::default();
+        for position in [f64::NAN, f64::INFINITY, -1.0, 1e15] {
+            status.position = position;
+            assert!(checked(status.clone()).is_err());
+        }
+        status.position = 0.;
+        status.volume = 101.;
+        assert!(checked(status.clone()).is_err());
+        status.volume = 50.;
+        let track = Track {
+            id: 1,
+            kind: TrackKind::Sub,
+            title: Some("abc\n\u{202e}xyz".into()),
+            lang: None,
+            selected: true,
+        };
+        status.tracks = vec![track; 129];
+        assert!(checked(status.clone()).is_err());
+        status.tracks.truncate(1);
+        assert_eq!(
+            checked(status.clone()).unwrap().tracks[0].title.as_deref(),
+            Some("abcxyz")
+        );
+        status.tracks[0].id = -2;
+        assert!(checked(status).is_err());
+    }
+}

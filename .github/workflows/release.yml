@@ -181,6 +181,9 @@ jobs:
         shell: bash
         run: cargo test --release --locked
 
+      - name: Check Windows code with Clippy
+        run: cargo clippy --release --locked --all-targets
+
       - name: Test playback with libmpv
         shell: bash
         run: |
@@ -188,6 +191,7 @@ jobs:
           exe=$(cargo test --release --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true).executable' | tr -d '\r')
           cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
+          cargo test --release --locked player::platform::decoder -- --ignored --nocapture
           cargo test --release --locked player::live_tests -- --ignored
 
       - name: Build
@@ -259,14 +263,26 @@ jobs:
       - name: Get the libraries Rlex builds and plays with
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2
+          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap
 
       # --release shares its compiled dependencies with the build below.
       - name: Test
         run: cargo test --release --locked
 
       - name: Test playback with libmpv
-        run: cargo test --release --locked player::live_tests -- --ignored
+        run: |
+          # Ubuntu 24.04 restricts user namespaces. Allow only bubblewrap
+          # to set up its namespaces on this disposable runner.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile rlex-test-bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+          cargo test --release --locked player::linux::tests::decoder -- --ignored
+          cargo test --release --locked player::live_tests -- --ignored
 
       - name: Build
         env:

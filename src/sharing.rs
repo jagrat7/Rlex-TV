@@ -77,7 +77,7 @@ pub struct Remote {
     pub token: String,
 }
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .read_timeout(Duration::from_secs(20))
@@ -251,11 +251,11 @@ pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
                 .timeout(Duration::from_secs(60))
                 .send()
                 .await?;
-            anyhow::Ok((address, answer))
+            anyhow::Ok(answer)
         }
         .boxed()
     });
-    let ((address, answer), _) = futures::future::select_ok(tries).await.map_err(|err| {
+    let (answer, _) = futures::future::select_ok(tries).await.map_err(|err| {
         log::debug!("{}: {err:?}", computer.name);
         anyhow!("Can't reach it. Is Rlex open and sharing there?")
     })?;
@@ -270,10 +270,15 @@ pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
     if answer.status() != StatusCode::OK {
         bail!("It couldn't list its videos ({})", answer.status());
     }
+    // Pin playback to the peer that actually supplied the list, even when
+    // we found it by name. A later DNS answer can't redirect the key.
+    let peer = answer
+        .remote_addr()
+        .ok_or_else(|| anyhow!("Missing address for the video"))?;
     let library: Library = read(answer, MOST_LISTED).await?;
     let remote = Arc::new(Remote {
         computer: computer.name.clone(),
-        address: address.clone(),
+        address: peer.to_string(),
         token: computer.token.clone(),
     });
     let videos = library.files.into_iter();
