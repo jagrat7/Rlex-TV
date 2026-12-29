@@ -8,6 +8,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 pub(super) use std::os::unix::net::UnixStream as Pipe;
+pub(super) fn diag(_: &str) {}
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 

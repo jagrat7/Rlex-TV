@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::{
     ffi::OsStrExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -13,6 +13,8 @@ use std::os::windows::{
 use std::path::Path;
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use super::remote::CAPACITY;
 use anyhow::{Context as _, ensure};
@@ -34,6 +36,18 @@ use windows_sys::Win32::{
 };
 
 pub(super) type Pipe = File;
+
+static DIAG: OnceLock<(Instant, Mutex<File>)> = OnceLock::new();
+
+pub(super) fn diag(msg: &str) {
+    let Some((t0, file)) = DIAG.get() else {
+        return;
+    };
+    if let Ok(mut file) = file.lock() {
+        let _ = writeln!(file, "+{:6}ms {msg}", t0.elapsed().as_millis());
+    }
+}
+
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
@@ -168,8 +182,7 @@ fn play_audio(path: std::path::PathBuf, stop: std::sync::Arc<std::sync::atomic::
             break;
         }
         loop {
-            let flags =
-                unsafe { (std::ptr::addr_of!(header.dwFlags) as *const u32).read_unaligned() };
+            let flags = unsafe { std::ptr::addr_of!(header.dwFlags).read_unaligned() };
             if flags & WHDR_DONE != 0 {
                 break;
             }
@@ -320,6 +333,8 @@ pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
 }
 
 fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
+    let t0 = Instant::now();
+    log::warn!("[parent +0ms] launch: start");
     let dir = tempfile::tempdir()?;
     let exe = std::env::current_exe()?;
     let image = dir.path().join("rlex.exe");
@@ -330,15 +345,29 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             fs::copy(source, dir.path().join(dll))?;
         }
     }
+    log::warn!(
+        "[parent +{}ms] launch: copied exe+dlls to {}",
+        t0.elapsed().as_millis(),
+        dir.path().display()
+    );
     let audio_path = dir.path().join("audio.pcm");
     File::create(&audio_path)?;
     let sid = Sid::new()?;
+    log::warn!(
+        "[parent +{}ms] launch: Sid::new ok",
+        t0.elapsed().as_millis()
+    );
     sid.grant(dir.path())
         .context("Grant access to the decoder files")?;
     sid.grant_audio(&audio_path)
         .context("Grant access to the decoder audio channel")?;
+    log::warn!(
+        "[parent +{}ms] launch: icacls grants ok",
+        t0.elapsed().as_millis()
+    );
     let (control, commands) = pair().context("Connect decoder pipes")?;
     let (input, stream) = pair().context("Connect decoder pipes")?;
+    let (diag_rx, diag_tx) = pair().context("Connect diag pipe")?;
     // SAFETY: each successful creation transfers one owned handle. The
     // attribute list and everything it references outlive CreateProcessW.
     unsafe {
@@ -354,6 +383,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             commands.as_raw_handle(),
             stream.as_raw_handle(),
             frame.0.as_raw_handle(),
+            diag_tx.as_raw_handle(),
         ];
         for handle in handles {
             check(SetHandleInformation(
@@ -434,13 +464,19 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         };
         let mut command = wide(args);
         let mut env = wide(format!(
-            "RLEX_CHILD=1\0RLEX_CONTROL={}\0RLEX_INPUT={}\0RLEX_PIXELS={}\0RLEX_AUDIO_FILE={}\0",
+            "RLEX_CHILD=1\0RLEX_CONTROL={}\0RLEX_INPUT={}\0RLEX_PIXELS={}\0RLEX_DIAG={}\0RLEX_AUDIO_FILE={}\0",
             handles[0] as usize,
             handles[1] as usize,
             handles[2] as usize,
+            handles[3] as usize,
             audio_path.display()
         ));
         env.pop();
+        if let Some(ao) = std::env::var_os("RLEX_DIAG_AO") {
+            env.extend(wide("RLEX_DIAG_AO="));
+            env.pop();
+            env.extend(wide(ao));
+        }
         if let Some((path, port)) = probe {
             env.extend(wide(format!("RLEX_PORT={port}")));
             env.extend(wide("RLEX_PROBE="));
@@ -481,6 +517,25 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             &mut info,
         ))
         .context("Start AppContainer")?;
+        drop(diag_tx);
+        log::warn!(
+            "[parent +{}ms] launch: CreateProcessW ok pid={}",
+            t0.elapsed().as_millis(),
+            info.dwProcessId
+        );
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(diag_rx);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                log::warn!(
+                    "[worker @+{}ms] {}",
+                    t0.elapsed().as_millis(),
+                    line.trim_end()
+                );
+                line.clear();
+            }
+            log::warn!("[worker @+{}ms] diag pipe closed", t0.elapsed().as_millis());
+        });
         drop(owned(info.hThread)?);
         let audio_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let session = Session {
@@ -509,6 +564,10 @@ fn inherited(name: &str) -> anyhow::Result<OwnedHandle> {
 }
 
 pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
+    if let Ok(diag_handle) = inherited("RLEX_DIAG") {
+        let _ = DIAG.set((Instant::now(), Mutex::new(diag_handle.into())));
+    }
+    diag("inside: start");
     // Verify the token independently before reading any file bytes.
     unsafe {
         let mut token = null_mut();
@@ -537,6 +596,7 @@ pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
         pipe.write_all(&result.map(u8::from))?;
         std::process::exit(0);
     }
+    diag("inside: TokenIsAppContainer verified");
     Ok((
         inherited("RLEX_CONTROL")?.into(),
         inherited("RLEX_INPUT")?.into(),
