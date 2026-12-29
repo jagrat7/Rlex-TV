@@ -25,6 +25,10 @@ mod window_icon;
 use instance::Claim;
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode")) {
+        player::worker();
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
         "info,librqbit=warn,librqbit_dht=warn,tracing=warn,zbus=warn,wgpu_hal=warn,naga=warn",
     ))

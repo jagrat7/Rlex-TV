@@ -40,6 +40,8 @@ wgpu = { version = "30", default-features = false }
 
 # Keeps the screen on while a video plays.
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tempfile = "3"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 # Tells hard links apart from copies when scanning (a file's volume and 128-bit ID), keeps

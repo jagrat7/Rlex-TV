@@ -15,7 +15,16 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod remote;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod stream;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use remote::worker;
 
 use crate::picture::Pictures;
 
@@ -32,7 +41,7 @@ pub struct Launch {
     pub muted: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     /// Seconds into the video, and its length (0 when unknown).
     pub position: f64,
@@ -48,7 +57,7 @@ pub struct Status {
     pub ended: Option<Result<(), String>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackKind {
     Audio,
@@ -58,7 +67,7 @@ pub enum TrackKind {
 }
 
 /// An audio or subtitle track, as mpv lists it.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: i64,
     #[serde(rename = "type")]
@@ -101,6 +110,7 @@ struct Shared {
     status: Mutex<Status>,
     /// `None` once mpv has shut down (and in UI tests, which play nothing).
     mpv: Mutex<Option<Handle>>,
+    commands: Option<std::sync::mpsc::SyncSender<Vec<String>>>,
     changed: Box<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     sent: Mutex<Vec<String>>,
@@ -119,6 +129,22 @@ impl Player {
         launch: &Launch,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
+        if launch.token.is_some() {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            return remote::start(launch, changed);
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            bail!(
+                "This build can't isolate the decoder. Playing from another computer is disabled."
+            );
+        }
+        Self::open_mpv(launch, changed, false)
+    }
+
+    fn open_mpv(
+        launch: &Launch,
+        changed: impl Fn() + Send + Sync + 'static,
+        isolated: bool,
+    ) -> anyhow::Result<Self> {
         let local = !launch.target.contains("://");
         if local && !Path::new(&launch.target).exists() {
             bail!("{} no longer exists", launch.target);
@@ -136,17 +162,28 @@ impl Player {
                 Err(err)
             };
             let start = launch.start.map(|s| format!("{s:.0}"));
-            let header = launch
-                .token
-                .as_ref()
-                .map(|token| format!("Authorization: Bearer {token}"));
-            let silent = cfg!(test) || rune::is_headless();
+            let silent = cfg!(test) || (!isolated && rune::is_headless());
             let options = [
                 ("vo", Some("libmpv")),
                 // Decodes on the GPU where that's reliable, then copies back.
-                ("hwdec", Some("auto-copy-safe")),
-                ("ao", silent.then_some("null")),
-                ("pause", rune::is_headless().then_some("yes")),
+                (
+                    "hwdec",
+                    Some(if isolated { "no" } else { "auto-copy-safe" }),
+                ),
+                (
+                    "ao",
+                    if isolated && Path::new("/audio").exists() {
+                        Some("pcm")
+                    } else {
+                        (silent || isolated).then_some("null")
+                    },
+                ),
+                ("ao-pcm-file", isolated.then_some("/audio")),
+                ("ao-pcm-waveheader", isolated.then_some("no")),
+                ("audio-format", isolated.then_some("s16")),
+                ("audio-channels", isolated.then_some("stereo")),
+                ("audio-samplerate", isolated.then_some("48000")),
+                ("pause", (!isolated && rune::is_headless()).then_some("yes")),
                 ("audio-client-name", Some("Rlex")),
                 ("osd-level", Some("0")),
                 ("ytdl", Some("no")),
@@ -154,28 +191,20 @@ impl Player {
                 ("volume", Some(&*format!("{:.0}", launch.volume))),
                 ("mute", launch.muted.then_some("yes")),
                 ("start", start.as_deref()),
-                ("http-header-fields", header.as_deref()),
-                // mpv's newer way to download, which the next option doesn't reach.
-                ("curl-enabled", header.is_some().then_some("no")),
-                // Carries on after the Wi-Fi drops or the other computer restarts Rlex,
-                // and doesn't let that computer send mpv elsewhere.
-                (
-                    "stream-lavf-o",
-                    header.is_some().then_some(
-                        "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=30,max_redirects=0",
-                    ),
-                ),
             ];
             for (name, value) in options {
                 let Some(value) = value else { continue };
                 let (name_c, value_c) = (CString::new(name)?, CString::new(value)?);
                 let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
                 if code < 0 {
+                    if isolated {
+                        return fail(anyhow!("unsupported worker option {name}"));
+                    }
                     // An older or trimmed libmpv may lack one; it still plays.
                     log::warn!("mpv option {name}: {}", api.error(code));
                 }
             }
-            for (name, value) in ONLY_THE_VIDEO.iter().filter(|_| header.is_some()) {
+            for (name, value) in ONLY_THE_VIDEO.iter().filter(|_| isolated) {
                 let (name_c, value_c) = (CString::new(*name)?, CString::new(*value)?);
                 let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
                 if code < 0 {
@@ -189,6 +218,11 @@ impl Player {
             let code = (api.initialize)(mpv);
             if code < 0 {
                 return fail(anyhow!("libmpv didn't start: {}", api.error(code)));
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if isolated {
+                use std::os::fd::FromRawFd;
+                stream::register(api, mpv, std::os::unix::net::UnixStream::from_raw_fd(2))?;
             }
             for (id, (name, format)) in OBSERVED.iter().enumerate() {
                 (api.observe_property)(mpv, id as u64, name.as_ptr(), *format);
@@ -213,6 +247,7 @@ impl Player {
                     muted: launch.muted,
                     ..Status::default()
                 }),
+                commands: None,
                 mpv: Mutex::new(Some(Handle(mpv))),
                 changed: Box::new(changed),
                 #[cfg(test)]
@@ -228,7 +263,7 @@ impl Player {
                 .name("rlex-video".into())
                 .spawn({
                     let shared = shared.clone();
-                    move || shared.paint(api, render)
+                    move || shared.paint(api, render, isolated)
                 })?;
             *LIVE_PLAYERS.0.lock().unwrap() += 1;
             std::thread::Builder::new().name("rlex-mpv".into()).spawn({
@@ -301,6 +336,10 @@ impl Player {
     fn command(&self, args: &[&str]) {
         #[cfg(test)]
         self.0.sent.lock().unwrap().push(args.join(" "));
+        if let Some(commands) = &self.0.commands {
+            let _ = commands.try_send(args.iter().map(|s| s.to_string()).collect());
+            return;
+        }
         let mpv = self.0.mpv.lock().unwrap();
         let Some(handle) = *mpv else {
             return;
@@ -325,6 +364,7 @@ impl Player {
         Self(Arc::new(Shared {
             pictures: Arc::default(),
             status: Mutex::new(status),
+            commands: None,
             mpv: Mutex::new(None),
             changed: Box::new(|| {}),
             sent: Mutex::default(),
@@ -349,8 +389,8 @@ impl Drop for Player {
 }
 
 impl Shared {
-    fn paint(&self, api: &Api, render: Handle) {
-        self.pictures.paint(|[w, h], mut stride, into, resized| {
+    fn paint(self: &Arc<Self>, api: &Api, render: Handle, _isolated: bool) {
+        let draw = |[w, h]: [u32; 2], mut stride: usize, into: *mut u8, resized: bool| {
             // SAFETY: only this thread uses the render context.
             let fresh = unsafe { (api.render_update)(render.0) } & UPDATE_FRAME != 0;
             if !fresh && !resized {
@@ -371,7 +411,13 @@ impl Shared {
                 log::warn!("mpv couldn't draw: {}", api.error(code));
             }
             code >= 0
-        });
+        };
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if _isolated {
+            let _ = remote::draw(Player(self.clone()), draw);
+            std::process::exit(1);
+        }
+        self.pictures.paint(draw);
         // SAFETY: the context's last use, before the mpv handle goes.
         unsafe { (api.render_free)(render.0) };
     }
@@ -703,7 +749,17 @@ mod live_tests {
     #[test]
     #[ignore = "needs libmpv"]
     fn live_plays_seeks_and_switches_tracks() {
-        let player = open(CLIP, Some(4.0));
+        check_controls(open(CLIP, Some(4.0)));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "needs libmpv and bubblewrap"]
+    fn live_controls_on_another_computer() {
+        check_controls(open_with(&serve_clip().0, Some(4.), Some("key")));
+    }
+
+    fn check_controls(player: Player) {
         let status = wait(&player, "the start", |s| !s.loading && s.duration > 0.0);
         assert!(status.position >= 3.9, "resumed at {}", status.position);
         assert!((status.duration - 12.0).abs() < 0.5);
@@ -757,6 +813,17 @@ mod live_tests {
     #[ignore = "needs libmpv"]
     fn live_streams_over_http() {
         for token in [None, Some("key")] {
+            if token.is_some() && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                let launch = Launch {
+                    target: serve_clip().0,
+                    token: Some("key".into()),
+                    volume: 100.,
+                    start: None,
+                    muted: false,
+                };
+                assert!(Player::open(&launch, || {}).is_err());
+                continue;
+            }
             let player = open_with(&serve_clip().0, None, token);
             wait(&player, "the stream", |s| !s.loading && s.position > 0.5);
             player.seek_to(9.0);
@@ -766,6 +833,7 @@ mod live_tests {
 
     #[test]
     #[ignore = "needs libmpv"]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn live_another_computer_cant_send_mpv_elsewhere() {
         let (elsewhere, asked) = serve_clip();
         for answer in [
@@ -781,13 +849,12 @@ mod live_tests {
             let status = wait(&player, "the refusal", |s| s.ended.is_some());
             assert!(status.ended.unwrap().is_err(), "{answer}");
         }
-        // An FFmpeg too old for `max_redirects` follows this one, and plays the clip.
+
         let (url, _) = serve(Vec::new(), Some(elsewhere));
         let player = open_with(&url, None, Some("key"));
         wait(&player, "the end", |s| s.ended.is_some() || !s.loading);
-        if player.status().ended.is_some() {
-            assert_eq!(asked.load(Ordering::Relaxed), 0);
-        }
+        assert!(matches!(player.status().ended, Some(Err(_))));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
     }
 
     #[test]
