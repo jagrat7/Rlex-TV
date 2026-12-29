@@ -135,6 +135,8 @@ Files that match nothing still show up, under the name parsed from the file. Sam
 
 ## Other computers
 
+[Protect the watching PC if the other computer might be infected](docs/network.md).
+
 One computer shares its library, and the others watch from it:
 
 1. On the computer with the videos, *Settings → Other computers → Start sharing*. Windows may ask
