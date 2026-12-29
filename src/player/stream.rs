@@ -49,9 +49,6 @@ pub(super) fn serve(
         pipe.read_exact(&mut request)?;
         let from = u64::from_le_bytes(request[..8].try_into()?);
         let count = u32::from_le_bytes(request[8..].try_into()?) as usize;
-        if reads < 5 {
-            log::warn!("[parent] stream::serve req #{reads}: from={from} count={count}");
-        }
         anyhow::ensure!(count <= BLOCK && from <= length.unwrap_or(0));
         // A real stream asks for its length once, then reads blocks.
         anyhow::ensure!((count == 0) == length.is_none());
@@ -73,7 +70,6 @@ pub(super) fn serve(
                 // Limit even a malicious sequence of seeks to 20 requests per second.
                 std::thread::sleep(Duration::from_millis(50).saturating_sub(last.elapsed()));
                 last = Instant::now();
-                log::warn!("[parent] stream::serve HTTP GET {url} bytes={from}-");
                 let reply = network(
                     &mut stop,
                     crate::sharing::HTTP
@@ -83,14 +79,6 @@ pub(super) fn serve(
                         .header("Accept-Encoding", "identity")
                         .send(),
                 )?;
-                match &reply {
-                    Ok(r) => log::warn!(
-                        "[parent] stream::serve HTTP reply status={} len={:?}",
-                        r.status(),
-                        r.content_length()
-                    ),
-                    Err(e) => log::warn!("[parent] stream::serve HTTP err: {e:#}"),
-                }
                 if let Ok(reply) = reply {
                     anyhow::ensure!(reply.status() == 206);
                     let size = reply.content_length().context("no length")?;
@@ -172,13 +160,11 @@ impl File {
 // SAFETY: mpv calls these serially for one stream, from open to close.
 // Only the first open gets the channel.
 unsafe extern "C" fn open(data: Mpv, _uri: *mut c_char, out: *mut Info) -> c_int {
-    platform::diag("stream::open called");
     let Some(pipe) = unsafe { &*data.cast::<Mutex<Option<Pipe>>>() }
         .lock()
         .unwrap()
         .take()
     else {
-        platform::diag("stream::open: no pipe");
         return ERROR_LOADING_FAILED;
     };
     let mut file = Box::new(File {
@@ -186,11 +172,9 @@ unsafe extern "C" fn open(data: Mpv, _uri: *mut c_char, out: *mut Info) -> c_int
         pos: 0,
         length: 0,
     });
-    if let Err(err) = file.fetch(&mut []) {
-        platform::diag(&format!("stream::open: initial fetch err: {err}"));
+    if file.fetch(&mut []).is_err() {
         return ERROR_LOADING_FAILED;
     }
-    platform::diag(&format!("stream::open: ok length={}", file.length));
     unsafe {
         out.write(Info {
             cookie: Box::into_raw(file).cast(),

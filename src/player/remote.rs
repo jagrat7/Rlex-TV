@@ -82,13 +82,14 @@ pub(super) fn start(
     let (beat, watch) = mpsc::sync_channel(1);
     let (cancel, stop) = tokio::sync::oneshot::channel();
     let pictures = shared.pictures.clone();
+    let watchdog = shared.clone();
     std::thread::Builder::new().spawn(move || {
         // --die-with-parent follows the spawning thread. A Tokio blocking
         // thread can retire after ten idle seconds, so spawn here instead.
         let mut session = match platform::spawn() {
-            Ok((session, control, input, frame)) => {
+            Ok((session, control, input, frame, audio)) => {
                 *LIVE_PLAYERS.0.lock().unwrap() += 1;
-                let _ = started.send(Ok((control, input, frame)));
+                let _ = started.send(Ok((control, input, frame, audio)));
                 session
             }
             Err(err) => {
@@ -96,28 +97,43 @@ pub(super) fn start(
                 return;
             }
         };
-        while watch.recv_timeout(Duration::from_secs(10)).is_ok() && session.running() {}
+        // Initial startup can take longer than 10s on Windows while Defender
+        // scans the copied 57 MB libmpv-2.dll on a fresh install. Fail promptly
+        // if the worker exits; once it answers, require a heartbeat every 10s.
+        let startup = Instant::now() + Duration::from_secs(60);
+        let mut answered = false;
+        while Instant::now() < startup && session.running() {
+            match watch.recv_timeout(Duration::from_millis(250)) {
+                Ok(()) => {
+                    answered = true;
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if answered {
+            while watch.recv_timeout(Duration::from_secs(10)).is_ok() && session.running() {}
+        }
         drop(cancel);
         drop(session);
         *LIVE_PLAYERS.0.lock().unwrap() -= 1;
         LIVE_PLAYERS.1.notify_all();
         pictures.stop();
+        if !watchdog.closing.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut status = watchdog.status.lock().unwrap();
+            if status.ended.is_none() {
+                status.ended = Some(Err(FAILED.into()));
+                drop(status);
+                (watchdog.changed)();
+            }
+        }
     })?;
-    let (mut control, input, frame) = ready.recv()?.context("Couldn't isolate the video player")?;
+    let (mut control, input, frame, audio) =
+        ready.recv()?.context("Couldn't isolate the video player")?;
     send(&mut control, &(launch.start, launch.volume, launch.muted))?;
     std::thread::Builder::new().spawn(move || {
-        let t0 = Instant::now();
-        log::warn!("[parent] stream::serve starting for {}", launch.target);
-        match stream::serve(input, launch, stop) {
-            Ok(()) => log::warn!(
-                "[parent] stream::serve exited ok after {}ms",
-                t0.elapsed().as_millis()
-            ),
-            Err(err) => log::warn!(
-                "[parent] stream::serve error after {}ms: {err:#}",
-                t0.elapsed().as_millis()
-            ),
-        }
+        let _ = stream::serve(input, launch, stop);
     })?;
     let surface = Arc::new(Mutex::new(Surface::default()));
     let copy = surface.clone();
@@ -140,10 +156,14 @@ pub(super) fn start(
     })?;
     shared.pictures.due();
     std::thread::Builder::new().spawn(move || {
-        if let Err(err) = run(&shared, &mut control, rx, surface, beat) {
+        if let Err(err) = run(&shared, &mut control, rx, surface, beat, audio) {
             log::warn!("isolated playback: {err}");
-            shared.status.lock().unwrap().ended = Some(Err(FAILED.into()));
-            (shared.changed)();
+            let mut status = shared.status.lock().unwrap();
+            if status.ended.is_none() {
+                status.ended = Some(Err(FAILED.into()));
+                drop(status);
+                (shared.changed)();
+            }
         }
     })?;
     Ok(player)
@@ -162,19 +182,29 @@ fn run(
     commands: mpsc::Receiver<Vec<String>>,
     surface: Arc<Mutex<Surface>>,
     beat: mpsc::SyncSender<()>,
+    audio: platform::Audio,
 ) -> anyhow::Result<()> {
     let mut last = Instant::now();
-    let t0 = last;
     let mut second = 0.;
     let mut progress = last;
     let mut position = 0.;
-    let mut iter = 0u64;
-    let mut last_size = [0u32; 2];
+    let mut was_paused = false;
+    let mut was_loading = true;
     loop {
         if shared.closing.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
         let commands: Vec<_> = commands.try_iter().take(64).collect();
+        let drops_audio = commands
+            .iter()
+            .any(|cmd| match cmd.first().map(String::as_str) {
+                Some("seek") => true,
+                Some("set") => matches!(cmd.get(1).map(String::as_str), Some("aid" | "mute")),
+                _ => false,
+            });
+        if drops_audio {
+            audio.reset();
+        }
         let (size, force) = {
             let mut page = surface.lock().unwrap();
             if page.ready {
@@ -183,13 +213,6 @@ fn run(
                 (page.size, std::mem::take(&mut page.force))
             }
         };
-        if iter == 0 || size != last_size || !commands.is_empty() {
-            log::warn!(
-                "[parent +{}ms] run: iter={iter} sending size={size:?} force={force} cmds={commands:?}",
-                t0.elapsed().as_millis()
-            );
-            last_size = size;
-        }
         anyhow::ensure!(
             size[0] <= 8192
                 && size[1] <= 8192
@@ -204,21 +227,16 @@ fn run(
             },
         )?;
         let (status, fresh): (Status, bool) = receive(pipe)?;
-        if iter.is_multiple_of(200) || (fresh && iter < 20) {
-            log::warn!(
-                "[parent +{}ms] run: iter={iter} recv fresh={fresh} loading={} pos={:.2} dur={:.2} paused={} tracks={} ended={:?}",
-                t0.elapsed().as_millis(),
-                status.loading,
-                status.position,
-                status.duration,
-                status.paused,
-                status.tracks.len(),
-                status.ended,
-            );
-        }
-        iter += 1;
         let status = checked(status)?;
         let _ = beat.try_send(());
+        if status.paused != was_paused {
+            audio.set_paused(status.paused);
+            was_paused = status.paused;
+        }
+        if status.loading && !was_loading {
+            audio.reset();
+        }
+        was_loading = status.loading;
         if status.position != position || (status.paused && !status.loading) {
             progress = Instant::now();
             position = status.position;
@@ -270,31 +288,21 @@ fn decode() {
 static CONTROL: Mutex<Option<Pipe>> = Mutex::new(None);
 
 pub fn worker() -> ! {
-    if let Ok((mut pipe, input)) = platform::inside() {
-        platform::diag("worker: waiting for launch tuple");
-        if let Ok((start, volume, muted)) = receive(&mut pipe) {
-            platform::diag(&format!(
-                "worker: got launch start={start:?} volume={volume} muted={muted}"
-            ));
-            *CONTROL.lock().unwrap() = Some(pipe);
-            let launch = Launch {
-                target: "rlex://video".into(),
-                token: None,
-                start,
-                volume,
-                muted,
-            };
-            match Player::open_mpv(&launch, || {}, Some(input)) {
-                Ok(_player) => {
-                    platform::diag("worker: open_mpv ok, parking main thread");
-                    loop {
-                        std::thread::park();
-                    }
-                }
-                Err(err) => platform::diag(&format!("worker: open_mpv FAILED: {err:#}")),
+    if let Ok((mut pipe, input)) = platform::inside()
+        && let Ok((start, volume, muted)) = receive(&mut pipe)
+    {
+        *CONTROL.lock().unwrap() = Some(pipe);
+        let launch = Launch {
+            target: "rlex://video".into(),
+            token: None,
+            start,
+            volume,
+            muted,
+        };
+        if let Ok(_player) = Player::open_mpv(&launch, || {}, Some(input)) {
+            loop {
+                std::thread::park();
             }
-        } else {
-            platform::diag("worker: receive launch failed");
         }
     }
     std::process::exit(1)
@@ -304,26 +312,18 @@ pub(super) fn draw(
     player: Player,
     mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool,
 ) -> anyhow::Result<()> {
-    platform::diag("draw: entered");
     let mut pipe = CONTROL
         .lock()
         .unwrap()
         .take()
         .context("missing control channel")?;
     let pixels = platform::pixels()?;
-    platform::diag("draw: pixels mapped");
-    let mut count = 0u64;
     loop {
         let Request {
             size,
             force,
             commands,
         } = receive(&mut pipe)?;
-        if count == 0 || !commands.is_empty() {
-            platform::diag(&format!(
-                "draw: req #{count} size={size:?} force={force} cmds={commands:?}"
-            ));
-        }
         for command in commands {
             player.command(&command.iter().map(String::as_str).collect::<Vec<_>>());
         }
@@ -334,10 +334,6 @@ pub(super) fn draw(
                 .is_some_and(|n| n <= CAPACITY)
         );
         let fresh = size[0] > 0 && size[1] > 0 && paint(size, stride, pixels.cast(), force);
-        if count == 0 || fresh {
-            platform::diag(&format!("draw: resp #{count} fresh={fresh}"));
-        }
-        count += 1;
         send(&mut pipe, &(player.status(), fresh))?;
     }
 }

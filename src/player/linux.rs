@@ -8,7 +8,6 @@ use std::ffi::CString;
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 pub(super) use std::os::unix::net::UnixStream as Pipe;
-pub(super) fn diag(_: &str) {}
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
@@ -270,7 +269,13 @@ impl Frame {
     }
 }
 
-pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
+pub(super) struct Audio;
+impl Audio {
+    pub(super) fn set_paused(&self, _: bool) {}
+    pub(super) fn reset(&self) {}
+}
+
+pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame, Audio)> {
     let mut cmd = command()?;
     let audio = if cfg!(test) || rune::is_headless() {
         None
@@ -320,7 +325,13 @@ pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
         cmd.spawn()
             .context("Install bubblewrap to isolate the video player")?,
     );
-    Ok((Session { child, audio }, control, input, Frame(frame)))
+    Ok((
+        Session { child, audio },
+        control,
+        input,
+        Frame(frame),
+        Audio,
+    ))
 }
 
 pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {

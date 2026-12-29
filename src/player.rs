@@ -28,7 +28,6 @@ mod platform;
 #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 mod platform {
     pub type Pipe = ();
-    pub fn diag(_: &str) {}
 }
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod remote;
@@ -163,13 +162,7 @@ impl Player {
         if local && !Path::new(&launch.target).exists() {
             bail!("{} no longer exists", launch.target);
         }
-        if isolated {
-            platform::diag("open_mpv: calling api()");
-        }
         let api = api()?;
-        if isolated {
-            platform::diag("open_mpv: api() ok");
-        }
         // SAFETY: the calls follow client.h: options, then initialize, then the
         // render context, which has to exist before a file loads.
         unsafe {
@@ -177,40 +170,20 @@ impl Player {
             if mpv.is_null() {
                 bail!("libmpv didn't start");
             }
-            if isolated {
-                platform::diag("open_mpv: mpv_create ok");
-            }
             let fail = |err: anyhow::Error| {
                 (api.terminate_destroy)(mpv);
                 Err(err)
             };
             let start = launch.start.map(|s| format!("{s:.0}"));
             let silent = cfg!(test) || (!isolated && rune::is_headless());
-            let diag_ao = if isolated && cfg!(windows) && !silent {
-                std::env::var("RLEX_DIAG_AO").ok()
+            let audio_pipe = if isolated && cfg!(windows) && !silent {
+                std::env::var("RLEX_AUDIO_PIPE").ok()
             } else {
                 None
             };
-            let audio_file = if isolated
-                && cfg!(windows)
-                && !silent
-                && diag_ao.as_deref() != Some("null")
-                && diag_ao.as_deref() != Some("wasapi")
-            {
-                std::env::var("RLEX_AUDIO_FILE").ok()
-            } else {
-                None
-            };
-            let ao = if let Some(override_ao) = diag_ao.as_deref() {
-                Some(override_ao)
-            } else if isolated
+            let use_pcm = isolated
                 && ((cfg!(target_os = "linux") && Path::new("/audio").exists())
-                    || (cfg!(windows) && !silent))
-            {
-                Some("pcm")
-            } else {
-                (silent || isolated).then_some("null")
-            };
+                    || (cfg!(windows) && audio_pipe.is_some()));
             let options = [
                 ("vo", Some("libmpv")),
                 // Decodes on the GPU where that's reliable, then copies back.
@@ -218,21 +191,25 @@ impl Player {
                     "hwdec",
                     Some(if isolated { "no" } else { "auto-copy-safe" }),
                 ),
-                ("ao", ao),
+                (
+                    "ao",
+                    if use_pcm {
+                        Some("pcm")
+                    } else {
+                        (silent || isolated).then_some("null")
+                    },
+                ),
                 (
                     "ao-pcm-file",
-                    if isolated && cfg!(target_os = "linux") {
+                    if use_pcm && cfg!(target_os = "linux") {
                         Some("/audio")
-                    } else if isolated && cfg!(windows) && !silent && ao == Some("pcm") {
-                        audio_file.as_deref()
+                    } else if use_pcm && cfg!(windows) {
+                        audio_pipe.as_deref()
                     } else {
                         None
                     },
                 ),
-                (
-                    "ao-pcm-waveheader",
-                    (isolated && ao == Some("pcm")).then_some("no"),
-                ),
+                ("ao-pcm-waveheader", use_pcm.then_some("no")),
                 ("audio-format", isolated.then_some("s16")),
                 ("audio-channels", isolated.then_some("stereo")),
                 ("audio-samplerate", isolated.then_some("48000")),
@@ -268,28 +245,14 @@ impl Player {
                     ));
                 }
             }
-            let log_level = if isolated && cfg!(windows) && !cfg!(test) {
-                c"v"
-            } else {
-                c"warn"
-            };
-            (api.request_log_messages)(mpv, log_level.as_ptr());
-            if isolated {
-                platform::diag(&format!(
-                    "open_mpv: options set (ao={ao:?}), calling initialize"
-                ));
-            }
+            (api.request_log_messages)(mpv, c"warn".as_ptr());
             let code = (api.initialize)(mpv);
             if code < 0 {
                 return fail(anyhow!("libmpv didn't start: {}", api.error(code)));
             }
-            if isolated {
-                platform::diag("open_mpv: initialize ok");
-            }
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             if let Some(pipe) = input {
                 stream::register(api, mpv, pipe)?;
-                platform::diag("open_mpv: stream::register ok");
             }
             for (id, (name, format)) in OBSERVED.iter().enumerate() {
                 (api.observe_property)(mpv, id as u64, name.as_ptr(), *format);
@@ -303,9 +266,6 @@ impl Player {
             let code = (api.render_create)(&mut render, mpv, params.as_mut_ptr());
             if code < 0 {
                 return fail(anyhow!("libmpv can't draw here: {}", api.error(code)));
-            }
-            if isolated {
-                platform::diag("open_mpv: render_create ok");
             }
 
             let shared = Arc::new(Shared {
@@ -351,13 +311,7 @@ impl Player {
                 }
             })?;
             let player = Self(shared);
-            if isolated {
-                platform::diag("open_mpv: calling loadfile");
-            }
             player.command(&["loadfile", &launch.target]);
-            if isolated {
-                platform::diag("open_mpv: loadfile sent");
-            }
             Ok(player)
         }
     }
@@ -519,24 +473,12 @@ impl Shared {
                 EVENT_LOG_MESSAGE => {
                     let message = unsafe { &*(event.data as *const LogMessage) };
                     let (prefix, text) = unsafe { (string(message.prefix), string(message.text)) };
-                    let trimmed = text.trim_end();
-                    platform::diag(&format!("mpv [{prefix}]: {trimmed}"));
-                    log::warn!("mpv {prefix}: {trimmed}");
+                    log::warn!("mpv {prefix}: {}", text.trim_end());
                 }
-                EVENT_SEEK => {
-                    platform::diag("mpv event: SEEK");
-                    seeking = true;
-                }
-                EVENT_PLAYBACK_RESTART => {
-                    platform::diag("mpv event: PLAYBACK_RESTART");
-                    seeking = false;
-                }
+                EVENT_SEEK => seeking = true,
+                EVENT_PLAYBACK_RESTART => seeking = false,
                 EVENT_END_FILE => {
                     let end = unsafe { &*(event.data as *const EndFile) };
-                    platform::diag(&format!(
-                        "mpv event: END_FILE reason={} err={}",
-                        end.reason, end.error
-                    ));
                     match end.reason {
                         END_EOF => now.ended = Some(Ok(())),
                         END_ERROR => now.ended = Some(Err(reason(api, end.error))),

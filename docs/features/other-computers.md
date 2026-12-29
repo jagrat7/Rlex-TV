@@ -76,9 +76,10 @@ A fresh copy of Rlex starts before normal UI and single-instance setup with a se
 environment. libmpv reads `rlex://video` through its stream callbacks and renders on the CPU.
 The UI chooses the dimensions and copies one raw picture from a shared memory object into
 a GPU page off the UI thread. The worker has no GPU handle. Playback reports have a 64 KiB
-limit, with checks on times, track counts, IDs, labels and volume. A watchdog stops the
-player after ten seconds without an answer or 65 seconds without playback progress unless
-paused. Rlex reports failure and never retries in the UI process.
+limit, with checks on times, track counts, IDs, labels and volume. A watchdog allows up to 60
+seconds for the worker to start (failing promptly if it exits), then stops the player after ten
+seconds without an answer or 65 seconds without playback progress unless paused. Rlex reports
+failure and never retries in the UI process.
 
 - **Linux x86-64** needs `/usr/bin/bwrap`, user namespaces, seccomp with thread synchronization
   and `close_range` with `CLOSE_RANGE_CLOEXEC` (Linux 5.11 or newer). The worker sees only the
@@ -89,10 +90,12 @@ paused. Rlex reports failure and never retries in the UI process.
   user with `bwrap --unshare-all --ro-bind / / /usr/bin/true`. If the distribution blocks
   it, use the distribution's Bubblewrap policy. Don't disable system security settings.
 - **Windows 11 x64** uses a fresh low-privilege AppContainer with no capabilities, a job
-  limited to one process and 4 GiB, and process mitigations. Only three pipe clients and the
-  frame mapping are inherited. The worker emits fixed-format PCM on a one-way pipe. The
-  trusted parent sends that PCM to the default WinMM output device, so the worker never
-  opens an audio device. Windows grants the temporary SID
+  limited to one process and 4 GiB, and process mitigations. Only two pipe clients and the
+  frame mapping are inherited. The worker writes fixed-format stereo 48 kHz signed 16-bit PCM
+  to a bounded, one-way local named pipe whose security descriptor grants write access only to
+  that worker's AppContainer SID (with a Low integrity label). The trusted parent plays that
+  PCM through multi-buffered WinMM (`waveOut`) output, dropping queued sound on pause and
+  seek, so the worker never opens an audio device. Windows grants the temporary SID
   read and execute permissions on copies of the executable and DLLs in a temporary folder.
   Normal shutdown removes the copies and the profile. A forced exit may leave them behind.
 
