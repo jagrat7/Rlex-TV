@@ -15,7 +15,7 @@ sudo pacman -S libxkbcommon wayland
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install libxkbcommon-dev libwayland-dev libmpv2
+sudo apt install libxkbcommon-dev libwayland-dev libmpv2 bubblewrap pulseaudio-utils
 ```
 
 Then run or build Rlex:
@@ -42,6 +42,7 @@ RLEX_OMDB_KEY=your-key cargo build --release
 | `src/library.rs` | Folder scanning, release-name parsing, Cinemeta matching |
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
+| `src/player/` | [Isolated playback](features/other-computers.md#decoder-isolation), HTTP range reads and the Linux and Windows launchers |
 | `src/picture.rs` | The video's way from mpv to the screen |
 | `src/sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
 | `src/server.rs` | Sends this library to them |

@@ -64,3 +64,51 @@ Preconditions: two instances. `export RLEX_VERIFY=den`, `$R up`; `export RLEX_VE
 - `up` gives each instance a port of its own; a real install uses 7575 and shows the address
   without it.
 - Paired computers get the machine's own name, not the instance's.
+
+## Decoder isolation
+
+Only videos from **Other computers** take this path. The watching process pins the address
+that returned the library list. It owns the HTTP connection and bearer key. It accepts only
+offsets and reads of at most 256 KiB on that file, checks each range reply and retries a
+broken connection from the next byte. It never follows a redirect.
+
+A fresh copy of Rlex starts before normal UI and single-instance setup with a separate
+environment. libmpv reads `rlex://video` through its stream callbacks and renders on the CPU.
+The UI chooses the dimensions and copies one raw picture from a shared memory object into
+a GPU page off the UI thread. The worker has no GPU handle. Playback reports have a 64 KiB
+limit, with checks on times, track counts, IDs, labels and volume. A watchdog stops the
+player after ten seconds without an answer or 65 seconds without playback progress unless
+paused. Rlex reports failure and never retries in the UI process.
+
+- **Linux x86-64** needs `/usr/bin/bwrap`, user namespaces, seccomp with thread synchronization
+  and `close_range` with `CLOSE_RANGE_CLOEXEC` (Linux 5.11 or newer). The worker sees only the
+  executable, system libraries, fonts and their configuration, and a private audio FIFO.
+  Bubblewrap isolates the network, processes and mounts. A syscall allowlist denies sockets,
+  exec and process creation while permitting glibc's thread creation. A separate `pacat`
+  accepts raw stereo 48 kHz signed 16-bit samples. Check namespace support as the same
+  user with `bwrap --unshare-all --ro-bind / / /usr/bin/true`. If the distribution blocks
+  it, use the distribution's Bubblewrap policy. Don't disable system security settings.
+- **Windows 11 x64** uses a fresh low-privilege AppContainer with no capabilities, a job
+  limited to one process and 4 GiB, and process mitigations. Only two pipe clients and the
+  frame mapping are inherited. The worker uses WASAPI. Windows grants the temporary SID
+  read and execute permissions on copies of the executable and DLLs in a temporary folder.
+  Normal shutdown removes the copies and the profile. A forced exit may leave them behind.
+
+The sandbox doesn't protect against kernel or OS service bugs or denial of service. A
+compromised worker can show arbitrary pixels, play sound, report false progress or tracks,
+request ranges of the current video, and consume CPU and memory. Windows also gives it
+its own disposable profile and access to resources explicitly accessible to restricted
+application packages. The parent still handles HTTP and library metadata. No host firewall
+rules are changed. See [network precautions](../network.md).
+
+Run the following with libmpv installed (on Windows, put the DLL beside the test executable
+as in the release workflow). The probes use fake settings and a marker in a temporary
+folder. They first check that every operation succeeds without isolation. Linux checks
+socket creation. Windows checks whether a connection can reach a loopback listener,
+including the case where Windows denies Winsock initialization itself.
+
+```sh
+cargo test player::linux::tests::decoder -- --ignored --nocapture  # Linux
+cargo test player::platform::decoder -- --ignored --nocapture      # Windows
+cargo test player::live_tests -- --ignored
+```

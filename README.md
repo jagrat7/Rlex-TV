@@ -52,6 +52,9 @@ and the icons into the hicolor theme. It needs:
 - glibc 2.39 or newer (Ubuntu 24.04, Debian 13, or anything more recent)
 - A Vulkan driver (Mesa is fine, including older Intel)
 - libmpv, which plays the video (Arch: `pacman -S mpv`; Debian/Ubuntu: `apt install libmpv2`)
+- To **watch from another computer**, Bubblewrap and `pacat` (Arch: `pacman -S bubblewrap libpulse`,
+  Debian/Ubuntu: `apt install bubblewrap pulseaudio-utils`), with PulseAudio or PipeWire's
+  PulseAudio service. Your system must allow Bubblewrap to create user namespaces.
 
 ### Windows
 
@@ -83,11 +86,11 @@ handful of people.
 
 ## How playback and progress work
 
-Rlex plays everything itself with [libmpv](https://mpv.io), loaded into its own process: files,
-stream URLs, and torrents, which come from `http://127.0.0.1:<port>/torrents/…` (read-only, on
-localhost only). libmpv decodes, on the GPU where it can, and draws each picture into memory the
-GPU shows it from.
-It ignores your own mpv config.
+Rlex plays local files, stream URLs and torrents with [libmpv](https://mpv.io) inside
+the app. Torrent video comes from `http://127.0.0.1:<port>/torrents/…` (read-only, on
+localhost only). For these, libmpv decodes on the GPU where it can and draws each picture
+into memory the GPU shows it from. Videos from **Other computers** use a separate process
+and software decoding. Both paths ignore your own mpv config.
 
 | Key | Does |
 | --- | --- |
@@ -161,12 +164,16 @@ on the way.
 While sharing is on, computers on your network can see this one's name. Rlex sends only the library
 list and the files in it, and only to computers you allowed or gave a code. A code works once, and removing a computer in Settings shuts it out.
 
-The computer you watch from doesn't trust the other one, in case it has a virus. It takes a list of
-videos and the video being played, and saves no file from it. Playlists, links to other places,
-artwork and fonts from it are refused, so styled subtitles use one of your own fonts. The video
-itself is still decoded on your computer, and a video made to attack the decoder isn't stopped, so
-keep Rlex up to date. Watching doesn't let the other computer in: leave *Start sharing* off on
-yours.
+Leave *Start sharing* off on the PC you watch on. Rlex reads the list of videos and streams
+the one you play. It refuses redirects, playlists, artwork and embedded fonts from that
+computer. It doesn't save the video. A separate, sandboxed player gets the video bytes
+without the address or access key. If the sandbox can't start, the video won't play.
+Software decoding can make 4K harder to play on slower CPUs.
+
+This limits the damage a malicious video could do. The other computer can still send
+misleading titles, pictures and sound, or waste resources. Your network, operating system,
+local files and addon streams are outside this protection. Keep Rlex and your system updated.
+See [how to block incoming connections](docs/network.md).
 
 ## Sources
 
