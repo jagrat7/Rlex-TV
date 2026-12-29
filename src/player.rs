@@ -199,7 +199,7 @@ impl Player {
                     if isolated && cfg!(target_os = "linux") {
                         Some("/audio")
                     } else if isolated && cfg!(windows) && !silent {
-                        Some("-")
+                        Some("fd://1")
                     } else {
                         None
                     },
