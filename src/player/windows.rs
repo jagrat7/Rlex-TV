@@ -83,7 +83,7 @@ pub(super) struct Session {
 }
 
 fn play_audio(mut pipe: Pipe) {
-    let mut format = WAVEFORMATEX {
+    let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: 2,
         nSamplesPerSec: 48_000,
@@ -133,7 +133,7 @@ fn play_audio(mut pipe: Pipe) {
             }
             break;
         }
-        while header.dwFlags & WHDR_DONE == 0 {
+        while unsafe { std::ptr::read_volatile(&header.dwFlags) } & WHDR_DONE == 0 {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         unsafe {

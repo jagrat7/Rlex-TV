@@ -89,8 +89,10 @@ paused. Rlex reports failure and never retries in the UI process.
   user with `bwrap --unshare-all --ro-bind / / /usr/bin/true`. If the distribution blocks
   it, use the distribution's Bubblewrap policy. Don't disable system security settings.
 - **Windows 11 x64** uses a fresh low-privilege AppContainer with no capabilities, a job
-  limited to one process and 4 GiB, and process mitigations. Only two pipe clients and the
-  frame mapping are inherited. The worker uses WASAPI. Windows grants the temporary SID
+  limited to one process and 4 GiB, and process mitigations. Only three pipe clients and the
+  frame mapping are inherited. The worker emits fixed-format PCM on a one-way pipe. The
+  trusted parent sends that PCM to the default WinMM output device, so the worker never
+  opens an audio device. Windows grants the temporary SID
   read and execute permissions on copies of the executable and DLLs in a temporary folder.
   Normal shutdown removes the copies and the profile. A forced exit may leave them behind.
 
