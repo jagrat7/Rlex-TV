@@ -135,14 +135,10 @@ pub(super) fn start(
     ]);
     #[cfg(not(test))]
     cmd.arg("--decode");
-    let mut child = Process(
-        cmd.stdin(OwnedFd::from(child_control))
-            .stdout(frame.try_clone()?)
-            .stderr(OwnedFd::from(child_input))
-            .spawn()
-            .context("Install bubblewrap to isolate the video player")?,
-    );
-    send(&mut control, &(launch.start, launch.volume, launch.muted))?;
+    cmd.stdin(OwnedFd::from(child_control))
+        .stdout(frame.try_clone()?)
+        .stderr(OwnedFd::from(child_input));
+    let (started, ready) = mpsc::sync_channel(1);
     let launch = launch.clone();
     let (commands, rx) = mpsc::sync_channel(64);
     let shared = Arc::new(Shared {
@@ -164,6 +160,17 @@ pub(super) fn start(
     let (beat, watch) = mpsc::sync_channel(1);
     let pictures = shared.pictures.clone();
     std::thread::Builder::new().spawn(move || {
+        // --die-with-parent follows the spawning thread. A Tokio blocking
+        // thread can retire after ten idle seconds, so spawn here instead.
+        let mut child = match cmd.spawn() {
+            Ok(child) => Process(child),
+            Err(err) => {
+                let _ = started.send(Err(err));
+                return;
+            }
+        };
+        drop(cmd);
+        let _ = started.send(Ok(()));
         while watch.recv_timeout(Duration::from_secs(10)).is_ok() {
             if child.0.try_wait().ok().flatten().is_some()
                 || audio
@@ -177,6 +184,10 @@ pub(super) fn start(
         drop(audio);
         pictures.stop();
     })?;
+    ready
+        .recv()?
+        .context("Install bubblewrap to isolate the video player")?;
+    send(&mut control, &(launch.start, launch.volume, launch.muted))?;
     std::thread::Builder::new().spawn(move || {
         let _ = stream::serve(input, launch);
     })?;
