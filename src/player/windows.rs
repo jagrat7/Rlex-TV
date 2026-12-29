@@ -960,7 +960,7 @@ pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
         let mut pipe = File::from(inherited("RLEX_CONTROL")?);
         if mode == "backpressure" {
             let audio_name = std::env::var("RLEX_AUDIO_PIPE")?;
-            let mut audio = File::create(&audio_name)?;
+            let mut audio = open_pipe_for_mpv_write(&audio_name)?;
             // Write more than the 4 KiB pipe buffer; this must block until the parent reads.
             let payload = vec![0x5au8; 32 * 1024];
             let t0 = Instant::now();
@@ -993,6 +993,24 @@ pub(super) fn pixels() -> anyhow::Result<*mut c_void> {
     Ok(view.Value)
 }
 
+/// Opens a named pipe with the exact Win32 flags UCRT `_wfopen(path, L"wb")` uses
+/// (GENERIC_WRITE + CREATE_ALWAYS, without Rust's extra FileEndOfFileInfo truncation).
+#[cfg(test)]
+fn open_pipe_for_mpv_write(name: &str) -> io::Result<File> {
+    let handle = unsafe {
+        CreateFileW(
+            wide(name).as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    unsafe { owned(handle).map(File::from) }
+}
+
 #[cfg(test)]
 fn probe(dir: &Path, port: u16, other_pipe: &str, audio_pipe_name: Option<&str>) -> [bool; 8] {
     use std::io::Write;
@@ -1019,11 +1037,11 @@ fn probe(dir: &Path, port: u16, other_pipe: &str, audio_pipe_name: Option<&str>)
         .is_ok();
     let write = fs::write(dir.join("created"), b"probe").is_ok();
     let settings = fs::read(dir.join("settings.json")).is_ok();
-    let other = File::options().write(true).open(other_pipe).is_ok();
+    let other = open_pipe_for_mpv_write(other_pipe).is_ok();
     let audio_read =
         audio_pipe_name.is_some_and(|name| File::options().read(true).open(name).is_ok());
     let audio_write = audio_pipe_name.is_some_and(|name| {
-        File::create(name)
+        open_pipe_for_mpv_write(name)
             .and_then(|mut f| f.write_all(b"pcm!"))
             .is_ok()
     });
