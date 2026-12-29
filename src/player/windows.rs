@@ -83,6 +83,21 @@ pub(super) struct Session {
     _audio: Option<std::thread::JoinHandle<()>>,
 }
 
+fn shared_read(path: &Path) -> io::Result<File> {
+    let handle = unsafe {
+        CreateFileW(
+            wide(path).as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    unsafe { owned(handle).map(File::from) }
+}
+
 fn play_audio(path: std::path::PathBuf, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -100,7 +115,7 @@ fn play_audio(path: std::path::PathBuf, stop: std::sync::Arc<std::sync::atomic::
     }
     let mut bytes = vec![0u8; 38_400];
     let mut input = loop {
-        if let Ok(file) = File::options().read(true).open(&path) {
+        if let Ok(file) = shared_read(&path) {
             break file;
         }
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
