@@ -97,10 +97,11 @@ pub(super) fn start(
                 return;
             }
         };
-        // Initial startup can take longer than 10s on Windows while Defender
-        // scans the copied 57 MB libmpv-2.dll on a fresh install. Fail promptly
-        // if the worker exits; once it answers, require a heartbeat every 10s.
-        let startup = Instant::now() + Duration::from_secs(60);
+        // Initial startup can take up to ~60s on Windows while Defender runs
+        // its first-time real-time and cloud scan on the copied 57 MB
+        // libmpv-2.dll. Fail promptly if the worker exits; once it answers,
+        // require a heartbeat every 10s.
+        let startup = Instant::now() + Duration::from_secs(90);
         let mut answered = false;
         while Instant::now() < startup && session.running() {
             match watch.recv_timeout(Duration::from_millis(250)) {
@@ -187,6 +188,7 @@ fn run(
     let mut last = Instant::now();
     let mut second = 0.;
     let mut progress = last;
+    let mut started = false;
     let mut position = 0.;
     let mut was_paused = false;
     let mut was_loading = true;
@@ -229,6 +231,10 @@ fn run(
         let (status, fresh): (Status, bool) = receive(pipe)?;
         let status = checked(status)?;
         let _ = beat.try_send(());
+        if !started {
+            started = true;
+            progress = Instant::now();
+        }
         if status.paused != was_paused {
             audio.set_paused(status.paused);
             was_paused = status.paused;
