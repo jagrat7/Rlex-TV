@@ -98,11 +98,14 @@ pub(super) fn start(
             }
         };
         // The first video after an install or update waits for antivirus to scan
-        // libmpv. Fail promptly if the worker exits; once it answers, require a
-        // heartbeat every 10s.
-        let startup = Instant::now() + Duration::from_secs(90);
+        // libmpv, up to 81s on a slow Windows VM. Fail promptly if the worker exits;
+        // once it answers, require a heartbeat every 10s.
+        let startup = Instant::now() + Duration::from_secs(180);
         let mut answered = false;
-        while Instant::now() < startup && session.running() {
+        while Instant::now() < startup
+            && session.running()
+            && !watchdog.closing.load(std::sync::atomic::Ordering::Relaxed)
+        {
             match watch.recv_timeout(Duration::from_millis(250)) {
                 Ok(()) => {
                     answered = true;
