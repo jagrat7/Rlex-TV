@@ -95,9 +95,11 @@ failure and never retries in the UI process.
   to a bounded, one-way local named pipe whose security descriptor grants write access only to
   that worker's AppContainer SID (with a Low integrity label). The trusted parent plays that
   PCM through multi-buffered WinMM (`waveOut`) output, dropping queued sound on pause and
-  seek, so the worker never opens an audio device. Windows grants the temporary SID
-  read and execute permissions on copies of the executable and DLLs in a temporary folder.
-  Normal shutdown removes the copies and the profile. A forced exit may leave them behind.
+  seek, so the worker never opens an audio device. The worker runs the
+  installed executable and DLLs. Rlex lets restricted application packages read and run those
+  three files, as Windows already does for Program Files; the worker can't change them. If that
+  fails, linked videos don't play. Copying them for each video made Defender scan 98 MB every
+  time. Normal shutdown removes the worker's profile. A forced exit may leave it behind.
 
 The sandbox doesn't protect against kernel or OS service bugs or denial of service. A
 compromised worker can show arbitrary pixels, play sound, report false progress or tracks,

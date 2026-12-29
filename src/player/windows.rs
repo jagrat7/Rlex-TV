@@ -1,21 +1,23 @@
 //! One capability-free AppContainer per video, with a one-process job.
-//! Give its SID read and execute access only to temporary copies of Rlex
-//! and the two DLLs, plus write-only access to one bounded audio named pipe.
-//! Never change permissions on the installation or profile.
+//! It runs the installed Rlex and its two DLLs, which sandboxed apps may read
+//! but not change, and can write to one bounded audio named pipe.
+//! Never give it anything else in the installation or profile.
 
 use std::ffi::{OsStr, c_void};
-use std::fs::{self, File};
+#[cfg(test)]
+use std::fs;
+use std::fs::File;
 use std::io;
 use std::os::windows::{
     ffi::OsStrExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::CommandExt,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{addr_of, null, null_mut};
 use std::sync::{
-    Arc,
+    Arc, Once,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -624,7 +626,6 @@ fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
 pub(super) struct Session {
     process: OwnedHandle,
     job: OwnedHandle,
-    _files: tempfile::TempDir,
     _sid: Sid,
     audio: Audio,
     audio_thread: Option<std::thread::JoinHandle<()>>,
@@ -639,7 +640,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.audio.stop();
-        // SAFETY: wait for the image to be released before removing the copies.
+        // SAFETY: wait for the worker to go before deleting its profile.
         unsafe {
             TerminateJobObject(self.job.as_raw_handle(), 1);
             WaitForSingleObject(self.process.as_raw_handle(), 2000);
@@ -700,26 +701,27 @@ impl Sid {
     fn string(&self) -> io::Result<String> {
         sid_string(self.0)
     }
+}
 
-    fn grant(&self, dir: &Path) -> anyhow::Result<()> {
-        let sid = self.string()?;
-        let tool = std::path::PathBuf::from(
-            std::env::var_os("SystemRoot").context("Missing Windows folder")?,
-        )
+/// Lets sandboxed apps read and run these files, as they can anything in Program Files.
+/// Copying them for each video instead makes antivirus scan all 98 MB again every time.
+fn share(files: &[PathBuf]) -> anyhow::Result<()> {
+    let tool = PathBuf::from(std::env::var_os("SystemRoot").context("Missing Windows folder")?)
         .join("System32/icacls.exe");
-        let result = Command::new(tool)
+    for file in files.iter().filter(|file| file.exists()) {
+        // S-1-15-2-2 is ALL RESTRICTED APPLICATION PACKAGES.
+        let result = Command::new(&tool)
             .creation_flags(CREATE_NO_WINDOW)
-            .arg(dir)
-            .arg("/grant")
-            .arg(format!("*{sid}:(OI)(CI)RX"))
-            .arg("/T")
+            .arg(file)
+            .args(["/grant", "*S-1-15-2-2:RX"])
             .output()?;
-        ensure!(
-            result.status.success(),
-            "Couldn't let the video player read its files"
-        );
-        Ok(())
+        // Only an administrator can change Program Files, which already allows this.
+        // If it's needed and missing, the worker can't start and nothing plays.
+        if !result.status.success() {
+            log::warn!("couldn't share {} with the video player", file.display());
+        }
     }
+    Ok(())
 }
 
 struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
@@ -750,19 +752,17 @@ struct ProbeEnv<'a> {
 fn launch(
     probe: Option<ProbeEnv<'_>>,
 ) -> anyhow::Result<(Session, Pipe, Pipe, Frame, Audio, OwnedHandle)> {
-    let dir = tempfile::tempdir()?;
-    let exe = std::env::current_exe()?;
-    let image = dir.path().join("rlex.exe");
-    fs::copy(&exe, &image)?;
-    for dll in ["libmpv-2.dll", "vcruntime140.dll"] {
-        let source = exe.with_file_name(dll);
-        if source.exists() {
-            fs::copy(source, dir.path().join(dll))?;
+    let image = std::env::current_exe()?;
+    static SHARED: Once = Once::new();
+    SHARED.call_once(|| {
+        let dll = |name| image.with_file_name(name);
+        let files = [image.clone(), dll("libmpv-2.dll"), dll("vcruntime140.dll")];
+        if let Err(err) = share(&files) {
+            log::warn!("couldn't share Rlex with the video player: {err}");
         }
-    }
+    });
+    let system = std::env::var_os("SystemRoot").context("Missing Windows folder")?;
     let sid = Sid::new()?;
-    sid.grant(dir.path())
-        .context("Grant access to the decoder files")?;
     let (audio_name, audio_server) = audio_pipe(&sid)?;
     let (control, commands) = pair().context("Connect decoder pipes")?;
     let (input, stream) = pair().context("Connect decoder pipes")?;
@@ -875,9 +875,7 @@ fn launch(
         }
         env.extend(wide("SystemRoot="));
         env.pop();
-        env.extend(wide(
-            std::env::var_os("SystemRoot").context("Missing Windows folder")?,
-        ));
+        env.extend(wide(&system));
         for key in [
             "LOCALAPPDATA",
             "USERPROFILE",
@@ -902,7 +900,7 @@ fn launch(
             1,
             CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
             env.as_ptr().cast(),
-            wide(dir.path()).as_ptr(),
+            wide(&system).as_ptr(),
             &startup.StartupInfo,
             &mut info,
         ))
@@ -912,7 +910,6 @@ fn launch(
         let session = Session {
             process: owned(info.hProcess)?,
             job,
-            _files: dir,
             _sid: sid,
             audio: audio.clone(),
             audio_thread: None,

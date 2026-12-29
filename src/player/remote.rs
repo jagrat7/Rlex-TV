@@ -97,10 +97,9 @@ pub(super) fn start(
                 return;
             }
         };
-        // Initial startup can take up to ~60s on Windows while Defender runs
-        // its first-time real-time and cloud scan on the copied 57 MB
-        // libmpv-2.dll. Fail promptly if the worker exits; once it answers,
-        // require a heartbeat every 10s.
+        // The first video after an install or update waits for antivirus to scan
+        // libmpv. Fail promptly if the worker exits; once it answers, require a
+        // heartbeat every 10s.
         let startup = Instant::now() + Duration::from_secs(90);
         let mut answered = false;
         while Instant::now() < startup && session.running() {
