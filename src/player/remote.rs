@@ -73,6 +73,7 @@ pub(super) fn start(
         }),
         mpv: Mutex::new(None),
         commands: Some(commands),
+        closing: Default::default(),
         changed: Box::new(changed),
         #[cfg(test)]
         sent: Mutex::default(),
@@ -85,6 +86,7 @@ pub(super) fn start(
         // thread can retire after ten idle seconds, so spawn here instead.
         let mut session = match platform::spawn() {
             Ok((session, control, input, frame)) => {
+                *LIVE_PLAYERS.0.lock().unwrap() += 1;
                 let _ = started.send(Ok((control, input, frame)));
                 session
             }
@@ -95,6 +97,8 @@ pub(super) fn start(
         };
         while watch.recv_timeout(Duration::from_secs(10)).is_ok() && session.running() {}
         drop(session);
+        *LIVE_PLAYERS.0.lock().unwrap() -= 1;
+        LIVE_PLAYERS.1.notify_all();
         pictures.stop();
     })?;
     let (mut control, input, frame) = ready.recv()?.context("Couldn't isolate the video player")?;
@@ -117,7 +121,7 @@ pub(super) fn start(
             page.ready = false;
             let n = stride * size[1] as usize;
             // SAFETY: the GPU page size and stride both come from Pictures.
-            // pread copies into it without trusting a shared pointer or length.
+            // Only the OS reads the shared page, which can change at any time.
             n <= CAPACITY && unsafe { frame.copy(into, n) }
         });
     })?;
@@ -151,10 +155,10 @@ fn run(
     let mut progress = last;
     let mut position = 0.;
     loop {
-        let commands: Vec<_> = commands.try_iter().take(64).collect();
-        if commands.iter().any(|c| c == &["quit"]) {
+        if shared.closing.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
+        let commands: Vec<_> = commands.try_iter().take(64).collect();
         let (size, force) = {
             let mut page = surface.lock().unwrap();
             if page.ready {
@@ -230,20 +234,20 @@ fn decode() {
 static CONTROL: Mutex<Option<Pipe>> = Mutex::new(None);
 
 pub fn worker() -> ! {
-    if let Ok((mut pipe, input)) = platform::inside() {
-        if let Ok((start, volume, muted)) = receive(&mut pipe) {
-            *CONTROL.lock().unwrap() = Some(pipe);
-            let launch = Launch {
-                target: "rlex://video".into(),
-                token: None,
-                start,
-                volume,
-                muted,
-            };
-            if let Ok(_player) = Player::open_mpv(&launch, || {}, Some(input)) {
-                loop {
-                    std::thread::park();
-                }
+    if let Ok((mut pipe, input)) = platform::inside()
+        && let Ok((start, volume, muted)) = receive(&mut pipe)
+    {
+        *CONTROL.lock().unwrap() = Some(pipe);
+        let launch = Launch {
+            target: "rlex://video".into(),
+            token: None,
+            start,
+            volume,
+            muted,
+        };
+        if let Ok(_player) = Player::open_mpv(&launch, || {}, Some(input)) {
+            loop {
+                std::thread::park();
             }
         }
     }
@@ -277,5 +281,39 @@ pub(super) fn draw(
         );
         let fresh = size[0] > 0 && size[1] > 0 && paint(size, stride, pixels.cast(), force);
         send(&mut pipe, &(player.status(), fresh))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_impossible_player_status() {
+        let mut status = Status::default();
+        for position in [f64::NAN, f64::INFINITY, -1.0, 1e15] {
+            status.position = position;
+            assert!(checked(status.clone()).is_err());
+        }
+        status.position = 0.;
+        status.volume = 101.;
+        assert!(checked(status.clone()).is_err());
+        status.volume = 50.;
+        let track = Track {
+            id: 1,
+            kind: TrackKind::Sub,
+            title: Some("abc\n\u{202e}xyz".into()),
+            lang: None,
+            selected: true,
+        };
+        status.tracks = vec![track; 129];
+        assert!(checked(status.clone()).is_err());
+        status.tracks.truncate(1);
+        assert_eq!(
+            checked(status.clone()).unwrap().tracks[0].title.as_deref(),
+            Some("abcxyz")
+        );
+        status.tracks[0].id = -2;
+        assert!(checked(status).is_err());
     }
 }

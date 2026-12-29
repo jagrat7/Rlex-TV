@@ -121,6 +121,8 @@ struct Shared {
     /// `None` once mpv has shut down (and in UI tests, which play nothing).
     mpv: Mutex<Option<Handle>>,
     commands: Option<std::sync::mpsc::SyncSender<Vec<String>>>,
+    /// Quit must get through even if the command queue is full.
+    closing: std::sync::atomic::AtomicBool,
     changed: Box<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     sent: Mutex<Vec<String>>,
@@ -268,6 +270,7 @@ impl Player {
                     ..Status::default()
                 }),
                 commands: None,
+                closing: Default::default(),
                 mpv: Mutex::new(Some(Handle(mpv))),
                 changed: Box::new(changed),
                 #[cfg(test)]
@@ -350,6 +353,12 @@ impl Player {
     }
 
     pub fn quit(&self) {
+        if self.0.commands.is_some() {
+            self.0
+                .closing
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         self.command(&["quit"]);
     }
 
@@ -385,6 +394,7 @@ impl Player {
             pictures: Arc::default(),
             status: Mutex::new(status),
             commands: None,
+            closing: Default::default(),
             mpv: Mutex::new(None),
             changed: Box::new(|| {}),
             sent: Mutex::default(),

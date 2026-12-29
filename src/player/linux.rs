@@ -11,7 +11,7 @@ pub(super) use std::os::unix::net::UnixStream as Pipe;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
-pub(super) fn command() -> anyhow::Result<Command> {
+fn command() -> anyhow::Result<Command> {
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.env_clear().args([
         "--unshare-all",
@@ -60,7 +60,7 @@ pub(super) fn command() -> anyhow::Result<Command> {
     Ok(cmd)
 }
 
-pub(super) fn restrict() -> std::io::Result<()> {
+fn restrict() -> std::io::Result<()> {
     use libc::*;
     // Classic BPF over struct seccomp_data. Reject other ABIs before looking
     // at the syscall number. Let glibc fall back from clone3 to clone, whose
@@ -211,82 +211,6 @@ pub(super) fn restrict() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    #[ignore = "run only as the decoder probe"]
-    fn probe() {
-        let Some(dir) = std::env::var_os("RLEX_PROBE") else {
-            return;
-        };
-        let dir = std::path::PathBuf::from(dir);
-        if std::env::var_os("RLEX_RESTRICT").is_some() {
-            restrict().unwrap();
-        }
-        let marker = fs::read(dir.join("marker")).is_ok();
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
-        // Try creating a process even if there isn't a shell to execute.
-        // SAFETY: the child only calls _exit.
-        let pid = unsafe { libc::fork() };
-        if pid == 0 {
-            unsafe { libc::_exit(0) }
-        }
-        if pid > 0 {
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-        }
-        let write = fs::write(dir.join("created"), b"probe").is_ok();
-        let settings = fs::read(dir.join("settings.json")).is_ok();
-        let allowed = [marker, socket, pid > 0, write, settings];
-        println!("allowed: {allowed:?}");
-        std::process::exit(if allowed == [false; 5] {
-            0
-        } else if allowed == [true; 5] {
-            42
-        } else {
-            1
-        });
-    }
-
-    #[test]
-    #[ignore = "needs bubblewrap and unprivileged user namespaces"]
-    fn decoder_cant_reach_files_sockets_or_other_processes() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("marker"), b"marker").unwrap();
-        fs::write(dir.path().join("settings.json"), b"fake settings").unwrap();
-        for restricted in [false, true] {
-            let mut cmd = if restricted {
-                let mut cmd = command().unwrap();
-                cmd.arg("--setenv").arg("RLEX_PROBE").arg(dir.path()).args([
-                    "--setenv",
-                    "RLEX_RESTRICT",
-                    "1",
-                    "--remount-ro",
-                    "/",
-                    "/rlex",
-                ]);
-                cmd
-            } else {
-                let mut cmd = Command::new(std::env::current_exe().unwrap());
-                cmd.env_clear().env("RLEX_PROBE", dir.path());
-                cmd
-            };
-            let status = cmd
-                .args([
-                    "--exact",
-                    "player::linux::tests::probe",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .status()
-                .unwrap();
-            assert_eq!(status.code(), Some(if restricted { 0 } else { 42 }));
-        }
-    }
-}
-
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -425,4 +349,80 @@ pub(super) fn pixels() -> anyhow::Result<*mut std::ffi::c_void> {
     };
     anyhow::ensure!(pixels != libc::MAP_FAILED);
     Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    #[ignore = "run only as the decoder probe"]
+    fn probe() {
+        let Some(dir) = std::env::var_os("RLEX_PROBE") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        if std::env::var_os("RLEX_RESTRICT").is_some() {
+            restrict().unwrap();
+        }
+        let marker = fs::read(dir.join("marker")).is_ok();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
+        // Try creating a process even if there isn't a shell to execute.
+        // SAFETY: the child only calls _exit.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe { libc::_exit(0) }
+        }
+        if pid > 0 {
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        }
+        let write = fs::write(dir.join("created"), b"probe").is_ok();
+        let settings = fs::read(dir.join("settings.json")).is_ok();
+        let allowed = [marker, socket, pid > 0, write, settings];
+        println!("allowed: {allowed:?}");
+        std::process::exit(if allowed == [false; 5] {
+            0
+        } else if allowed == [true; 5] {
+            42
+        } else {
+            1
+        });
+    }
+
+    #[test]
+    #[ignore = "needs bubblewrap and unprivileged user namespaces"]
+    fn decoder_cant_reach_files_sockets_or_other_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("marker"), b"marker").unwrap();
+        fs::write(dir.path().join("settings.json"), b"fake settings").unwrap();
+        for restricted in [false, true] {
+            let mut cmd = if restricted {
+                let mut cmd = command().unwrap();
+                cmd.arg("--setenv").arg("RLEX_PROBE").arg(dir.path()).args([
+                    "--setenv",
+                    "RLEX_RESTRICT",
+                    "1",
+                    "--remount-ro",
+                    "/",
+                    "/rlex",
+                ]);
+                cmd
+            } else {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.env_clear().env("RLEX_PROBE", dir.path());
+                cmd
+            };
+            let status = cmd
+                .args([
+                    "--exact",
+                    "player::linux::tests::probe",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(if restricted { 0 } else { 42 }));
+        }
+    }
 }
