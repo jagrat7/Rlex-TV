@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::{
     ffi::OsStrExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -79,10 +79,11 @@ pub(super) struct Session {
     job: OwnedHandle,
     _files: tempfile::TempDir,
     _sid: Sid,
+    audio_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _audio: Option<std::thread::JoinHandle<()>>,
 }
 
-fn play_audio(mut pipe: Pipe) {
+fn play_audio(path: std::path::PathBuf, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: 2,
@@ -98,11 +99,28 @@ fn play_audio(mut pipe: Pipe) {
         log::warn!("Windows audio output is unavailable; continuing without sound");
     }
     let mut bytes = vec![0u8; 38_400];
+    let mut input = loop {
+        if let Ok(file) = File::options().read(true).open(&path) {
+            break file;
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let mut offset = 0u64;
     loop {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let _ = input.seek(SeekFrom::Start(offset));
         let mut used = 0;
         while used < bytes.len() {
-            match pipe.read(&mut bytes[used..]) {
-                Ok(0) => break,
+            match input.read(&mut bytes[used..]) {
+                Ok(0) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    break;
+                }
                 Ok(n) => used += n,
                 Err(err) => {
                     log::debug!("audio pipe stopped: {err}");
@@ -112,8 +130,9 @@ fn play_audio(mut pipe: Pipe) {
             }
         }
         if used == 0 {
-            break;
+            continue;
         }
+        offset += used as u64;
         if !opened {
             continue;
         }
@@ -159,6 +178,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // SAFETY: wait for the image to be released before removing the copies.
+        self.audio_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             TerminateJobObject(self.job.as_raw_handle(), 1);
             WaitForSingleObject(self.process.as_raw_handle(), 2000);
@@ -242,6 +263,34 @@ impl Sid {
         );
         Ok(())
     }
+    fn grant_audio(&self, file: &std::path::Path) -> anyhow::Result<()> {
+        let mut raw = null_mut();
+        let sid = unsafe {
+            check(ConvertSidToStringSidW(self.0, &mut raw))?;
+            let mut len = 0;
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
+            LocalFree(raw.cast());
+            text
+        };
+        let tool = std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").context("Missing Windows folder")?,
+        )
+        .join("System32/icacls.exe");
+        let result = Command::new(tool)
+            .creation_flags(CREATE_NO_WINDOW)
+            .arg(file)
+            .arg("/grant")
+            .arg(format!("*{sid}:(M)"))
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "Couldn't create the isolated audio channel"
+        );
+        Ok(())
+    }
 }
 
 struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
@@ -266,12 +315,15 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             fs::copy(source, dir.path().join(dll))?;
         }
     }
+    let audio_path = dir.path().join("audio.pcm");
+    File::create(&audio_path)?;
     let sid = Sid::new()?;
     sid.grant(dir.path())
         .context("Grant access to the decoder files")?;
+    sid.grant_audio(&audio_path)
+        .context("Grant access to the decoder audio channel")?;
     let (control, commands) = pair().context("Connect decoder pipes")?;
     let (input, stream) = pair().context("Connect decoder pipes")?;
-    let (audio, audio_child) = pair().context("Connect decoder audio pipe")?;
     let diagnostics = File::options().write(true).open("NUL")?;
     // SAFETY: each successful creation transfers one owned handle. The
     // attribute list and everything it references outlive CreateProcessW.
@@ -288,7 +340,6 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             commands.as_raw_handle(),
             stream.as_raw_handle(),
             frame.0.as_raw_handle(),
-            audio_child.as_raw_handle(),
             diagnostics.as_raw_handle(),
         ];
         for handle in handles {
@@ -364,7 +415,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = commands.as_raw_handle();
-        startup.StartupInfo.hStdOutput = audio_child.as_raw_handle();
+        startup.StartupInfo.hStdOutput = diagnostics.as_raw_handle();
         startup.StartupInfo.hStdError = diagnostics.as_raw_handle();
         let mut info = PROCESS_INFORMATION::default();
         let args = if cfg!(test) {
@@ -374,8 +425,11 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         };
         let mut command = wide(args);
         let mut env = wide(format!(
-            "RLEX_CHILD=1\0RLEX_CONTROL={}\0RLEX_INPUT={}\0RLEX_PIXELS={}\0",
-            handles[0] as usize, handles[1] as usize, handles[2] as usize
+            "RLEX_CHILD=1\0RLEX_CONTROL={}\0RLEX_INPUT={}\0RLEX_PIXELS={}\0RLEX_AUDIO_FILE={}\0",
+            handles[0] as usize,
+            handles[1] as usize,
+            handles[2] as usize,
+            audio_path.display()
         ));
         env.pop();
         if let Some((path, port)) = probe {
@@ -419,12 +473,16 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         ))
         .context("Start AppContainer")?;
         drop(owned(info.hThread)?);
+        let audio_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let session = Session {
             process: owned(info.hProcess)?,
             job,
             _files: dir,
             _sid: sid,
-            _audio: Some(std::thread::spawn(move || play_audio(audio))),
+            audio_stop: audio_stop.clone(),
+            _audio: Some(std::thread::spawn(move || {
+                play_audio(audio_path, audio_stop)
+            })),
         };
         check(SetHandleInformation(
             frame.0.as_raw_handle(),

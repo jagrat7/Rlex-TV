@@ -176,6 +176,11 @@ impl Player {
             };
             let start = launch.start.map(|s| format!("{s:.0}"));
             let silent = cfg!(test) || (!isolated && rune::is_headless());
+            let audio_file = if isolated && cfg!(windows) && !silent {
+                std::env::var("RLEX_AUDIO_FILE").ok()
+            } else {
+                None
+            };
             let options = [
                 ("vo", Some("libmpv")),
                 // Decodes on the GPU where that's reliable, then copies back.
@@ -199,7 +204,7 @@ impl Player {
                     if isolated && cfg!(target_os = "linux") {
                         Some("/audio")
                     } else if isolated && cfg!(windows) && !silent {
-                        Some("fd://1")
+                        audio_file.as_deref()
                     } else {
                         None
                     },
