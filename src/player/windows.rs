@@ -133,7 +133,12 @@ fn play_audio(mut pipe: Pipe) {
             }
             break;
         }
-        while unsafe { std::ptr::read_volatile(&header.dwFlags) } & WHDR_DONE == 0 {
+        loop {
+            let flags =
+                unsafe { (std::ptr::addr_of!(header.dwFlags) as *const u32).read_unaligned() };
+            if flags & WHDR_DONE != 0 {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         unsafe {
