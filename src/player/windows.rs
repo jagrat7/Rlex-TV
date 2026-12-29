@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::{
     ffi::OsStrExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -18,6 +18,10 @@ use super::remote::CAPACITY;
 use anyhow::{Context as _, ensure};
 use windows_sys::Win32::{
     Foundation::*,
+    Media::Audio::{
+        CALLBACK_NULL, HWAVEOUT, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveOutClose,
+        waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
+    },
     Security::{
         Authorization::ConvertSidToStringSidW,
         Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
@@ -75,6 +79,72 @@ pub(super) struct Session {
     job: OwnedHandle,
     _files: tempfile::TempDir,
     _sid: Sid,
+    _audio: Option<std::thread::JoinHandle<()>>,
+}
+
+fn play_audio(mut pipe: Pipe) {
+    let mut format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 2,
+        nSamplesPerSec: 48_000,
+        nAvgBytesPerSec: 192_000,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let mut device: HWAVEOUT = std::ptr::null_mut();
+    let opened = unsafe { waveOutOpen(&mut device, u32::MAX, &format, 0, 0, CALLBACK_NULL) } == 0;
+    if !opened {
+        log::warn!("Windows audio output is unavailable; continuing without sound");
+    }
+    let mut bytes = vec![0u8; 38_400];
+    loop {
+        let mut used = 0;
+        while used < bytes.len() {
+            match pipe.read(&mut bytes[used..]) {
+                Ok(0) => break,
+                Ok(n) => used += n,
+                Err(err) => {
+                    log::debug!("audio pipe stopped: {err}");
+                    used = 0;
+                    break;
+                }
+            }
+        }
+        if used == 0 {
+            break;
+        }
+        if !opened {
+            continue;
+        }
+        let mut header = WAVEHDR {
+            lpData: bytes.as_mut_ptr().cast(),
+            dwBufferLength: used as u32,
+            ..Default::default()
+        };
+        let ok = unsafe {
+            waveOutPrepareHeader(device, &mut header, size_of::<WAVEHDR>() as u32) == 0
+                && waveOutWrite(device, &mut header, size_of::<WAVEHDR>() as u32) == 0
+        };
+        if !ok {
+            log::warn!("Windows audio output rejected PCM; continuing without sound");
+            unsafe {
+                waveOutReset(device);
+            }
+            break;
+        }
+        while header.dwFlags & WHDR_DONE == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        unsafe {
+            waveOutUnprepareHeader(device, &mut header, size_of::<WAVEHDR>() as u32);
+        }
+    }
+    if opened {
+        unsafe {
+            waveOutClose(device);
+        }
+    }
 }
 impl Session {
     pub(super) fn running(&mut self) -> bool {
@@ -196,6 +266,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         .context("Grant access to the decoder files")?;
     let (control, commands) = pair().context("Connect decoder pipes")?;
     let (input, stream) = pair().context("Connect decoder pipes")?;
+    let (audio, audio_child) = pair().context("Connect decoder audio pipe")?;
     // SAFETY: each successful creation transfers one owned handle. The
     // attribute list and everything it references outlive CreateProcessW.
     unsafe {
@@ -211,6 +282,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             commands.as_raw_handle(),
             stream.as_raw_handle(),
             frame.0.as_raw_handle(),
+            audio_child.as_raw_handle(),
         ];
         for handle in handles {
             check(SetHandleInformation(
@@ -283,6 +355,10 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         startup.lpAttributeList = list.0;
         let mut desktop = wide(r"WinSta0\Default");
         startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = commands.as_raw_handle();
+        startup.StartupInfo.hStdOutput = audio_child.as_raw_handle();
+        startup.StartupInfo.hStdError = stream.as_raw_handle();
         let mut info = PROCESS_INFORMATION::default();
         let args = if cfg!(test) {
             "rlex.exe --exact player::remote::decode --ignored --nocapture"
@@ -341,6 +417,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             job,
             _files: dir,
             _sid: sid,
+            _audio: Some(std::thread::spawn(move || play_audio(audio))),
         };
         check(SetHandleInformation(
             frame.0.as_raw_handle(),

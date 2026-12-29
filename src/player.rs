@@ -185,9 +185,9 @@ impl Player {
                 ),
                 (
                     "ao",
-                    if isolated && cfg!(windows) && !silent {
-                        Some("wasapi")
-                    } else if isolated && cfg!(target_os = "linux") && Path::new("/audio").exists()
+                    if isolated
+                        && ((cfg!(target_os = "linux") && Path::new("/audio").exists())
+                            || cfg!(windows))
                     {
                         Some("pcm")
                     } else {
@@ -196,12 +196,15 @@ impl Player {
                 ),
                 (
                     "ao-pcm-file",
-                    (isolated && cfg!(target_os = "linux")).then_some("/audio"),
+                    if isolated && cfg!(target_os = "linux") {
+                        Some("/audio")
+                    } else if isolated && cfg!(windows) {
+                        Some("-")
+                    } else {
+                        None
+                    },
                 ),
-                (
-                    "ao-pcm-waveheader",
-                    (isolated && cfg!(target_os = "linux")).then_some("no"),
-                ),
+                ("ao-pcm-waveheader", isolated.then_some("no")),
                 ("audio-format", isolated.then_some("s16")),
                 ("audio-channels", isolated.then_some("stereo")),
                 ("audio-samplerate", isolated.then_some("48000")),
