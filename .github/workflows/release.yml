@@ -181,6 +181,9 @@ jobs:
         shell: bash
         run: cargo test --release --locked
 
+      - name: Check Windows code with Clippy
+        run: cargo clippy --release --locked --all-targets
+
       - name: Test playback with libmpv
         shell: bash
         run: |

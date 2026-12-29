@@ -31,6 +31,9 @@ fn command() -> anyhow::Result<Command> {
         "/usr/lib",
         "/usr/lib64",
         "/etc/ld.so.cache",
+        // Ubuntu links these libmpv dependencies through update-alternatives.
+        "/etc/alternatives/libblas.so.3-x86_64-linux-gnu",
+        "/etc/alternatives/liblapack.so.3-x86_64-linux-gnu",
         "/etc/fonts",
         "/usr/share/fonts",
         "/usr/share/fontconfig",
@@ -364,6 +367,7 @@ mod tests {
         };
         let dir = std::path::PathBuf::from(dir);
         if std::env::var_os("RLEX_RESTRICT").is_some() {
+            api().unwrap();
             restrict().unwrap();
         }
         let marker = fs::read(dir.join("marker")).is_ok();

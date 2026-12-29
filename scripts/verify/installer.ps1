@@ -93,7 +93,8 @@ $p = Open-Rlex
 Check $true 'the new version opens'
 Start-Sleep 5
 Shot 'upgraded'
-$p.CloseMainWindow() | Out-Null
+$p.Refresh()
+Check ($p.CloseMainWindow()) 'Windows accepted the request to close the main window'
 Check ($p.WaitForExit(15000)) 'it quits when its window closes'
 
 Write-Host "`nUninstall"
