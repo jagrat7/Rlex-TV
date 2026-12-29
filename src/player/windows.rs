@@ -272,6 +272,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
     let (control, commands) = pair().context("Connect decoder pipes")?;
     let (input, stream) = pair().context("Connect decoder pipes")?;
     let (audio, audio_child) = pair().context("Connect decoder audio pipe")?;
+    let diagnostics = File::options().write(true).open("NUL")?;
     // SAFETY: each successful creation transfers one owned handle. The
     // attribute list and everything it references outlive CreateProcessW.
     unsafe {
@@ -288,6 +289,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
             stream.as_raw_handle(),
             frame.0.as_raw_handle(),
             audio_child.as_raw_handle(),
+            diagnostics.as_raw_handle(),
         ];
         for handle in handles {
             check(SetHandleInformation(
@@ -363,7 +365,7 @@ fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, F
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = commands.as_raw_handle();
         startup.StartupInfo.hStdOutput = audio_child.as_raw_handle();
-        startup.StartupInfo.hStdError = stream.as_raw_handle();
+        startup.StartupInfo.hStdError = diagnostics.as_raw_handle();
         let mut info = PROCESS_INFORMATION::default();
         let args = if cfg!(test) {
             "rlex.exe --exact player::remote::decode --ignored --nocapture"
