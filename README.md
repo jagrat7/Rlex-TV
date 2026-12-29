@@ -159,6 +159,13 @@ on the way.
 While sharing is on, computers on your network can see this one's name. Rlex sends only the library
 list and the files in it, and only to computers you allowed or gave a code. A code works once, and removing a computer in Settings shuts it out.
 
+The computer you watch from doesn't trust the other one, in case it has a virus. It takes a list of
+videos and the video being played, and saves no file from it. Playlists, links to other places,
+artwork and fonts from it are refused, so styled subtitles use one of your own fonts. The video
+itself is still decoded on your computer, and a video made to attack the decoder isn't stopped, so
+keep Rlex up to date. Watching doesn't let the other computer in: leave *Start sharing* off on
+yours.
+
 ## Sources
 
 A source is a Stremio addon base URL. Paste the `stremio://…` link or the `…/manifest.json`

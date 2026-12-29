@@ -17,6 +17,10 @@ an address and a code do the same.
 - `share-offline` says so when the other computer can't be reached, and brings it back later.
 - `share-remove` shuts a computer out (where the videos are) or forgets it (where they're watched).
 
+- `share-safe` takes nothing from the other computer but its list of videos and the one that plays,
+  even if a virus there answers in Rlex's place. The tests in `src/sharing.rs`, and
+  `cargo test player::live_tests -- --ignored`, play that part.
+
 ## How to get to it (user POV)
 
 - **Settings → Other computers.** Shared titles are in **My Library** and on Home.

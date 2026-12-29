@@ -401,7 +401,9 @@ fn on_a_real_network(interface: &NetworkInterface) -> bool {
             .any(|virt| mac.starts_with(virt))
 }
 
-fn rank(ip: Ipv4Addr) -> Option<u8> {
+/// How likely a home computer has this address; `None` for the internet's and
+/// this computer's own.
+pub fn rank(ip: Ipv4Addr) -> Option<u8> {
     match ip.octets() {
         [192, 168, ..] => Some(0),
         [10, ..] => Some(1),

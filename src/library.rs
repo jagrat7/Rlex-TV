@@ -135,6 +135,28 @@ pub struct Match {
     pub year: Option<String>,
 }
 
+impl Match {
+    /// Whether the id and kind look like Cinemeta's. They go into addresses.
+    fn is_on_cinemeta(&self) -> bool {
+        let digits = self.id.strip_prefix("tt").unwrap_or_default();
+        (1..=12).contains(&digits.len())
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && matches!(self.kind.as_str(), "movie" | "series")
+    }
+}
+
+/// Text from another computer without what could disguise it: control
+/// characters, and those that turn the reading direction around.
+pub fn plain(text: &str, most: usize) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(most)
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalFile {
     pub path: PathBuf,
@@ -215,6 +237,33 @@ impl LocalFile {
             Some(season) => format!("S{season} E{episode}"),
             None => format!("E{episode}"),
         })
+    }
+
+    /// What another computer said about a file, less what it has no business
+    /// saying: `None` unless it's a video, and artwork comes from where
+    /// Cinemeta keeps it, never from an address that computer gives.
+    pub fn distrusted(mut self) -> Option<Self> {
+        let path = self.path.to_str()?;
+        if !is_video(&self.path) || path.len() > 4096 || path != plain(path, usize::MAX) {
+            return None;
+        }
+        // A date to come would keep it on top of what's new.
+        self.modified = self.modified.min(crate::store::now());
+        self.cluster = plain(&self.cluster, 200);
+        self.parsed.title = plain(&self.parsed.title, 200);
+        self.parsed.alt_title = None;
+        self.matched = self.matched.filter(Match::is_on_cinemeta).map(|m| {
+            let art = |kind| Some(format!("https://images.metahub.space/{kind}/{}/img", m.id));
+            Match {
+                name: plain(&m.name, 200),
+                poster: art("poster/small"),
+                background: art("background/medium"),
+                year: m.year.as_deref().map(|year| plain(year, 12)),
+                id: m.id,
+                kind: m.kind,
+            }
+        });
+        Some(self)
     }
 
     /// Orders copies of the same video: resolution, then source, then this
