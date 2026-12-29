@@ -1,14 +1,14 @@
 //! The decoder gets a seekable file. Only the watching process knows its URL
 //! and key. The only request it accepts is a byte offset and a short count.
 
+use super::platform::Pipe;
 use super::*;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
 const BLOCK: usize = 256 * 1024;
 
-pub(super) fn serve(mut pipe: UnixStream, launch: Launch) -> anyhow::Result<()> {
+pub(super) fn serve(mut pipe: Pipe, launch: Launch) -> anyhow::Result<()> {
     let url = reqwest::Url::parse(&launch.target)?;
     anyhow::ensure!(
         url.scheme() == "http"
@@ -108,7 +108,7 @@ struct Info {
 }
 
 struct File {
-    pipe: UnixStream,
+    pipe: Pipe,
     pos: i64,
     length: i64,
 }
@@ -132,7 +132,7 @@ impl File {
 // SAFETY: mpv calls these serially for one stream, from open to close.
 // Only the first open gets the channel.
 unsafe extern "C" fn open(data: Mpv, _uri: *mut c_char, out: *mut Info) -> c_int {
-    let Some(pipe) = unsafe { &*data.cast::<Mutex<Option<UnixStream>>>() }
+    let Some(pipe) = unsafe { &*data.cast::<Mutex<Option<Pipe>>>() }
         .lock()
         .unwrap()
         .take()
@@ -182,7 +182,7 @@ unsafe extern "C" fn close(cookie: Mpv) {
     drop(unsafe { Box::from_raw(cookie.cast::<File>()) });
 }
 
-pub(super) unsafe fn register(api: &Api, mpv: Mpv, pipe: UnixStream) -> anyhow::Result<()> {
+pub(super) unsafe fn register(api: &Api, mpv: Mpv, pipe: Pipe) -> anyhow::Result<()> {
     type Add = unsafe extern "C" fn(
         Mpv,
         *const c_char,

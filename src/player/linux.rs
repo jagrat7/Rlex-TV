@@ -2,8 +2,14 @@
 //! read-only view of just the runtime, system fonts and executable. Once the
 //! worker starts, seccomp allows only the calls needed for decoding.
 
+use super::{api, remote::CAPACITY};
+use anyhow::Context as _;
+use std::ffi::CString;
+use std::fs::File;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+pub(super) use std::os::unix::net::UnixStream as Pipe;
 use std::os::unix::process::CommandExt;
-use std::process::Command;
+use std::process::{Child, Command};
 
 pub(super) fn command() -> anyhow::Result<Command> {
     let mut cmd = Command::new("/usr/bin/bwrap");
@@ -279,4 +285,144 @@ mod tests {
             assert_eq!(status.code(), Some(if restricted { 0 } else { 42 }));
         }
     }
+}
+
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn sound(cmd: &mut Command) -> anyhow::Result<(tempfile::TempDir, Process)> {
+    // mpv writes headerless, stereo 48 kHz s16 to a private FIFO. pacat
+    // accepts only samples, never a device name or an audio server command.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sound");
+    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
+    if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let input = File::options().read(true).write(true).open(&path)?;
+    cmd.arg("--bind").arg(path).arg("/audio");
+    let child = Command::new("/usr/bin/pacat")
+        .args([
+            "--playback",
+            "--raw",
+            "--rate=48000",
+            "--channels=2",
+            "--format=s16le",
+            "--latency-msec=40",
+            "--client-name=Rlex",
+        ])
+        .stdin(input)
+        .spawn()
+        .context("Install pacat for sound from another computer")?;
+    Ok((dir, Process(child)))
+}
+
+pub(super) struct Session {
+    child: Process,
+    audio: Option<(tempfile::TempDir, Process)>,
+}
+impl Session {
+    pub(super) fn running(&mut self) -> bool {
+        self.child.0.try_wait().ok().flatten().is_none()
+            && self
+                .audio
+                .as_mut()
+                .is_none_or(|(_, a)| a.0.try_wait().ok().flatten().is_none())
+    }
+}
+pub(super) struct Frame(File);
+impl Frame {
+    pub(super) unsafe fn copy(&self, into: *mut u8, n: usize) -> bool {
+        unsafe { libc::pread(self.0.as_raw_fd(), into.cast(), n, 0) == n as isize }
+    }
+}
+
+pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
+    let mut cmd = command()?;
+    let audio = if cfg!(test) || rune::is_headless() {
+        None
+    } else {
+        Some(sound(&mut cmd)?)
+    };
+    let (control, child_control) = Pipe::pair()?;
+    let (input, child_input) = Pipe::pair()?;
+    // SAFETY: the name is a static C string. Only a successful call owns a descriptor.
+    let fd = unsafe {
+        libc::memfd_create(
+            c"pixels".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let frame = unsafe { File::from_raw_fd(fd) };
+    frame.set_len(CAPACITY as u64)?;
+    anyhow::ensure!(
+        unsafe {
+            libc::fcntl(
+                fd,
+                libc::F_ADD_SEALS,
+                libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
+            )
+        } == 0
+    );
+    #[cfg(test)]
+    cmd.args(["--setenv", "RLEX_CHILD", "1"]);
+    cmd.args(["--remount-ro", "/", "/rlex"]);
+    #[cfg(test)]
+    cmd.args([
+        "--exact",
+        "player::remote::decode",
+        "--ignored",
+        "--nocapture",
+    ]);
+    #[cfg(not(test))]
+    cmd.arg("--decode");
+    cmd.stdin(OwnedFd::from(child_control))
+        .stdout(frame.try_clone()?)
+        .stderr(OwnedFd::from(child_input));
+
+    let child = Process(
+        cmd.spawn()
+            .context("Install bubblewrap to isolate the video player")?,
+    );
+    Ok((Session { child, audio }, control, input, Frame(frame)))
+}
+
+pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
+    // Move the stream off stderr before any library can log to it.
+    // SAFETY: fd 2 is the inherited socket. Replace it with a read-only
+    // descriptor, so diagnostics never become file requests.
+    let input = unsafe { libc::dup(2) };
+    if input < 0
+        || !File::open("/rlex").is_ok_and(|file| unsafe { libc::dup2(file.as_raw_fd(), 2) } >= 0)
+    {
+        std::process::exit(1);
+    }
+
+    api()?;
+    restrict()?;
+    // SAFETY: the launcher supplies the two connected sockets.
+    Ok(unsafe { (Pipe::from_raw_fd(0), Pipe::from_raw_fd(input)) })
+}
+
+pub(super) fn pixels() -> anyhow::Result<*mut std::ffi::c_void> {
+    let pixels = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            CAPACITY,
+            libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            1,
+            0,
+        )
+    };
+    anyhow::ensure!(pixels != libc::MAP_FAILED);
+    Ok(pixels)
 }

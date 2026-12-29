@@ -1,19 +1,16 @@
 //! One child for one video. Three inherited descriptors carry commands and
 //! status, raw pixels and file reads. No path, address or key goes to mpv.
 
+use super::platform::Pipe;
 use super::*;
-use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::time::Instant;
 
-const CAPACITY: usize = 64 << 20;
-const FAILED: &str = "The isolated video player stopped. Check bubblewrap and libmpv.";
+pub(super) const CAPACITY: usize = 64 << 20;
+const FAILED: &str = "The isolated video player stopped. Check the sandbox and libmpv.";
 
-fn send(pipe: &mut UnixStream, value: &impl Serialize) -> anyhow::Result<()> {
+fn send(pipe: &mut Pipe, value: &impl Serialize) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(value)?;
     anyhow::ensure!(bytes.len() <= 65536);
     pipe.write_all(&(bytes.len() as u32).to_le_bytes())?;
@@ -21,7 +18,7 @@ fn send(pipe: &mut UnixStream, value: &impl Serialize) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn receive<T: serde::de::DeserializeOwned>(pipe: &mut UnixStream) -> anyhow::Result<T> {
+fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe) -> anyhow::Result<T> {
     let mut len = [0; 4];
     pipe.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
@@ -58,89 +55,10 @@ fn checked(mut status: Status) -> anyhow::Result<Status> {
     Ok(status)
 }
 
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn sound(cmd: &mut Command) -> anyhow::Result<(tempfile::TempDir, Process)> {
-    // mpv writes headerless, stereo 48 kHz s16 to a private FIFO. pacat
-    // accepts only samples, never a device name or an audio server command.
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("sound");
-    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
-    if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let input = File::options().read(true).write(true).open(&path)?;
-    cmd.arg("--bind").arg(path).arg("/audio");
-    let child = Command::new("/usr/bin/pacat")
-        .args([
-            "--playback",
-            "--raw",
-            "--rate=48000",
-            "--channels=2",
-            "--format=s16le",
-            "--latency-msec=40",
-            "--client-name=Rlex",
-        ])
-        .stdin(input)
-        .spawn()
-        .context("Install pacat for sound from another computer")?;
-    Ok((dir, Process(child)))
-}
-
 pub(super) fn start(
     launch: &Launch,
     changed: impl Fn() + Send + Sync + 'static,
 ) -> anyhow::Result<Player> {
-    let mut cmd = linux::command()?;
-    let mut audio = if cfg!(test) || rune::is_headless() {
-        None
-    } else {
-        Some(sound(&mut cmd)?)
-    };
-    let (mut control, child_control) = UnixStream::pair()?;
-    let (input, child_input) = UnixStream::pair()?;
-    // SAFETY: the name is a static C string. Only a successful call owns a descriptor.
-    let fd = unsafe {
-        libc::memfd_create(
-            c"pixels".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let frame = unsafe { File::from_raw_fd(fd) };
-    frame.set_len(CAPACITY as u64)?;
-    anyhow::ensure!(
-        unsafe {
-            libc::fcntl(
-                fd,
-                libc::F_ADD_SEALS,
-                libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
-            )
-        } == 0
-    );
-    #[cfg(test)]
-    cmd.args(["--setenv", "RLEX_CHILD", "1"]);
-    cmd.args(["--remount-ro", "/", "/rlex"]);
-    #[cfg(test)]
-    cmd.args([
-        "--exact",
-        "player::remote::decode",
-        "--ignored",
-        "--nocapture",
-    ]);
-    #[cfg(not(test))]
-    cmd.arg("--decode");
-    cmd.stdin(OwnedFd::from(child_control))
-        .stdout(frame.try_clone()?)
-        .stderr(OwnedFd::from(child_input));
     let (started, ready) = mpsc::sync_channel(1);
     let launch = launch.clone();
     let (commands, rx) = mpsc::sync_channel(64);
@@ -165,31 +83,21 @@ pub(super) fn start(
     std::thread::Builder::new().spawn(move || {
         // --die-with-parent follows the spawning thread. A Tokio blocking
         // thread can retire after ten idle seconds, so spawn here instead.
-        let mut child = match cmd.spawn() {
-            Ok(child) => Process(child),
+        let mut session = match platform::spawn() {
+            Ok((session, control, input, frame)) => {
+                let _ = started.send(Ok((control, input, frame)));
+                session
+            }
             Err(err) => {
                 let _ = started.send(Err(err));
                 return;
             }
         };
-        drop(cmd);
-        let _ = started.send(Ok(()));
-        while watch.recv_timeout(Duration::from_secs(10)).is_ok() {
-            if child.0.try_wait().ok().flatten().is_some()
-                || audio
-                    .as_mut()
-                    .is_some_and(|(_, a)| a.0.try_wait().ok().flatten().is_some())
-            {
-                break;
-            }
-        }
-        drop(child);
-        drop(audio);
+        while watch.recv_timeout(Duration::from_secs(10)).is_ok() && session.running() {}
+        drop(session);
         pictures.stop();
     })?;
-    ready
-        .recv()?
-        .context("Install bubblewrap to isolate the video player")?;
+    let (mut control, input, frame) = ready.recv()?.context("Couldn't isolate the video player")?;
     send(&mut control, &(launch.start, launch.volume, launch.muted))?;
     std::thread::Builder::new().spawn(move || {
         let _ = stream::serve(input, launch);
@@ -210,8 +118,7 @@ pub(super) fn start(
             let n = stride * size[1] as usize;
             // SAFETY: the GPU page size and stride both come from Pictures.
             // pread copies into it without trusting a shared pointer or length.
-            n <= CAPACITY
-                && unsafe { libc::pread(frame.as_raw_fd(), into.cast(), n, 0) } == n as isize
+            n <= CAPACITY && unsafe { frame.copy(into, n) }
         });
     })?;
     shared.pictures.due();
@@ -234,7 +141,7 @@ struct Surface {
 
 fn run(
     shared: &Shared,
-    pipe: &mut UnixStream,
+    pipe: &mut Pipe,
     commands: mpsc::Receiver<Vec<String>>,
     surface: Arc<Mutex<Surface>>,
     beat: mpsc::SyncSender<()>,
@@ -320,21 +227,12 @@ fn decode() {
     }
 }
 
+static CONTROL: Mutex<Option<Pipe>> = Mutex::new(None);
+
 pub fn worker() -> ! {
-    // Move the stream off stderr before any library can log to it.
-    // SAFETY: fd 2 is the inherited socket. Replace it with a read-only
-    // descriptor, so diagnostics never become file requests.
-    let input = unsafe { libc::dup(2) };
-    if input < 0
-        || !File::open("/rlex").is_ok_and(|file| unsafe { libc::dup2(file.as_raw_fd(), 2) } >= 0)
-    {
-        std::process::exit(1);
-    }
-    if api().is_ok() && linux::restrict().is_ok() {
-        // The worker has no UI, data folder, or single-instance listener.
-        let mut pipe = unsafe { UnixStream::from_raw_fd(0) };
+    if let Ok((mut pipe, input)) = platform::inside() {
         if let Ok((start, volume, muted)) = receive(&mut pipe) {
-            std::mem::forget(pipe);
+            *CONTROL.lock().unwrap() = Some(pipe);
             let launch = Launch {
                 target: "rlex://video".into(),
                 token: None,
@@ -356,18 +254,12 @@ pub(super) fn draw(
     player: Player,
     mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool,
 ) -> anyhow::Result<()> {
-    let mut pipe = unsafe { UnixStream::from_raw_fd(0) };
-    let pixels = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            CAPACITY,
-            libc::PROT_WRITE,
-            libc::MAP_SHARED,
-            1,
-            0,
-        )
-    };
-    anyhow::ensure!(pixels != libc::MAP_FAILED);
+    let mut pipe = CONTROL
+        .lock()
+        .unwrap()
+        .take()
+        .context("missing control channel")?;
+    let pixels = platform::pixels()?;
     loop {
         let Request {
             size,

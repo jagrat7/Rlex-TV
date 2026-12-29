@@ -21,10 +21,19 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use linux as platform;
+#[cfg(windows)]
+#[path = "player/windows.rs"]
+mod platform;
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+mod platform {
+    pub type Pipe = ();
+}
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod remote;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod stream;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use remote::worker;
 
 use crate::picture::Pictures;
@@ -131,9 +140,9 @@ impl Player {
         changed: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         if launch.token.is_some() {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             return remote::start(launch, changed);
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
             bail!(
                 "This build can't isolate the decoder. Playing from another computer is disabled."
             );
@@ -144,7 +153,7 @@ impl Player {
     fn open_mpv(
         launch: &Launch,
         changed: impl Fn() + Send + Sync + 'static,
-        input: Option<c_int>,
+        input: Option<platform::Pipe>,
     ) -> anyhow::Result<Self> {
         let isolated = input.is_some();
         let local = !launch.target.contains("://");
@@ -174,14 +183,23 @@ impl Player {
                 ),
                 (
                     "ao",
-                    if isolated && Path::new("/audio").exists() {
+                    if isolated && cfg!(windows) && !silent {
+                        Some("wasapi")
+                    } else if isolated && cfg!(target_os = "linux") && Path::new("/audio").exists()
+                    {
                         Some("pcm")
                     } else {
                         (silent || isolated).then_some("null")
                     },
                 ),
-                ("ao-pcm-file", isolated.then_some("/audio")),
-                ("ao-pcm-waveheader", isolated.then_some("no")),
+                (
+                    "ao-pcm-file",
+                    (isolated && cfg!(target_os = "linux")).then_some("/audio"),
+                ),
+                (
+                    "ao-pcm-waveheader",
+                    (isolated && cfg!(target_os = "linux")).then_some("no"),
+                ),
                 ("audio-format", isolated.then_some("s16")),
                 ("audio-channels", isolated.then_some("stereo")),
                 ("audio-samplerate", isolated.then_some("48000")),
@@ -221,10 +239,9 @@ impl Player {
             if code < 0 {
                 return fail(anyhow!("libmpv didn't start: {}", api.error(code)));
             }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            if let Some(fd) = input {
-                use std::os::fd::FromRawFd;
-                stream::register(api, mpv, std::os::unix::net::UnixStream::from_raw_fd(fd))?;
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            if let Some(pipe) = input {
+                stream::register(api, mpv, pipe)?;
             }
             for (id, (name, format)) in OBSERVED.iter().enumerate() {
                 (api.observe_property)(mpv, id as u64, name.as_ptr(), *format);
@@ -414,7 +431,7 @@ impl Shared {
             }
             code >= 0
         };
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
         if _isolated {
             let _ = remote::draw(Player(self.clone()), draw);
             std::process::exit(1);
@@ -754,7 +771,7 @@ mod live_tests {
         check_controls(open(CLIP, Some(4.0)));
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     #[test]
     #[ignore = "needs libmpv and bubblewrap"]
     fn live_controls_on_another_computer() {
@@ -815,7 +832,12 @@ mod live_tests {
     #[ignore = "needs libmpv"]
     fn live_streams_over_http() {
         for token in [None, Some("key")] {
-            if token.is_some() && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            if token.is_some()
+                && !cfg!(any(
+                    windows,
+                    all(target_os = "linux", target_arch = "x86_64")
+                ))
+            {
                 let launch = Launch {
                     target: serve_clip().0,
                     token: Some("key".into()),
@@ -835,7 +857,7 @@ mod live_tests {
 
     #[test]
     #[ignore = "needs libmpv"]
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     fn live_another_computer_cant_send_mpv_elsewhere() {
         let (elsewhere, asked) = serve_clip();
         for answer in [
@@ -877,7 +899,7 @@ mod live_tests {
         assert!(status.ended.unwrap().is_err());
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     #[test]
     #[ignore = "needs libmpv and bubblewrap"]
     fn live_continues_after_a_broken_connection() {

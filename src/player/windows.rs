@@ -1,0 +1,414 @@
+//! One capability-free AppContainer per video, with a one-process job.
+//! Give its SID read and execute access only to temporary copies of Rlex
+//! and the two DLLs. Never change permissions on the installation or profile.
+
+use std::ffi::{OsStr, c_void};
+use std::fs::{self, File};
+use std::io;
+use std::os::windows::{
+    ffi::OsStrExt,
+    io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    process::CommandExt,
+};
+use std::path::Path;
+use std::process::Command;
+use std::ptr::{null, null_mut};
+
+use super::remote::CAPACITY;
+use anyhow::{Context as _, ensure};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{
+        Authorization::ConvertSidToStringSidW,
+        Isolation::DeriveAppContainerSidFromAppContainerName, *,
+    },
+    Storage::FileSystem::*,
+    System::{
+        Diagnostics::Debug::ReadProcessMemory, JobObjects::*, Memory::*, Pipes::*, Threading::*,
+    },
+};
+
+pub(super) type Pipe = File;
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+// SAFETY: callers transfer ownership of a newly created kernel handle.
+unsafe fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn pair() -> io::Result<(Pipe, Pipe)> {
+    let name = format!(r"\\.\pipe\rlex-{:032x}", rand::random::<u128>());
+    // SAFETY: the name is terminated, and there is one local instance.
+    // Only the client end goes to the worker. Both ends are open before
+    // the decoder starts, so it doesn't need permission to open pipes.
+    let server = unsafe {
+        owned(CreateNamedPipeW(
+            wide(&name).as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            65536,
+            65536,
+            0,
+            null(),
+        ))?
+    };
+    let client = File::options().read(true).write(true).open(name)?;
+    Ok((server.into(), client))
+}
+
+pub(super) struct Session {
+    process: OwnedHandle,
+    job: OwnedHandle,
+    _files: tempfile::TempDir,
+}
+impl Session {
+    pub(super) fn running(&mut self) -> bool {
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: wait for the image to be released before removing the copies.
+        unsafe {
+            TerminateJobObject(self.job.as_raw_handle(), 1);
+            WaitForSingleObject(self.process.as_raw_handle(), 2000);
+        }
+    }
+}
+
+pub(super) struct Frame(OwnedHandle);
+impl Frame {
+    pub(super) unsafe fn copy(&self, into: *mut u8, n: usize) -> bool {
+        // Use a kernel copy. A compromised worker can write these bytes at
+        // any time. Never create a Rust slice over them.
+        unsafe {
+            let view = MapViewOfFile(self.0.as_raw_handle(), FILE_MAP_READ, 0, 0, n);
+            if view.Value.is_null() {
+                return false;
+            }
+            let ok = ReadProcessMemory(GetCurrentProcess(), view.Value, into.cast(), n, null_mut());
+            UnmapViewOfFile(view);
+            ok != 0
+        }
+    }
+}
+
+struct Sid(PSID);
+impl Drop for Sid {
+    fn drop(&mut self) {
+        unsafe {
+            FreeSid(self.0);
+        }
+    }
+}
+impl Sid {
+    fn new() -> anyhow::Result<Self> {
+        let name = wide(format!("Rlex.Video.{:032x}", rand::random::<u128>()));
+        let mut sid = null_mut();
+        // Derive only. There is no persistent AppContainer profile or data folder.
+        ensure!(
+            unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) } == 0,
+            "Windows couldn't create a decoder SID"
+        );
+        Ok(Self(sid))
+    }
+    fn grant(&self, dir: &std::path::Path) -> anyhow::Result<()> {
+        let mut raw = null_mut();
+        // SAFETY: the system returns a terminated ASCII SID string.
+        let sid = unsafe {
+            check(ConvertSidToStringSidW(self.0, &mut raw))?;
+            let mut len = 0;
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
+            LocalFree(raw.cast());
+            text
+        };
+        let tool = std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").context("Missing Windows folder")?,
+        )
+        .join("System32/icacls.exe");
+        let result = Command::new(tool)
+            .creation_flags(CREATE_NO_WINDOW)
+            .arg(dir)
+            .arg("/grant")
+            .arg(format!("*{sid}:(OI)(CI)RX"))
+            .arg("/T")
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "Couldn't let the video player read its files"
+        );
+        Ok(())
+    }
+}
+
+struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.0) }
+    }
+}
+
+pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
+    launch(None)
+}
+
+fn launch(probe: Option<(&Path, u16)>) -> anyhow::Result<(Session, Pipe, Pipe, Frame)> {
+    let dir = tempfile::tempdir()?;
+    let exe = std::env::current_exe()?;
+    let image = dir.path().join("rlex.exe");
+    fs::copy(&exe, &image)?;
+    for dll in ["libmpv-2.dll", "vcruntime140.dll"] {
+        let source = exe.with_file_name(dll);
+        if source.exists() {
+            fs::copy(source, dir.path().join(dll))?;
+        }
+    }
+    let sid = Sid::new()?;
+    sid.grant(dir.path())?;
+    let (control, commands) = pair()?;
+    let (input, stream) = pair()?;
+    // SAFETY: each successful creation transfers one owned handle. The
+    // attribute list and everything it references outlive CreateProcessW.
+    unsafe {
+        let frame = Frame(owned(CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            null(),
+            PAGE_READWRITE,
+            0,
+            CAPACITY as u32,
+            null(),
+        ))?);
+        let handles = [
+            commands.as_raw_handle(),
+            stream.as_raw_handle(),
+            frame.0.as_raw_handle(),
+        ];
+        for handle in handles {
+            check(SetHandleInformation(
+                handle,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            ))?;
+        }
+        let job = owned(CreateJobObjectW(null(), null()))?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        limits.ProcessMemoryLimit = 4usize << 30;
+        check(SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        ))?;
+        let jobs = [job.as_raw_handle()];
+        let caps = SECURITY_CAPABILITIES {
+            AppContainerSid: sid.0,
+            ..Default::default()
+        };
+        // DEP, disable extension points, prohibit dynamic code and remote images.
+        let mitigations = 1u64 | 1 << 32 | 1 << 36 | 1 << 52;
+        let no_children = 1u32;
+        let restricted = 1u32;
+        fn value<T>(v: &T) -> (*const c_void, usize) {
+            ((v as *const T).cast(), size_of_val(v))
+        }
+        let attributes = [
+            (PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, value(&caps)),
+            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, value(&handles)),
+            (PROC_THREAD_ATTRIBUTE_JOB_LIST, value(&jobs)),
+            (PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, value(&mitigations)),
+            (
+                PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                value(&no_children),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                value(&restricted),
+            ),
+        ];
+        let count = attributes.len() as u32;
+        let mut size = 0;
+        InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
+        ensure!(size > 0);
+        let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let ptr = storage.as_mut_ptr().cast();
+        check(InitializeProcThreadAttributeList(ptr, count, 0, &mut size))?;
+        let list = Attributes(ptr);
+        for (attr, (data, len)) in attributes {
+            check(UpdateProcThreadAttribute(
+                list.0,
+                0,
+                attr as usize,
+                data,
+                len,
+                null_mut(),
+                null(),
+            ))?;
+        }
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of_val(&startup) as u32;
+        startup.lpAttributeList = list.0;
+        let mut info = PROCESS_INFORMATION::default();
+        let args = if cfg!(test) {
+            "rlex.exe --exact player::remote::decode --ignored --nocapture"
+        } else {
+            "rlex.exe --decode"
+        };
+        let mut command = wide(args);
+        let mut env = wide(format!(
+            "RLEX_CHILD=1\0RLEX_CONTROL={}\0RLEX_INPUT={}\0RLEX_PIXELS={}\0",
+            handles[0] as usize, handles[1] as usize, handles[2] as usize
+        ));
+        env.pop();
+        if let Some((path, port)) = probe {
+            env.extend(wide(format!("RLEX_PORT={port}")));
+            env.extend(wide("RLEX_PROBE="));
+            env.pop();
+            env.extend(wide(path));
+        }
+        env.extend(wide("SystemRoot="));
+        env.pop();
+        env.extend(wide(
+            std::env::var_os("SystemRoot").context("Missing Windows folder")?,
+        ));
+        env.push(0);
+        check(CreateProcessW(
+            wide(&image).as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+            env.as_ptr().cast(),
+            wide(dir.path()).as_ptr(),
+            &startup.StartupInfo,
+            &mut info,
+        ))?;
+        drop(owned(info.hThread)?);
+        let session = Session {
+            process: owned(info.hProcess)?,
+            job,
+            _files: dir,
+        };
+        check(SetHandleInformation(
+            frame.0.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            0,
+        ))?;
+        Ok((session, control, input, frame))
+    }
+}
+
+fn inherited(name: &str) -> anyhow::Result<OwnedHandle> {
+    // SAFETY: these handles come from the launcher's explicit handle list.
+    let raw = std::env::var(name)?.parse::<usize>()?;
+    Ok(unsafe { owned(raw as HANDLE)? })
+}
+
+pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
+    // Verify the token independently before reading any file bytes.
+    unsafe {
+        let mut token = null_mut();
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = owned(token)?;
+        let mut sandboxed = 0u32;
+        let mut n = 0;
+        check(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIsAppContainer,
+            (&raw mut sandboxed).cast(),
+            4,
+            &mut n,
+        ))?;
+        ensure!(sandboxed == 1);
+    }
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("RLEX_PROBE") {
+        use std::io::Write;
+        let result = probe(Path::new(&dir), std::env::var("RLEX_PORT")?.parse()?);
+        let mut pipe = File::from(inherited("RLEX_CONTROL")?);
+        pipe.write_all(&result.map(u8::from))?;
+        std::process::exit(0);
+    }
+    Ok((
+        inherited("RLEX_CONTROL")?.into(),
+        inherited("RLEX_INPUT")?.into(),
+    ))
+}
+
+pub(super) fn pixels() -> anyhow::Result<*mut c_void> {
+    let frame = inherited("RLEX_PIXELS")?;
+    let view = unsafe { MapViewOfFile(frame.as_raw_handle(), FILE_MAP_WRITE, 0, 0, CAPACITY) };
+    ensure!(!view.Value.is_null());
+    Ok(view.Value)
+}
+
+#[cfg(test)]
+fn probe(dir: &Path, port: u16) -> [bool; 5] {
+    let marker = fs::read(dir.join("marker")).is_ok();
+    let socket = std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], port).into(),
+        std::time::Duration::from_secs(2),
+    )
+    .is_ok();
+    let process = Command::new("cmd.exe")
+        .args(["/c", "exit", "0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok();
+    let write = fs::write(dir.join("created"), b"probe").is_ok();
+    let settings = fs::read(dir.join("settings.json")).is_ok();
+    [marker, socket, process, write, settings]
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "needs Windows AppContainer"]
+fn decoder_cant_reach_files_sockets_or_other_processes() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("marker"), b"marker").unwrap();
+    fs::write(dir.path().join("settings.json"), b"fake settings").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let outside = probe(dir.path(), port);
+    println!("outside {outside:?}");
+    assert_eq!(outside, [true; 5]);
+    let (session, mut pipe, _, _) = launch(Some((dir.path(), port))).unwrap();
+    let mut result = [0; 5];
+    assert_eq!(
+        unsafe { WaitForSingleObject(session.process.as_raw_handle(), 10000) },
+        WAIT_OBJECT_0
+    );
+    let mut code = 0;
+    unsafe {
+        GetExitCodeProcess(session.process.as_raw_handle(), &mut code);
+    }
+    assert_eq!(code, 0, "worker returned {code:#x}");
+    pipe.read_exact(&mut result).unwrap();
+    println!("inside {result:?}");
+    assert_eq!(result, [0; 5]);
+}

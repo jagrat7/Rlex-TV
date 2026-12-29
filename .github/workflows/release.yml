@@ -188,6 +188,7 @@ jobs:
           exe=$(cargo test --release --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true).executable' | tr -d '\r')
           cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
+          cargo test --release --locked player::platform::decoder -- --ignored --nocapture
           cargo test --release --locked player::live_tests -- --ignored
 
       - name: Build
