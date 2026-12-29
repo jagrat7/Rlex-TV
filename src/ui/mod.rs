@@ -47,11 +47,12 @@ use toast::Toasts;
 
 use crate::addons::Meta;
 use crate::awake::Awake;
+use crate::instance::Instance;
 use crate::library::LibraryTitle;
 use crate::state::Core;
 use crate::watch::{PlayItem, WatchEntry};
 
-pub fn run() {
+pub fn run(instance: Option<Instance>) {
     let spec = AppSpec {
         min_size: Some((960.0, 600.0)),
         scenes: dev::SCENES,
@@ -70,6 +71,12 @@ pub fn run() {
         .args(args)
         .compositor(crate::picture::Screen::default());
     let handle = app.handle();
+    if let Some(instance) = &instance {
+        let window = handle.clone();
+        if let Err(err) = instance.on_open(move |activation| window.activate(activation)) {
+            log::warn!("{err:#}");
+        }
+    }
     let full = player::add_full(&mut app, Bg::new(handle.clone()));
     let ready = handle.clone();
     app.init(move || {
