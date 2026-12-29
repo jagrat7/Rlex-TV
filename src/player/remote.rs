@@ -80,6 +80,7 @@ pub(super) fn start(
     });
     let player = Player(shared.clone());
     let (beat, watch) = mpsc::sync_channel(1);
+    let (cancel, stop) = tokio::sync::oneshot::channel();
     let pictures = shared.pictures.clone();
     std::thread::Builder::new().spawn(move || {
         // --die-with-parent follows the spawning thread. A Tokio blocking
@@ -96,6 +97,7 @@ pub(super) fn start(
             }
         };
         while watch.recv_timeout(Duration::from_secs(10)).is_ok() && session.running() {}
+        drop(cancel);
         drop(session);
         *LIVE_PLAYERS.0.lock().unwrap() -= 1;
         LIVE_PLAYERS.1.notify_all();
@@ -104,7 +106,7 @@ pub(super) fn start(
     let (mut control, input, frame) = ready.recv()?.context("Couldn't isolate the video player")?;
     send(&mut control, &(launch.start, launch.volume, launch.muted))?;
     std::thread::Builder::new().spawn(move || {
-        let _ = stream::serve(input, launch);
+        let _ = stream::serve(input, launch, stop);
     })?;
     let surface = Arc::new(Mutex::new(Surface::default()));
     let copy = surface.clone();

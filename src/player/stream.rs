@@ -8,14 +8,31 @@ use std::time::Instant;
 
 const BLOCK: usize = 256 * 1024;
 
-pub(super) fn serve(mut pipe: Pipe, launch: Launch) -> anyhow::Result<()> {
+// Stop retrying as soon as the player closes, including in the middle of
+// a slow response. A peer sending one header byte at a time can't keep a
+// reader thread or the key alive indefinitely.
+fn network<T>(
+    stop: &mut tokio::sync::oneshot::Receiver<()>,
+    request: impl Future<Output = T>,
+) -> anyhow::Result<T> {
+    crate::runtime::get().block_on(async {
+        tokio::select! {
+            biased;
+            _=stop => bail!("player closed"),
+            result=tokio::time::timeout(Duration::from_secs(25),request)=>Ok(result?),
+        }
+    })
+}
+
+pub(super) fn serve(
+    mut pipe: Pipe,
+    launch: Launch,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+) -> anyhow::Result<()> {
     let url = reqwest::Url::parse(&launch.target)?;
     anyhow::ensure!(
         url.scheme() == "http"
-            && url
-                .host_str()
-                .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
-                .is_some()
+            && matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
     );
     let key = launch.token.context("missing key")?;
     let runtime = crate::runtime::get();
@@ -25,12 +42,22 @@ pub(super) fn serve(mut pipe: Pipe, launch: Launch) -> anyhow::Result<()> {
     let mut length = None;
     let mut bytes = vec![0; BLOCK];
     let mut last = Instant::now();
+    let mut window = last;
+    let mut reads = 0;
     loop {
         let mut request = [0; 12];
         pipe.read_exact(&mut request)?;
         let from = u64::from_le_bytes(request[..8].try_into()?);
         let count = u32::from_le_bytes(request[8..].try_into()?) as usize;
         anyhow::ensure!(count <= BLOCK && from <= length.unwrap_or(0));
+        // A real stream asks for its length once, then reads blocks.
+        anyhow::ensure!((count == 0) == length.is_none());
+        if reads == 8192 {
+            std::thread::sleep(Duration::from_secs(1).saturating_sub(window.elapsed()));
+            window = Instant::now();
+            reads = 0;
+        }
+        reads += 1;
         if from != next {
             body = None;
         }
@@ -43,14 +70,15 @@ pub(super) fn serve(mut pipe: Pipe, launch: Launch) -> anyhow::Result<()> {
                 // Limit even a malicious sequence of seeks to 20 requests per second.
                 std::thread::sleep(Duration::from_millis(50).saturating_sub(last.elapsed()));
                 last = Instant::now();
-                let reply = runtime.block_on(
+                let reply = network(
+                    &mut stop,
                     crate::sharing::HTTP
                         .get(url.clone())
                         .bearer_auth(&key)
                         .header("Range", format!("bytes={from}-"))
                         .header("Accept-Encoding", "identity")
                         .send(),
-                );
+                )?;
                 if let Ok(reply) = reply {
                     anyhow::ensure!(reply.status() == 206);
                     let size = reply.content_length().context("no length")?;
@@ -75,7 +103,7 @@ pub(super) fn serve(mut pipe: Pipe, launch: Launch) -> anyhow::Result<()> {
                 if *cursor == chunk.len() {
                     chunk.clear();
                     *cursor = 0;
-                    if let Ok(Some(data)) = runtime.block_on(reply.chunk()) {
+                    if let Ok(Some(data)) = network(&mut stop, reply.chunk())? {
                         chunk.extend_from_slice(&data);
                     }
                 }
