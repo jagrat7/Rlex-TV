@@ -404,6 +404,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             .role("application")
             .on_window_focus(|s: &mut App, focused, _| s.player_focus(focused))
             .child(player::view(screen, cx))
+            .children(computers::ask_dialog(s))
             .child(toast::stack(s));
     }
     let page = match s.nav.page {
@@ -434,7 +435,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(dialog) = downloads::confirm_dialog(s) {
         root = root.child(dialog);
     }
-    root.child(toast::stack(s))
+    root.children(computers::ask_dialog(s))
+        .child(toast::stack(s))
 }
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
@@ -448,6 +450,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.toasts.tick(clock, tx);
     changed |= s.refresh_downloads(clock, tx);
     s.refresh_computers(clock, tx);
+    s.look_for_computers(clock, tx);
     changed |= s.tick_player(clock, tx);
     s.images.trim();
     changed

@@ -148,23 +148,27 @@ Files that match nothing still show up, under the name parsed from the file. Sam
 
 One computer shares its library, and the others watch from it:
 
-1. On the computer with the videos, *Settings → Other computers → Start sharing*. It shows an
-   address and a code. Windows may ask once whether Rlex may use the network: allow it.
-2. On the other one, enter both under *Settings → Other computers → Watch from another computer*.
+1. On the computer with the videos, *Settings → Other computers → Start sharing*. Windows may ask
+   whether Rlex may use the network: choose *Allow*, or the others can't reach it.
+2. On the other one, open *Settings → Other computers*. The first one is listed there by name:
+   press *Connect*.
+3. The first one asks whether to let it watch, and both show the same number. Press *Allow*.
+
+If it isn't listed, or you're away from home, enter the address and code it shows instead.
 
 Its titles then show up with your own, for as long as Rlex is open and sharing there. Each
 computer keeps its own watch history.
 
 To share from Linux with a firewall such as `ufw` on, let the other computers in first:
-`sudo ufw allow from 192.168.0.0/16 to any port 7575 proto tcp`.
+`sudo ufw allow from 192.168.0.0/16 to any port 7575`.
 
 Both have to reach each other: the same home network, or a VPN such as
 [Tailscale](https://tailscale.com). Rlex remembers every address the other computer has, and uses
-whichever answers first. Don't open the port (TCP 7575) to the internet: videos aren't encrypted
+whichever answers first. Don't open the port (7575) to the internet: videos aren't encrypted
 on the way.
 
-While sharing is on, Rlex sends only the library list and the files in it, and only to computers
-that were given a code. A code works once, and removing a computer in Settings shuts it out.
+While sharing is on, computers on your network can see this one's name. Rlex sends only the library
+list and the files in it, and only to computers you allowed or gave a code. A code works once, and removing a computer in Settings shuts it out.
 
 ## Sources
 
