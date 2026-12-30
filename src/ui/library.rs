@@ -198,12 +198,17 @@ fn title_card(s: &App, i: usize, title: &LibraryTitle, width: f32, scale: f32) -
         _ => title.year.clone().unwrap_or_default(),
     };
     let target = DetailTarget::from_title(title);
+    let selection = if s.quick_play_enabled(&title.kind) {
+        Action::PlayTitle(target.clone())
+    } else {
+        Action::Open(target.clone())
+    };
     Card::new(format!("{i}"), title.name.clone())
         .poster(title.poster.as_deref())
         .subtitle(Some(subtitle))
         .width(width)
         .busy(s.is_starting(&title.meta_id))
-        .on_open(Action::Open(target.clone()))
+        .on_open(selection)
         .on_play(Action::PlayTitle(target))
         .build(s, scale)
 }

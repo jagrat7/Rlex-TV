@@ -206,6 +206,15 @@ impl DetailTarget {
     }
 }
 
+impl App {
+    pub fn quick_play_enabled(&self, kind: &str) -> bool {
+        match kind {
+            "series" => self.core.settings.quick_play_shows,
+            _ => self.core.settings.quick_play_movies,
+        }
+    }
+}
+
 /// A slow value a page is waiting on.
 pub enum Load<T> {
     Loading,

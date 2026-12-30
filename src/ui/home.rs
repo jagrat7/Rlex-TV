@@ -211,12 +211,17 @@ pub fn meta_strip(s: &App, key: &str, items: &[Meta], scale: f32) -> El {
 
 pub fn meta_card(s: &App, i: usize, meta: &Meta, scale: f32) -> El {
     let target = DetailTarget::from_meta(meta);
+    let selection = if s.quick_play_enabled(&meta.kind) {
+        Action::PlayTitle(target.clone())
+    } else {
+        Action::Open(target.clone())
+    };
     Card::new(format!("{i}"), meta.name.clone())
         .poster(meta.poster.as_deref())
         .subtitle(meta.year_label().map(str::to_string))
         .rating(meta.imdb_rating.as_deref())
         .busy(s.is_starting(&meta.id))
-        .on_open(Action::Open(target.clone()))
+        .on_open(selection)
         .on_play(Action::PlayTitle(target))
         .build(s, scale)
 }
@@ -252,11 +257,16 @@ fn recently_added(s: &App, scale: f32) -> Option<El> {
     let cards = strip(s, "home-recent", titles.len(), POSTER_H, |i| {
         let title = &titles[i];
         let target = DetailTarget::from_title(title);
+        let selection = if s.quick_play_enabled(&title.kind) {
+            Action::PlayTitle(target.clone())
+        } else {
+            Action::Open(target.clone())
+        };
         Card::new(format!("{i}"), title.name.clone())
             .poster(title.poster.as_deref())
             .subtitle(title.year.clone())
             .busy(s.is_starting(&title.meta_id))
-            .on_open(Action::Open(target.clone()))
+            .on_open(selection)
             .on_play(Action::PlayTitle(target))
             .build(s, scale)
     });

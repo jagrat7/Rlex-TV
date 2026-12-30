@@ -335,6 +335,37 @@ pub fn next_up<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Video> {
         .copied()
 }
 
+/// The episode a details sheet should bring into view. Resume or next-up
+/// progress wins. With no history, show the latest episode available.
+pub fn latest_relevant<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Video> {
+    let episodes: Vec<&Video> = meta
+        .seasons()
+        .into_iter()
+        .flat_map(|s| meta.episodes(s))
+        .collect();
+    if episodes.is_empty() {
+        return None;
+    }
+    let has_progress = episodes.iter().any(|v| {
+        watch
+            .get(&v.id)
+            .is_some_and(|entry| !entry.watched && entry.position > 0.0)
+    });
+    if has_progress || episodes.iter().any(|v| watch.get(&v.id).is_some()) {
+        next_up(meta, watch)
+    } else {
+        let season = meta
+            .seasons()
+            .into_iter()
+            .filter(|season| *season != 0)
+            .last()
+            .or_else(|| meta.seasons().into_iter().last());
+        season
+            .and_then(|season| meta.episodes(season).into_iter().last())
+            .or_else(|| episodes.last().copied())
+    }
+}
+
 /// What a Play button for `video_id` says: Resume at a position, or Play.
 pub fn play_label(watch: &WatchState, video_id: &str, episode: Option<&str>) -> String {
     let resume = watch.get(video_id).and_then(WatchEntry::resume_position);
@@ -387,7 +418,7 @@ pub fn item_from_entry(entry: &WatchEntry) -> PlayItem {
 
 #[cfg(test)]
 mod tests {
-    use super::next_up;
+    use super::{latest_relevant, next_up};
     use crate::addons::Meta;
     use crate::watch::{PlayItem, WatchState};
 
@@ -402,6 +433,23 @@ mod tests {
             ]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn latest_relevant_uses_last_episode_without_history() {
+        let meta = show();
+        assert_eq!(
+            latest_relevant(&meta, &WatchState::default()).unwrap().id,
+            "tt1:2:1"
+        );
+    }
+
+    #[test]
+    fn latest_relevant_uses_resume_or_next_up_progress() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        watch.started(&item("tt1:1:1"));
+        assert_eq!(latest_relevant(&meta, &watch).unwrap().id, "tt1:1:1");
     }
 
     fn item(video_id: &str) -> PlayItem {
