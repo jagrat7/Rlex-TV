@@ -3,46 +3,20 @@
 //! but not change, and can write to one bounded audio named pipe.
 //! Never give it anything else in the installation or profile.
 
-use std::ffi::{OsStr, c_void};
-#[cfg(test)]
-use std::fs;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::windows::{
     ffi::OsStrExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    process::CommandExt,
 };
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::ptr::{addr_of, null, null_mut};
-use std::sync::{
-    Arc, Once,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::{Duration, Instant};
+use std::ptr::{null, null_mut};
 
-use super::remote::CAPACITY;
-use anyhow::{Context as _, ensure};
 use windows_sys::Win32::{
     Foundation::*,
-    Media::Audio::{
-        CALLBACK_EVENT, HWAVEOUT, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveOutClose,
-        waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
-    },
-    Security::{
-        Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            SDDL_REVISION_1,
-        },
-        Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
-        *,
-    },
+    Security::{Authorization::ConvertSidToStringSidW, *},
     Storage::FileSystem::*,
-    System::{
-        Diagnostics::Debug::ReadProcessMemory, IO::*, JobObjects::*, Memory::*, Pipes::*,
-        Threading::*,
-    },
+    System::{Pipes::*, Threading::*},
 };
 
 pub(super) type Pipe = File;
@@ -64,6 +38,7 @@ unsafe fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: not null or invalid, and the caller hands over ownership.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
@@ -136,12 +111,8 @@ fn pair() -> io::Result<(Pipe, Pipe)> {
     Ok((server.into(), client))
 }
 
-/// Creates a bounded, one-way (worker -> parent) named pipe whose security
-/// descriptor grants write access only to `sid` (at Low integrity for the
-/// LPAC AppContainer) and full access to the current user.
-
 mod audio;
 mod launch;
 
-pub(super) use audio::Audio;
-pub(super) use launch::{Frame, Session, inside, pixels, spawn};
+pub(crate) use audio::Audio;
+pub(crate) use launch::{inside, pixels, spawn};

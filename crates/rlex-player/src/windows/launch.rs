@@ -1,42 +1,44 @@
 //! Windows decoder launching and the AppContainer boundary.
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::c_void;
 #[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::fs::File;
 use std::io;
 use std::os::windows::{
-    ffi::OsStrExt,
-    io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    io::{AsRawHandle, OwnedHandle},
     process::CommandExt,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Once};
+use std::sync::Once;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use super::audio::{Audio, audio_pipe, play_audio};
-use super::{check, owned, pair, sid_string, wide};
+#[cfg(test)]
+use super::audio::{PipeEvent, ReadOutcome, read_chunk, wait_for_client};
+#[cfg(test)]
+use super::create_event;
+use super::{Pipe, check, owned, pair, sid_string, wide};
 use crate::remote::CAPACITY;
 use anyhow::{Context as _, ensure};
 use windows_sys::Win32::{
     Foundation::*,
     Security::{
-        Authorization::ConvertSidToStringSidW,
         Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
         *,
     },
-    Storage::FileSystem::*,
-    System::{
-        Diagnostics::Debug::ReadProcessMemory, IO::*, JobObjects::*, Memory::*, Pipes::*,
-        Threading::*,
-    },
+    System::{Diagnostics::Debug::ReadProcessMemory, JobObjects::*, Memory::*, Threading::*},
 };
+#[cfg(test)]
+use windows_sys::Win32::{Storage::FileSystem::*, System::Pipes::*};
 
-use super::Pipe;
-
-pub(super) struct Session {
+pub(crate) struct Session {
     process: OwnedHandle,
     job: OwnedHandle,
     _sid: Sid,
@@ -45,7 +47,8 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn running(&mut self) -> bool {
+    pub(crate) fn running(&mut self) -> bool {
+        // SAFETY: `process` is a live process handle.
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
 }
@@ -59,16 +62,18 @@ impl Drop for Session {
             WaitForSingleObject(self.process.as_raw_handle(), 2000);
         }
         if let Some(thread) = self.audio_thread.take() {
-            let _ = thread.join();
+            thread.join().ok();
         }
     }
 }
 
-pub(super) struct Frame(OwnedHandle);
+pub(crate) struct Frame(OwnedHandle);
 impl Frame {
-    pub(super) unsafe fn copy(&self, into: *mut u8, n: usize) -> bool {
+    pub(crate) unsafe fn copy(&self, into: *mut u8, n: usize) -> bool {
         // Use a kernel copy. A compromised worker can write these bytes at
         // any time. Never create a Rust slice over them.
+        // SAFETY: the caller says `into` holds `n` bytes. The view is checked, read by
+        // the kernel and unmapped here.
         unsafe {
             let view = MapViewOfFile(self.0.as_raw_handle(), FILE_MAP_READ, 0, 0, n);
             if view.Value.is_null() {
@@ -84,6 +89,7 @@ impl Frame {
 struct Sid(PSID, Vec<u16>);
 impl Drop for Sid {
     fn drop(&mut self) {
+        // SAFETY: the SID and the profile name are ours, and are released once.
         unsafe {
             FreeSid(self.0);
             DeleteAppContainerProfile(self.1.as_ptr());
@@ -96,6 +102,7 @@ impl Sid {
         let mut sid = null_mut();
         // One throwaway profile. No capabilities, including network access.
         ensure!(
+            // SAFETY: the names are NUL-terminated and live through the call, which writes `sid`.
             unsafe {
                 CreateAppContainerProfile(
                     name.as_ptr(),
@@ -140,11 +147,12 @@ fn share(files: &[PathBuf]) -> anyhow::Result<()> {
 struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
 impl Drop for Attributes {
     fn drop(&mut self) {
+        // SAFETY: initialised by `InitializeProcThreadAttributeList`, deleted once.
         unsafe { DeleteProcThreadAttributeList(self.0) }
     }
 }
 
-pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame, Audio)> {
+pub(crate) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame, Audio)> {
     let (mut session, control, input, frame, audio, pipe_handle) = launch(None)?;
     let ctrl = audio.0.clone();
     session.audio_thread = Some(
@@ -268,7 +276,7 @@ fn launch(
         startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         let mut info = PROCESS_INFORMATION::default();
         let args = if cfg!(test) {
-            "rlex.exe --exact player::remote::decode --ignored --nocapture"
+            "rlex.exe --exact remote::decode --ignored --nocapture"
         } else {
             "rlex.exe --decode"
         };
@@ -339,11 +347,13 @@ fn launch(
 fn inherited(name: &str) -> anyhow::Result<OwnedHandle> {
     // SAFETY: these handles come from the launcher's explicit handle list.
     let raw = std::env::var(name)?.parse::<usize>()?;
+    // SAFETY: the launcher passed this handle to this process to own.
     Ok(unsafe { owned(raw as HANDLE)? })
 }
 
-pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
+pub(crate) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
     // Verify the token independently before reading any file bytes.
+    // SAFETY: queries this process's own token into locals of the sizes given.
     unsafe {
         let mut token = null_mut();
         check(OpenProcessToken(
@@ -396,8 +406,9 @@ pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
     ))
 }
 
-pub(super) fn pixels() -> anyhow::Result<*mut c_void> {
+pub(crate) fn pixels() -> anyhow::Result<*mut c_void> {
     let frame = inherited("RLEX_PIXELS")?;
+    // SAFETY: a live mapping handle of `CAPACITY` bytes; the view is checked below.
     let view = unsafe { MapViewOfFile(frame.as_raw_handle(), FILE_MAP_WRITE, 0, 0, CAPACITY) };
     ensure!(!view.Value.is_null());
     Ok(view.Value)
@@ -407,6 +418,7 @@ pub(super) fn pixels() -> anyhow::Result<*mut c_void> {
 /// (GENERIC_WRITE + CREATE_ALWAYS, without Rust's extra FileEndOfFileInfo truncation).
 #[cfg(test)]
 fn open_pipe_for_mpv_write(name: &str) -> io::Result<File> {
+    // SAFETY: the name is NUL-terminated and lives through the call.
     let handle = unsafe {
         CreateFileW(
             wide(name).as_ptr(),
@@ -418,6 +430,7 @@ fn open_pipe_for_mpv_write(name: &str) -> io::Result<File> {
             null_mut(),
         )
     };
+    // SAFETY: `handle` was just created and nothing else owns it.
     unsafe { owned(handle).map(File::from) }
 }
 
@@ -428,6 +441,7 @@ fn probe(dir: &Path, port: u16, other_pipe: &str, audio_pipe_name: Option<&str>)
     // Winsock initialization itself can be denied. Rust's socket wrapper
     // asserts that it succeeds, so check it first.
     use windows_sys::Win32::Networking::WinSock::{WSACleanup, WSADATA, WSAStartup};
+    // SAFETY: `WSADATA` is writable for the whole call.
     let initialized = unsafe { WSAStartup(0x202, &mut WSADATA::default()) } == 0;
     let socket = initialized
         && std::net::TcpStream::connect_timeout(
@@ -436,6 +450,7 @@ fn probe(dir: &Path, port: u16, other_pipe: &str, audio_pipe_name: Option<&str>)
         )
         .is_ok();
     if initialized {
+        // SAFETY: balances the successful `WSAStartup` above.
         unsafe {
             WSACleanup();
         }
@@ -478,6 +493,7 @@ fn decoder_cant_reach_files_sockets_or_other_processes() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let other_name = format!(r"\\.\pipe\rlex-other-{:032x}", rand::random::<u128>());
+    // SAFETY: the name is NUL-terminated; the new handle is owned here.
     let _other_server = unsafe {
         owned(CreateNamedPipeW(
             wide(&other_name).as_ptr(),
@@ -496,6 +512,7 @@ fn decoder_cant_reach_files_sockets_or_other_processes() {
     assert_eq!(&outside[..6], &[true; 6]);
     // Recreate a fresh instance for the sandboxed child to try opening.
     drop(_other_server);
+    // SAFETY: the name is NUL-terminated; the new handle is owned here.
     let _other_server = unsafe {
         owned(CreateNamedPipeW(
             wide(&other_name).as_ptr(),
@@ -541,10 +558,12 @@ fn decoder_cant_reach_files_sockets_or_other_processes() {
         }
     });
     assert_eq!(
+        // SAFETY: a live process handle.
         unsafe { WaitForSingleObject(session.process.as_raw_handle(), 15000) },
         WAIT_OBJECT_0
     );
     let mut code = 0;
+    // SAFETY: a live process handle, and `code` is writable.
     unsafe {
         GetExitCodeProcess(session.process.as_raw_handle(), &mut code);
     }
@@ -609,6 +628,7 @@ fn decoder_audio_pipe_blocks_when_full() {
     drop(watchdog);
     assert_eq!(total, 32 * 1024);
     assert_eq!(
+        // SAFETY: a live process handle.
         unsafe { WaitForSingleObject(session.process.as_raw_handle(), 15000) },
         WAIT_OBJECT_0
     );

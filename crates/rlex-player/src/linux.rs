@@ -217,8 +217,8 @@ fn restrict() -> std::io::Result<()> {
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.0.kill().ok();
+        self.0.wait().ok();
     }
 }
 
@@ -228,6 +228,7 @@ fn sound(cmd: &mut Command) -> anyhow::Result<(tempfile::TempDir, Process)> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("sound");
     let name = CString::new(path.as_os_str().as_encoded_bytes())?;
+    // SAFETY: `name` is a C string that outlives the call.
     if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
@@ -265,6 +266,7 @@ impl Session {
 pub(super) struct Frame(File);
 impl Frame {
     pub(super) unsafe fn copy(&self, into: *mut u8, n: usize) -> bool {
+        // SAFETY: the caller says `into` holds `n` bytes.
         unsafe { libc::pread(self.0.as_raw_fd(), into.cast(), n, 0) == n as isize }
     }
 }
@@ -294,9 +296,11 @@ pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame, Audio)> {
     if fd < 0 {
         return Err(std::io::Error::last_os_error().into());
     }
+    // SAFETY: `memfd_create` succeeded, so this descriptor is ours alone.
     let frame = unsafe { File::from_raw_fd(fd) };
     frame.set_len(CAPACITY as u64)?;
     anyhow::ensure!(
+        // SAFETY: seals our own descriptor; no pointers are passed.
         unsafe {
             libc::fcntl(
                 fd,
@@ -309,12 +313,7 @@ pub(super) fn spawn() -> anyhow::Result<(Session, Pipe, Pipe, Frame, Audio)> {
     cmd.args(["--setenv", "RLEX_CHILD", "1"]);
     cmd.args(["--remount-ro", "/", "/rlex"]);
     #[cfg(test)]
-    cmd.args([
-        "--exact",
-        "player::remote::decode",
-        "--ignored",
-        "--nocapture",
-    ]);
+    cmd.args(["--exact", "remote::decode", "--ignored", "--nocapture"]);
     #[cfg(not(test))]
     cmd.arg("--decode");
     cmd.stdin(OwnedFd::from(child_control))
@@ -340,6 +339,7 @@ pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
     // descriptor, so diagnostics never become file requests.
     let input = unsafe { libc::dup(2) };
     if input < 0
+        // SAFETY: duplicates the descriptor just opened over fd 2.
         || !File::open("/rlex").is_ok_and(|file| unsafe { libc::dup2(file.as_raw_fd(), 2) } >= 0)
     {
         std::process::exit(1);
@@ -352,6 +352,7 @@ pub(super) fn inside() -> anyhow::Result<(Pipe, Pipe)> {
 }
 
 pub(super) fn pixels() -> anyhow::Result<*mut std::ffi::c_void> {
+    // SAFETY: maps the sealed memfd the launcher put on fd 1; the result is checked.
     let pixels = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -388,9 +389,11 @@ mod tests {
         // SAFETY: the child only calls _exit.
         let pid = unsafe { libc::fork() };
         if pid == 0 {
+            // SAFETY: `_exit` is async-signal-safe and doesn't return.
             unsafe { libc::_exit(0) }
         }
         if pid > 0 {
+            // SAFETY: waits for our own child; a null status is allowed.
             unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
         }
         let write = fs::write(dir.join("created"), b"probe").is_ok();
@@ -430,12 +433,7 @@ mod tests {
                 cmd
             };
             let status = cmd
-                .args([
-                    "--exact",
-                    "player::linux::tests::probe",
-                    "--ignored",
-                    "--nocapture",
-                ])
+                .args(["--exact", "linux::tests::probe", "--ignored", "--nocapture"])
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(if restricted { 0 } else { 42 }));

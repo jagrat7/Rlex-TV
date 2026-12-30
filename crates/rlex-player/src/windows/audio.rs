@@ -1,10 +1,9 @@
 //! Windows audio for an isolated decoder: one bounded named pipe, paced by
 //! waveOut so a compromised worker cannot write anywhere else.
 
-use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::ptr::{null, null_mut};
+use std::ptr::{addr_of, null_mut};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -19,10 +18,12 @@ use windows_sys::Win32::{
         CALLBACK_EVENT, HWAVEOUT, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveOutClose,
         waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
     },
-    Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    Security::{
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        *,
     },
-    System::{IO::*, Pipes::*},
+    Storage::FileSystem::*,
+    System::{IO::*, Pipes::*, Threading::*},
 };
 
 // 48 kHz, stereo, signed 16-bit PCM = 192,000 bytes/s (192 bytes/ms).
@@ -31,9 +32,11 @@ const AUDIO_CHUNK: usize = 3_840; // 20 ms per waveOut buffer (4-byte aligned).
 const AUDIO_BUFFERS: usize = 4; // 80 ms queued across 4 buffers to avoid gaps.
 const AUDIO_PIPE_BUFFER: u32 = 4_096; // ~21 ms kernel pipe buffer for real-time pacing.
 
-pub(super) fn audio_pipe(sid: &str) -> anyhow::Result<(String, OwnedHandle)> {
+/// Creates a bounded, one-way (worker -> parent) named pipe whose security
+/// descriptor grants write access only to `sid` (at Low integrity for the
+/// LPAC AppContainer) and full access to the current user.
+pub(super) fn audio_pipe(worker: &str) -> anyhow::Result<(String, OwnedHandle)> {
     let owner = current_user_sid().context("Query current user SID")?;
-    let worker = sid.string().context("Format worker AppContainer SID")?;
     // 0x00120196 = FILE_GENERIC_WRITE (0x00120116) | FILE_READ_ATTRIBUTES (0x00000080).
     // Windows requires FILE_READ_ATTRIBUTES when a client opens a named pipe for writing,
     // while PIPE_ACCESS_INBOUND and omitting FILE_READ_DATA keep the pipe strictly write-only.
@@ -70,8 +73,8 @@ pub(super) fn audio_pipe(sid: &str) -> anyhow::Result<(String, OwnedHandle)> {
     }
 }
 
-struct AudioControl {
-    stop: AtomicBool,
+pub(super) struct AudioControl {
+    pub(super) stop: AtomicBool,
     paused: AtomicBool,
     reset: AtomicBool,
     event: OwnedHandle,
@@ -87,7 +90,7 @@ impl AudioControl {
         })
     }
 
-    fn wake(&self) {
+    pub(super) fn wake(&self) {
         // SAFETY: event is a live manual-reset Win32 event handle.
         unsafe {
             SetEvent(self.event.as_raw_handle());
@@ -96,14 +99,14 @@ impl AudioControl {
 }
 
 #[derive(Clone)]
-pub(super) struct Audio(Arc<AudioControl>);
+pub(crate) struct Audio(pub(super) Arc<AudioControl>);
 
 impl Audio {
     pub(super) fn new() -> io::Result<Self> {
         Ok(Self(Arc::new(AudioControl::new()?)))
     }
 
-    pub(super) fn set_paused(&self, paused: bool) {
+    pub(crate) fn set_paused(&self, paused: bool) {
         self.0.paused.store(paused, Ordering::SeqCst);
         if paused {
             self.0.reset.store(true, Ordering::SeqCst);
@@ -111,7 +114,7 @@ impl Audio {
         self.0.wake();
     }
 
-    pub(super) fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.0.reset.store(true, Ordering::SeqCst);
         self.0.wake();
     }
@@ -184,6 +187,7 @@ fn cancel_io(pipe: HANDLE, ov: &OVERLAPPED) {
 fn drain_pipe(pipe: HANDLE, io_event: HANDLE) {
     let mut scratch = [0u8; 4096];
     let mut avail = 0u32;
+    // SAFETY: a live pipe handle; only the byte count is written, to `avail`.
     while unsafe { PeekNamedPipe(pipe, null_mut(), 0, null_mut(), &mut avail, null_mut()) } != 0
         && avail > 0
     {
@@ -193,13 +197,17 @@ fn drain_pipe(pipe: HANDLE, io_event: HANDLE) {
             ..Default::default()
         };
         let mut got = 0u32;
+        // SAFETY: a live event handle.
         unsafe {
             ResetEvent(io_event);
         }
+        // SAFETY: `scratch` holds `to_read` bytes, and it and `ov` outlive the read,
+        // which is waited for below.
         let ok = unsafe { ReadFile(pipe, scratch.as_mut_ptr(), to_read, &mut got, &mut ov) };
         if ok == 0 {
             let err = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
             if err == ERROR_IO_PENDING {
+                // SAFETY: `ov` belongs to this operation and lives until it has finished.
                 if unsafe { GetOverlappedResult(pipe, &ov, &mut got, 1) } == 0 {
                     break;
                 }
@@ -213,20 +221,22 @@ fn drain_pipe(pipe: HANDLE, io_event: HANDLE) {
     }
 }
 
-enum PipeEvent {
+pub(super) enum PipeEvent {
     Connected,
     Stopped,
     Failed,
 }
 
-fn wait_for_client(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl) -> PipeEvent {
+pub(super) fn wait_for_client(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl) -> PipeEvent {
     let mut ov = OVERLAPPED {
         hEvent: io_event,
         ..Default::default()
     };
+    // SAFETY: a live event handle.
     unsafe {
         ResetEvent(io_event);
     }
+    // SAFETY: `ov` lives until the connection completes or is cancelled.
     if unsafe { ConnectNamedPipe(pipe, &mut ov) } != 0 {
         return PipeEvent::Connected;
     }
@@ -243,8 +253,10 @@ fn wait_for_client(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl) -> PipeE
             cancel_io(pipe, &ov);
             return PipeEvent::Stopped;
         }
+        // SAFETY: every handle in `handles` is a live event for the whole wait.
         let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
         if wait == WAIT_OBJECT_0 {
+            // SAFETY: a live event handle.
             unsafe {
                 ResetEvent(ctrl.event.as_raw_handle());
             }
@@ -256,6 +268,7 @@ fn wait_for_client(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl) -> PipeE
         }
         if wait == WAIT_OBJECT_0 + 1 {
             let mut ignored = 0u32;
+            // SAFETY: `ov` belongs to this operation and lives until it has finished.
             if unsafe { GetOverlappedResult(pipe, &ov, &mut ignored, 0) } != 0 {
                 return PipeEvent::Connected;
             }
@@ -266,21 +279,29 @@ fn wait_for_client(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl) -> PipeE
     }
 }
 
-enum ReadOutcome {
+pub(super) enum ReadOutcome {
     Data(usize),
     Control,
     Disconnected,
 }
 
-fn read_chunk(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl, buf: &mut [u8]) -> ReadOutcome {
+pub(super) fn read_chunk(
+    pipe: HANDLE,
+    io_event: HANDLE,
+    ctrl: &AudioControl,
+    buf: &mut [u8],
+) -> ReadOutcome {
     let mut ov = OVERLAPPED {
         hEvent: io_event,
         ..Default::default()
     };
+    // SAFETY: a live event handle.
     unsafe {
         ResetEvent(io_event);
     }
     let mut got = 0u32;
+    // SAFETY: `buf` and `ov` outlive the read: a pending one is waited for or
+    // cancelled before this returns.
     if unsafe { ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, &mut got, &mut ov) } != 0 {
         return if got == 0 {
             ReadOutcome::Disconnected
@@ -293,12 +314,14 @@ fn read_chunk(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl, buf: &mut [u8
         return ReadOutcome::Disconnected;
     }
     let handles = [ctrl.event.as_raw_handle(), io_event];
+    // SAFETY: every handle in `handles` is a live event for the whole wait.
     let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
     if wait == WAIT_OBJECT_0 {
         cancel_io(pipe, &ov);
         return ReadOutcome::Control;
     }
     if wait == WAIT_OBJECT_0 + 1
+        // SAFETY: `ov` belongs to this operation and lives until it has finished.
         && unsafe { GetOverlappedResult(pipe, &ov, &mut got, 0) } != 0
         && got > 0
     {
@@ -310,6 +333,7 @@ fn read_chunk(pipe: HANDLE, io_event: HANDLE, ctrl: &AudioControl, buf: &mut [u8
 
 pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
     // Keep the audio pump responsive even under heavy software video rendering.
+    // SAFETY: raises the priority of this thread only.
     unsafe {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
@@ -329,6 +353,7 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
         cbSize: 0,
     };
     let mut device: HWAVEOUT = null_mut();
+    // SAFETY: `format` and the event outlive the call; `device` receives the handle.
     let mut opened = unsafe {
         waveOutOpen(
             &mut device,
@@ -357,6 +382,7 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
         let mut paced_bytes = 0usize;
 
         'stream: loop {
+            // SAFETY: a live event handle.
             unsafe {
                 ResetEvent(ctrl.event.as_raw_handle());
             }
@@ -377,6 +403,7 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
             }
             if paused {
                 let handles = [ctrl.event.as_raw_handle()];
+                // SAFETY: every handle in `handles` is a live event for the whole wait.
                 unsafe {
                     WaitForMultipleObjects(1, handles.as_ptr(), 0, INFINITE);
                 }
@@ -400,6 +427,7 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
                         if let Some(wait) = target.checked_sub(paced_at.elapsed()) {
                             let ms = wait.as_millis().min(50) as u32;
                             let handles = [ctrl.event.as_raw_handle()];
+                            // SAFETY: every handle in `handles` is a live event for the whole wait.
                             unsafe {
                                 WaitForMultipleObjects(1, handles.as_ptr(), 0, ms);
                             }
@@ -414,6 +442,7 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
             reclaim_slots(device, &mut slots);
             let Some(slot_idx) = slots.iter().position(|s| !s.in_flight) else {
                 let handles = [ctrl.event.as_raw_handle(), wave_event.as_raw_handle()];
+                // SAFETY: every handle in `handles` is a live event for the whole wait.
                 unsafe {
                     WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
                 }
@@ -465,6 +494,8 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
                     dwBufferLength: aligned as u32,
                     ..Default::default()
                 };
+                // SAFETY: the header points at `slot.data`, and both are boxed, so they stay
+                // put until the buffer is unprepared.
                 let ok = unsafe {
                     waveOutPrepareHeader(device, slot.header.as_mut(), size_of::<WAVEHDR>() as u32)
                         == 0
@@ -476,6 +507,7 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
                 } else {
                     log::warn!("Windows audio output rejected PCM; continuing without sound");
                     reset_device(device, &mut slots);
+                    // SAFETY: `device` is open, and every buffer on it was just reclaimed.
                     unsafe {
                         waveOutClose(device);
                     }
@@ -490,12 +522,14 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
             }
         }
 
+        // SAFETY: a live pipe handle that this thread owns.
         unsafe {
             DisconnectNamedPipe(pipe.as_raw_handle());
         }
         // Prevent a hostile worker from spinning the audio thread with empty connects.
         if !received_any && !ctrl.stop.load(Ordering::SeqCst) {
             let handles = [ctrl.event.as_raw_handle()];
+            // SAFETY: every handle in `handles` is a live event for the whole wait.
             unsafe {
                 WaitForMultipleObjects(1, handles.as_ptr(), 0, 5);
             }
@@ -504,12 +538,13 @@ pub(super) fn play_audio(pipe: OwnedHandle, ctrl: Arc<AudioControl>) {
 
     if opened {
         reset_device(device, &mut slots);
+        // SAFETY: `device` is open, and every buffer on it was just reclaimed.
         unsafe {
             waveOutClose(device);
         }
     }
+    // SAFETY: a live pipe handle that this thread owns.
     unsafe {
         DisconnectNamedPipe(pipe.as_raw_handle());
     }
 }
-
