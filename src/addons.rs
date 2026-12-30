@@ -172,6 +172,8 @@ pub struct Meta {
     pub runtime: Option<String>,
     #[serde(default, deserialize_with = "lenient_strings")]
     pub genres: Vec<String>,
+    #[serde(default, deserialize_with = "lenient_strings")]
+    pub country: Vec<String>,
     /// Cinemeta lists send `genre`, its metadata sends both.
     #[serde(default, deserialize_with = "lenient_strings")]
     pub genre: Vec<String>,
