@@ -5,8 +5,11 @@
 
 pub mod cast;
 pub mod episode_ratings;
+pub mod match_dialog;
 pub mod ratings;
 pub mod sources;
+#[cfg(test)]
+mod tests;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,6 +26,7 @@ use crate::app::theme::{float_shadow, motion, space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, icons};
 use episode_ratings::{EpisodeScores, EpisodesTab};
+use match_dialog::MatchDialog;
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
 use rlex_core::state::StreamResults;
@@ -49,6 +53,8 @@ pub struct Detail {
     pub scores: Option<EpisodeScores>,
     /// The season unfolded in a long show's scores.
     pub expanded_season: Option<u32>,
+    /// Find match or Fix match, over the sheet.
+    pub match_dialog: MatchDialog,
     /// Who is in it, once asked for.
     pub cast: Option<Load<Vec<Person>>>,
     /// Popular titles sharing the first genre, once asked for.
@@ -124,6 +130,7 @@ impl App {
             tab: EpisodesTab::default(),
             scores: None,
             expanded_season: None,
+            match_dialog: MatchDialog::default(),
             cast: None,
             similar: None,
             preselect: None,
@@ -312,7 +319,7 @@ impl App {
 /// The sheet: a panel over a dimmed, blurred page.
 pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
     let th = t();
-    let [window_w, _] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
+    let [window_w, window_h] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
     let width = (window_w - 96.0).clamp(720.0, 1100.0);
     let scale = cx.env().scale;
 
@@ -398,6 +405,7 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
         .backdrop_blur(10.0)
         .transition(Transition::opacity())
         .child(panel)
+        .children(match_dialog::dialog(s, d, window_h, scale))
 }
 
 /// The title under its artwork: logo or name, scores, facts, the story,

@@ -7,6 +7,7 @@ use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::app::detail::Detail;
 use crate::app::detail::episode_ratings::{EpisodesTab, heatmap, tabs};
+use crate::app::detail::match_dialog;
 use crate::app::format::{
     fmt_bytes, fmt_clock, fmt_date, fmt_minutes, fmt_time_left, runtime_minutes,
 };
@@ -328,13 +329,18 @@ fn episode_row(
 /// A movie's sources, folded out under the hero.
 pub fn movie_sources(s: &App, d: &Detail, meta: &Meta) -> El {
     let files = s.core.local_files(&meta.id, None);
-    col().w_full().pt(16.0).child(sources_section(
-        s,
-        d,
-        &files,
-        Some(&meta.id),
-        play_item(&d.target, None),
-    ))
+    col()
+        .w_full()
+        .pt(16.0)
+        .gap(12.0)
+        .children(match_dialog::button(s, d))
+        .child(sources_section(
+            s,
+            d,
+            &files,
+            Some(&meta.id),
+            play_item(&d.target, None),
+        ))
 }
 
 /// A title that matched nothing online: its own files, and nothing else.
@@ -348,6 +354,7 @@ pub fn local_body(s: &App, d: &Detail) -> El {
     if d.target.is_local() {
         out = out.child(muted("This title didn't match anything online, so there are no details or streams. Its files are below."));
     }
+    out = out.children(match_dialog::button(s, d));
     if videos.is_empty() {
         return out.child(muted("No files found for this title."));
     }
