@@ -8,6 +8,7 @@
 //! carries what it does instead of a closure.
 
 mod bg;
+mod cache;
 mod computers;
 mod detail;
 mod dev;
@@ -303,6 +304,7 @@ impl App {
             rune::TextEdit::new(self.core.settings.omdb_api_key.clone().unwrap_or_default());
         self.sync_home();
         if in_window {
+            self.start_cache();
             // Torrents left from last time resume downloading.
             if crate::torrent::has_saved_torrents() {
                 drop(self.start_engine());
@@ -449,6 +451,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.search.land();
     changed |= s.toasts.tick(clock, tx);
     changed |= s.refresh_downloads(clock, tx);
+    s.poll_cache(clock, tx);
     s.refresh_computers(clock, tx);
     s.look_for_computers(clock, tx);
     changed |= s.tick_player(clock, tx);

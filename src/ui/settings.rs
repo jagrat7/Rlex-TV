@@ -15,6 +15,7 @@ use crate::ratings::{KEY_URL, Ratings, built_in_key};
 
 /// What's typed into Settings, and how the last try went.
 pub struct Form {
+    pub cache: super::cache::Form,
     pub source_url: TextEdit,
     adding: bool,
     add_error: Option<String>,
@@ -28,6 +29,7 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
+            cache: Default::default(),
             source_url: TextEdit::new(""),
             adding: false,
             add_error: None,
@@ -133,13 +135,14 @@ pub fn page(s: &App, _: &mut Cx<App>) -> El {
             .child(folders(s))
             .child(computers::settings(s))
             .child(sources(s))
+            .child(super::cache::settings(s))
             .child(ratings(s))
             .child(section(
                 "Downloads",
                 col()
                     .gap(6.0)
                     .child(muted(
-                        "Torrent streams are saved to this folder while they play.",
+                        "With the stream cache off, torrent streams are saved here.",
                     ))
                     .child(
                         text(
