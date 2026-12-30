@@ -190,12 +190,29 @@ Results from several sources are merged and deduplicated. A stream with an `info
 through the torrent engine; a stream with a `url` (for example, from a debrid addon) plays
 directly. Addons with catalogs also get rows on the home page.
 
+## Stream cache
+
+In **Settings → Stream cache**, choose a whole number of GB (10 by default) and
+select **Enable cache**. Rlex reuses verified pieces when you play the same torrent
+file again, including after a restart. Direct URLs and library files bypass the cache.
+Existing downloads stay in place.
+
+**Pin stream** in the player or **Pin** in Settings keeps that file’s cached pieces
+outside the limit. Pinning a partial stream preserves what you have. It doesn't
+download the rest. **Unpin** makes pieces eligible for eviction again.
+
+Rlex trims the least recently played files first, starting with their oldest pieces.
+An active torrent can temporarily exceed the limit. Once playback ends, even a
+large file can keep its newest pieces. Disabling the cache preserves its contents
+and sends future torrent streams to Downloads.
+
 ## Where things are kept
 
 | What | Where |
 | --- | --- |
 | Settings, sources, other computers, library index, watch history | `~/.local/share/rlex/*.json` |
 | Torrent session (resumes on launch) | `~/.local/share/rlex/torrents/` |
+| Stream cache and pins | `~/.local/share/rlex/stream-cache/` |
 | Downloads | `~/Downloads/Rlex/` |
 
 For building from source, testing, and publishing releases, see

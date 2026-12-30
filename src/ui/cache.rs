@@ -53,6 +53,10 @@ impl App {
             self.settings.cache.next = 0.;
             return;
         }
+        // One refresh on entry. Keep watching only while playback is winding down.
+        if self.settings.cache.next > 0. && !self.settings.cache.items.iter().any(|i| i.active) {
+            return;
+        }
         if clock >= self.settings.cache.next && !self.settings.cache.pending {
             self.settings.cache.next = clock + 3.;
             self.refresh_cache(None);

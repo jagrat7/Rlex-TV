@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, ensure};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
@@ -82,6 +82,8 @@ impl Cache {
         ensure!(valid_key(&key), "Invalid cache key");
         let mut state = self.state.lock().unwrap();
         ensure!(!state.active.contains(&key), "This stream is already open");
+        fs::create_dir_all(&self.root)?;
+        ensure!(self.root.symlink_metadata()?.is_dir(), "Invalid cache root");
         let dir = self.root.join(&key);
         fs::create_dir_all(&dir)?;
         ensure!(dir.symlink_metadata()?.is_dir(), "Invalid cache directory");
@@ -121,6 +123,7 @@ impl Cache {
         if !self.root.try_exists()? {
             return Ok(vec![]);
         }
+        ensure!(self.root.symlink_metadata()?.is_dir(), "Invalid cache root");
         let mut entries = vec![];
         let mut total = 0u64;
         for entry in fs::read_dir(&self.root)? {
@@ -224,41 +227,48 @@ impl StorageFactory for Pieces {
         self.clone().boxed()
     }
     fn create(&self, _: &ManagedTorrentShared, metadata: &TorrentMetadata) -> Result<Storage> {
-        let mut last = None;
+        let mut present = std::collections::BTreeSet::new();
         for file in fs::read_dir(&self.0)? {
-            let path = file?.path();
+            let file = file?;
+            let path = file.path();
             if is_piece(&path) {
-                last = last.max(
-                    path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .and_then(|s| s.parse::<u64>().ok()),
-                );
+                ensure!(file.file_type()?.is_file(), "Invalid cache piece");
+                if let Some(index) = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    present.insert(index);
+                }
             }
         }
         Ok(Storage {
+            open: RwLock::new(true),
             dir: self.0.clone(),
-            offsets: metadata
+            // Don't scan empty episodes preceding the selected file in a pack.
+            files: metadata
                 .file_infos
                 .iter()
-                .map(|f| f.offset_in_torrent)
+                .map(|f| {
+                    let last = present.range(f.piece_range.clone()).next_back().copied();
+                    (f.offset_in_torrent, last.map(u64::from))
+                })
                 .collect(),
             length: metadata.info.lengths().default_piece_length() as u64,
-            last,
         })
     }
 }
 
-#[derive(Clone)]
 struct Storage {
+    open: RwLock<bool>,
     dir: PathBuf,
-    offsets: Arc<[u64]>,
+    files: Arc<[(u64, Option<u64>)]>,
     length: u64,
-    last: Option<u64>,
 }
 
 impl Storage {
     fn position(&self, file: usize, offset: u64) -> Result<(u64, u64, PathBuf)> {
-        let absolute = self.offsets.get(file).context("Invalid torrent file")? + offset;
+        let absolute = self.files.get(file).context("Invalid torrent file")?.0 + offset;
         let piece = absolute / self.length;
         Ok((
             piece,
@@ -282,9 +292,19 @@ impl TorrentStorage for Storage {
         Ok(())
     }
     fn take(&self) -> Result<Box<dyn TorrentStorage>> {
-        Ok(Box::new(self.clone()))
+        let mut open = self.open.write().unwrap();
+        ensure!(*open, "Storage already transferred");
+        *open = false;
+        Ok(Box::new(Self {
+            open: RwLock::new(true),
+            dir: self.dir.clone(),
+            files: self.files.clone(),
+            length: self.length,
+        }))
     }
     fn pread_exact(&self, file: usize, offset: u64, mut buf: &mut [u8]) -> Result<()> {
+        let open = self.open.read().unwrap();
+        ensure!(*open, "Storage closed");
         let (piece, pos, path) = self.position(file, offset)?;
         ensure!(pos + buf.len() as u64 <= self.length, "Read spans pieces");
         // librqbit stops checking a file at the first I/O error. Emulate
@@ -300,7 +320,9 @@ impl TorrentStorage for Storage {
                     buf = &mut buf[n..];
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && Some(piece) <= self.last => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && Some(piece) <= self.files[file].1 => {}
             Err(e) => return Err(e.into()),
         }
         buf.fill(0);
@@ -308,6 +330,8 @@ impl TorrentStorage for Storage {
     }
 
     fn pwrite_all(&self, file: usize, offset: u64, buf: &[u8]) -> Result<()> {
+        let open = self.open.read().unwrap();
+        ensure!(*open, "Storage closed");
         let (_, pos, path) = self.position(file, offset)?;
         ensure!(pos + buf.len() as u64 <= self.length, "Write spans pieces");
         let mut f = File::options()
@@ -350,7 +374,7 @@ impl Drop for Playback {
         let lease = self.lease.take();
         crate::runtime::get().spawn(async move {
             session.stop().await;
-            drop(lease);
+            let _ = tokio::task::spawn_blocking(move || drop(lease)).await;
         });
     }
 }
@@ -565,9 +589,9 @@ mod tests {
         let lease = cache.acquire(key.clone(), "episode.mkv", &torrent.as_bytes()?)?;
         let storage = Storage {
             dir: root.join(&key),
-            offsets: Arc::from([0]),
+            open: RwLock::new(true),
+            files: Arc::from([(0, None)]),
             length: N as u64,
-            last: None,
         };
         storage.pwrite_all(0, 0, &vec![1; N])?;
         stamp(&storage.dir.join("0.piece"), 1)?;
