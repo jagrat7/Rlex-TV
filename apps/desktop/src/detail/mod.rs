@@ -4,6 +4,7 @@
 //! goes back. "More like this" opens another sheet on top.
 
 pub mod cast;
+pub mod episode_ratings;
 pub mod ratings;
 pub mod sources;
 
@@ -21,6 +22,7 @@ use crate::app::ratings::badges;
 use crate::app::theme::{float_shadow, motion, space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, icons};
+use episode_ratings::{EpisodeScores, EpisodesTab};
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
 use rlex_core::state::StreamResults;
@@ -41,6 +43,12 @@ pub struct Detail {
     pub streams: Option<(String, Load<StreamResults>)>,
     /// Whether a movie's source list is folded out.
     pub show_sources: bool,
+    /// A series' episodes as a list, or their scores.
+    pub tab: EpisodesTab,
+    /// Its episodes' scores, once they've come.
+    pub scores: Option<EpisodeScores>,
+    /// The season unfolded in a long show's scores.
+    pub expanded_season: Option<u32>,
     /// Who is in it, once asked for.
     pub cast: Option<Load<Vec<Person>>>,
     /// Popular titles sharing the first genre, once asked for.
@@ -113,6 +121,9 @@ impl App {
             episode: None,
             streams: None,
             show_sources: false,
+            tab: EpisodesTab::default(),
+            scores: None,
+            expanded_season: None,
             cast: None,
             similar: None,
             preselect: None,
@@ -141,7 +152,9 @@ impl App {
         let season = relevant
             .and_then(|v| v.season)
             .or_else(|| series.then(|| meta.seasons().first().copied()).flatten());
-        if !series {
+        if series {
+            self.load_episode_scores(id, &meta);
+        } else {
             self.load_streams(id, meta.id.clone());
         }
         self.load_ratings(&meta.id);
@@ -316,7 +329,8 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
                 .px(space::PAGE)
                 .pt(8.0)
                 .pb(8.0)
-                .child(body(s, d, scale)),
+                // Inside the panel's border and the page margins.
+                .child(body(s, d, width - 2.0 * space::PAGE - 2.0, scale)),
         );
     // Under the episodes, so they stay where Play left off.
     if let Some(cast) = cast::section(s, d, scale) {
@@ -593,7 +607,7 @@ fn actions(s: &App, d: &Detail) -> El {
     out
 }
 
-fn body(s: &App, d: &Detail, scale: f32) -> El {
+fn body(s: &App, d: &Detail, width: f32, scale: f32) -> El {
     match &d.info {
         Info::Loading => col()
             .w_full()
@@ -606,7 +620,7 @@ fn body(s: &App, d: &Detail, scale: f32) -> El {
         Info::Failed(err) => error_text(format!("Couldn't load details: {err}")),
         Info::Local => crate::app::sources::local_body(s, d),
         Info::Ready(meta) if meta.kind == "series" => {
-            crate::app::sources::episodes(s, d, meta, scale)
+            crate::app::sources::episodes(s, d, meta, width, scale)
         }
         Info::Ready(meta) => match d.show_sources {
             true => crate::app::sources::movie_sources(s, d, meta),

@@ -6,6 +6,7 @@
 use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::app::detail::Detail;
+use crate::app::detail::episode_ratings::{EpisodesTab, heatmap, tabs};
 use crate::app::format::{
     fmt_bytes, fmt_clock, fmt_date, fmt_minutes, fmt_time_left, runtime_minutes,
 };
@@ -22,7 +23,9 @@ use rlex_core::library::LocalFile;
 use rlex_core::state::{FoundStream, StreamResults};
 use rlex_core::watch::PlayItem;
 
-pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
+pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El {
+    let rated = d.scores.as_ref().is_some_and(|scores| scores.covers(meta));
+    let ratings = rated && d.tab == EpisodesTab::Ratings;
     let seasons = meta.seasons();
     let season = d.season.or_else(|| seasons.first().copied());
     let next = next_up(meta, &s.core.watch).map(|v| v.id.clone());
@@ -45,6 +48,7 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
         picker = picker.child(season_pill(d.id, Some(n), !local && season == Some(n)));
     }
     let list = match season {
+        _ if ratings => heatmap(s, d, meta, width),
         _ if local => local_body(s, d),
         None => muted("No episodes listed yet."),
         Some(n) => col().key(format!("season-{n}")).w_full().gap(4.0).children(
@@ -60,19 +64,24 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
             }),
         ),
     };
+    let mut header = row()
+        .gap(24.0)
+        .center_y()
+        .flex_wrap()
+        .child(heading("Episodes"));
+    if rated {
+        header = header.child(tabs(d.id, d.tab));
+    }
+    // The heatmap shows every season at once.
+    if !ratings {
+        header = header.child(picker);
+    }
     col()
         .key("episodes")
         .w_full()
         .gap(16.0)
         .pt(12.0)
-        .child(
-            row()
-                .gap(24.0)
-                .center_y()
-                .flex_wrap()
-                .child(heading("Episodes"))
-                .child(picker),
-        )
+        .child(header)
         .child(list)
 }
 
@@ -141,7 +150,8 @@ fn episode_row(
         (Some(total), None) => Some(fmt_minutes(((total / 60.0).round() as u32).max(1))),
         (None, _) => runtime.map(fmt_minutes),
     };
-    let subtitle = dotted([video.released.as_deref().map(fmt_date), length]);
+    let rating = d.score(&video.id).map(|score| format!("★ {score:.1}"));
+    let subtitle = dotted([video.released.as_deref().map(fmt_date), length, rating]);
 
     let (w, h) = (176.0, 99.0);
     let mut thumb = el()
