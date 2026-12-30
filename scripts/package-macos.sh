@@ -9,7 +9,7 @@ contents="$app/Contents"
 icons="$work/Rlex.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons" dist
 install -m 755 target/release/rlex "$contents/MacOS/rlex"
-lipo -verify_arch arm64 "$contents/MacOS/rlex"
+lipo "$contents/MacOS/rlex" -verify_arch arm64
 for size in 16 32 128 256 512; do
   cp "assets/logo/rlex-$size.png" "$icons/icon_${size}x${size}.png"
   cp "assets/logo/rlex-$((size * 2)).png" "$icons/icon_${size}x${size}@2x.png"
