@@ -10,6 +10,7 @@
 //! and waits in `poll` for network answers, so what it shows is what a
 //! window would a moment after launch.
 
+use crate::app::settings::SettingsTab;
 use crate::app::{App, DetailTarget, Page, play};
 
 /// A scene: its name, and what it does to the state a launch starts with.
@@ -20,7 +21,7 @@ pub const SCENES: &[Scene] = &[
     ("library", |s| s.nav.page = Page::Library),
     ("downloads", |s| {
         s.nav.page = Page::Settings;
-        s.downloads.reveal = true;
+        s.settings.tab = SettingsTab::Downloads;
     }),
     ("settings", |s| s.nav.page = Page::Settings),
     ("search", |s| {
@@ -43,7 +44,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("remove", |s| {
         s.nav.page = Page::Settings;
-        s.downloads.reveal = true;
+        s.settings.tab = SettingsTab::Downloads;
         s.downloads.confirm = Some((0, "Big Buck Bunny".into()));
     }),
     ("player", |s| {

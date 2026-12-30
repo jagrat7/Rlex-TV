@@ -4,21 +4,78 @@
 pub mod cache;
 pub mod computers;
 pub mod downloads;
+#[cfg(test)]
+mod tests;
 
-use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::TextInput;
+use rune::{Cursor, Cx, El, Icon, TextEdit, Tx, col, el, icon, row, text};
+use rune_kit::{Switch, TextInput};
 
 use crate::app::ratings::badges;
 use crate::app::theme::{space, t, ty};
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{
-    Button, Size, Tone, Variant, busy, error_text, muted, page_title, ruled, section, tag,
+    Button, Size, Tone, Variant, busy, error_text, muted, page_title, ruled, section, setting_row,
+    tag,
 };
 use crate::app::{App, Page, icons, scroller};
 use rlex_core::ratings::{KEY_URL, Ratings, built_in_key};
 
+/// From this window width the tabs are a rail beside the pane; under it, a strip above.
+const RAIL_FROM: f32 = 800.0;
+
+/// The panes Settings is split into, one showing at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    Library,
+    Playback,
+    Sources,
+    Computers,
+    Downloads,
+    Ratings,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 6] = [
+        Self::Library,
+        Self::Playback,
+        Self::Sources,
+        Self::Computers,
+        Self::Downloads,
+        Self::Ratings,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Library",
+            Self::Playback => "Playback",
+            Self::Sources => "Sources",
+            Self::Computers => "Computers",
+            Self::Downloads => "Downloads",
+            Self::Ratings => "Ratings",
+        }
+    }
+
+    fn icon(self) -> &'static Icon {
+        match self {
+            Self::Library => &icons::FOLDER,
+            Self::Playback => &icons::PLAY,
+            Self::Sources => &icons::GLOBE,
+            Self::Computers => &icons::MONITOR,
+            Self::Downloads => &icons::DOWNLOAD,
+            Self::Ratings => &icons::SPARKLES,
+        }
+    }
+
+    /// The key of the tab's item in the rail or strip.
+    fn key(self) -> String {
+        format!("settings-tab-{}", self.label())
+    }
+}
+
 /// What's typed into Settings, and how the last try went.
 pub struct Form {
+    pub tab: SettingsTab,
     pub cache: crate::app::cache::Form,
     pub source_url: TextEdit,
     adding: bool,
@@ -33,6 +90,7 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
+            tab: SettingsTab::default(),
             cache: Default::default(),
             source_url: TextEdit::new(""),
             adding: false,
@@ -46,6 +104,12 @@ impl Default for Form {
 }
 
 impl App {
+    /// Shows `tab` from its top. Going to the Settings page is the caller's job.
+    pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab, tx: &mut Tx) {
+        self.settings.tab = tab;
+        tx.scroll_to_instant(Page::Settings.key(), 0.0, 0.0);
+    }
+
     fn add_source(&mut self) {
         let url = self.settings.source_url.text.trim().to_string();
         if url.is_empty() || self.settings.adding {
@@ -123,90 +187,129 @@ impl App {
     }
 }
 
-pub fn page(s: &App, _: &mut Cx<App>) -> El {
+pub fn page(s: &App, cx: &mut Cx<App>) -> El {
+    let pane = col().key("settings-pane").w_full().max_w(720.0);
+    let pane = pane.child(match s.settings.tab {
+        SettingsTab::Library => folders(s),
+        SettingsTab::Playback => playback(s),
+        SettingsTab::Sources => sources(s),
+        SettingsTab::Computers => computers::settings(s),
+        SettingsTab::Downloads => downloads::settings(s),
+        SettingsTab::Ratings => ratings(s),
+    });
+    let tabs = SettingsTab::ALL.map(|tab| tab_item(tab, tab == s.settings.tab));
+    let body = if cx.window_width() >= RAIL_FROM {
+        let rail = col()
+            .key("settings-rail")
+            .w(208.0)
+            .gap(2.0)
+            .role("tablist")
+            .sticky_top(BAR_H + 28.0)
+            .children(tabs);
+        row()
+            .w_full()
+            .items_start()
+            .gap(40.0)
+            .child(rail)
+            .child(pane.grow(1.0).shrink())
+    } else {
+        let strip = row()
+            .key("settings-strip")
+            .w_full()
+            .flex_wrap()
+            .gap(4.0)
+            .role("tablist")
+            .children(tabs);
+        col().w_full().gap(24.0).child(strip).child(pane)
+    };
     scroller(
         s,
         Page::Settings,
-        col()
-            .key("settings")
-            .w_full()
-            .max_w(840.0)
-            .px(space::PAGE)
-            .pt(BAR_H + 28.0)
-            .pb(64.0)
-            .gap(space::SECTION)
-            .child(page_title("Settings"))
-            .child(quick_play(s))
-            .child(folders(s))
-            .child(computers::settings(s))
-            .child(sources(s))
-            .child(crate::app::cache::settings(s))
-            .child(ratings(s))
-            .child(section(
-                "Downloads",
-                col()
-                    .gap(6.0)
-                    .child(muted(
-                        "With the stream cache off, torrent streams are saved here.",
-                    ))
-                    .child(
-                        text(
-                            s.core
-                                .settings
-                                .download_dir()
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                        .font(ty::MONO)
-                        .color(t().text)
-                        .selectable(true)
-                        .wrap(),
-                    )
-                    .child(downloads::transfers(s).mt(8.0)),
-            )),
+        col().w_full().items_center().child(
+            col()
+                .key("settings")
+                .w_full()
+                .max_w(1000.0)
+                .px(space::PAGE)
+                .pt(BAR_H + 28.0)
+                .pb(64.0)
+                .gap(28.0)
+                .child(page_title("Settings"))
+                .child(body),
+        ),
     )
 }
 
-fn quick_play(s: &App) -> El {
+fn tab_item(tab: SettingsTab, selected: bool) -> El {
+    let th = t();
+    let ink = if selected { th.text } else { th.muted };
+    let item = row()
+        .key(tab.key())
+        .h(34.0)
+        .radius(8.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .role("tab")
+        .label(tab.label())
+        .checked(selected)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.select_settings_tab(tab, tx))
+        .child(icon(tab.icon(), 16.0).color(ink))
+        .child(text(tab.label()).font(ty::SMALL_STRONG).color(ink));
+    if selected {
+        item.fill(th.raised2)
+    } else {
+        item.hover(th.hover)
+    }
+}
+
+/// The on/off control of a setting; `label` names it for screen readers.
+fn switch(label: &str, on: bool, toggle: impl Fn(&mut App) + 'static) -> El {
+    Switch::new(on)
+        .label(label)
+        .hide_label()
+        .on_toggle(toggle)
+        .build(&t().kit)
+        .key("switch")
+}
+
+fn playback(s: &App) -> El {
     section(
         "Quick Play",
         col()
             .w_full()
-            .gap(8.0)
-            .child(muted("Select a poster to start playback immediately. Explicit Play buttons are always available."))
-            .child(quick_play_row(
-                "Movies",
-                s.core.settings.quick_play_movies,
-                |s| s.core.settings.quick_play_movies = !s.core.settings.quick_play_movies,
+            .gap(14.0)
+            .child(muted(
+                "Start playback by selecting a poster. Explicit Play buttons are always available.",
             ))
-            .child(quick_play_row(
-                "TV shows",
-                s.core.settings.quick_play_shows,
-                |s| s.core.settings.quick_play_shows = !s.core.settings.quick_play_shows,
-            )),
+            .child(ruled([
+                quick_play_row(
+                    "Movies",
+                    "Click a movie poster to start playing immediately.",
+                    s.core.settings.quick_play_movies,
+                    |s| s.core.settings.quick_play_movies ^= true,
+                ),
+                quick_play_row(
+                    "TV shows",
+                    "Click a TV show poster to jump straight into the next episode.",
+                    s.core.settings.quick_play_shows,
+                    |s| s.core.settings.quick_play_shows ^= true,
+                ),
+            ])),
     )
 }
 
-fn quick_play_row(label: &'static str, checked: bool, toggle: impl Fn(&mut App) + 'static) -> El {
-    row()
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .center_y()
-        .gap(12.0)
-        .role("checkbox")
-        .label(label)
-        .checked(checked)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut App| {
-            toggle(s);
-            if let Err(err) = s.core.save_settings() {
-                toggle(s); // Roll back the in-memory setting when disk save fails.
-                s.toast_error(format!("Couldn't save settings: {err:#}"));
-            }
-        })
-        .child(text(label).font(ty::BODY).color(t().text))
-        .child(muted(if checked { "On" } else { "Off" }))
+fn quick_play_row(title: &str, about: &str, on: bool, flip: impl Fn(&mut App) + 'static) -> El {
+    let control = switch(title, on, move |s| {
+        flip(s);
+        if let Err(err) = s.core.save_settings() {
+            flip(s); // Roll back the in-memory setting when disk save fails.
+            s.toast_error(format!("Couldn't save settings: {err:#}"));
+        }
+    });
+    setting_row(title, Some(muted(about.to_string())), control)
 }
 
 /// A row in a settings panel.
@@ -336,7 +439,8 @@ fn sources(s: &App) -> El {
     };
     section(
         "Sources",
-        col().w_full()
+        col()
+            .w_full()
             .gap(14.0)
             .child(muted(
                 "Rlex ships with no sources and only ever contacts the addresses you add here. Paste a Stremio addon's manifest URL to use it for catalogs and streams.",

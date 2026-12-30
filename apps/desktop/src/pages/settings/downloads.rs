@@ -1,15 +1,16 @@
-//! Downloads: the torrent engine's transfers. While Settings shows, `poll`
-//! reads the engine's numbers once a second, and the view runs only when
-//! they changed.
+//! Downloads: where files are saved, the stream cache and the P2P engine's
+//! transfers. While this tab shows, `poll` reads the engine's numbers once a
+//! second, and the view runs only when they changed.
 
 use std::time::Duration;
 
 use rune::{Color, El, Tx, col, el, row, text};
 
 use crate::app::format::{fmt_bytes, fmt_speed};
+use crate::app::settings::SettingsTab;
 use crate::app::theme::{float_shadow, t, ty};
 use crate::app::widgets::{
-    Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, tag,
+    Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, section, tag,
 };
 use crate::app::{App, Page, icons};
 use rlex_core::state::EngineStatus;
@@ -18,24 +19,21 @@ use rlex_core::torrent::TorrentInfo;
 #[derive(Default)]
 pub struct Downloads {
     list: Vec<TorrentInfo>,
-    /// Reveal the section after Settings has opened.
-    pub(crate) reveal: bool,
     /// When to read the engine again, on the poll clock.
     next: f64,
-    /// A download waiting on "keep or delete its files?".
+    /// A download waiting on "delete it?".
     pub(crate) confirm: Option<(usize, String)>,
 }
 
 impl App {
-    /// While Downloads shows, reads the engine's numbers once a second;
+    /// While the Downloads tab shows, reads the engine's numbers once a second;
     /// `true` when they changed.
     pub fn refresh_downloads(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        if self.nav.page != Page::Settings || !self.nav.details.is_empty() {
+        let showing =
+            self.nav.page == Page::Settings && self.settings.tab == SettingsTab::Downloads;
+        if !showing || !self.nav.details.is_empty() {
             self.downloads.next = 0.0;
             return false;
-        }
-        if std::mem::take(&mut self.downloads.reveal) {
-            tx.scroll_key_to("Downloads", crate::app::topbar::BAR_H);
         }
         let wait = self.downloads.next - clock;
         if wait > 0.0 {
@@ -53,7 +51,8 @@ impl App {
     fn torrent_command(&mut self, id: usize, command: Command) {
         let engine = match self.core.ready_engine() {
             Ok(engine) => engine,
-            Err(err) => return self.toast_error(format!("{err:#}")),
+            // The only way this fails, said without the core's wording.
+            Err(_) => return self.toast_error("The P2P engine isn't running"),
         };
         let work = async move {
             match command {
@@ -79,12 +78,39 @@ enum Command {
     Remove { delete_files: bool },
 }
 
-pub fn transfers(s: &App) -> El {
+pub fn settings(s: &App) -> El {
+    let folder = s.core.settings.download_dir();
+    let folder = panel()
+        .padding(16.0)
+        .gap(4.0)
+        .child(text("Download folder").font(ty::LABEL).color(t().text))
+        .child(muted(
+            "With the stream cache off, P2P streams are saved here.",
+        ))
+        .child(
+            text(folder.to_string_lossy().into_owned())
+                .font(ty::MONO)
+                .color(t().text)
+                .selectable(true)
+                .wrap(),
+        );
+    section(
+        "Downloads",
+        col()
+            .w_full()
+            .gap(24.0)
+            .child(folder)
+            .child(crate::app::cache::settings(s))
+            .child(section("Transfers", transfers(s))),
+    )
+}
+
+fn transfers(s: &App) -> El {
     let status = match &s.core.engine {
-        EngineStatus::Starting => Some(busy("Starting the torrent engine…")),
-        EngineStatus::Failed(err) => Some(error_text(format!(
-            "The torrent engine isn't running: {err}"
-        ))),
+        EngineStatus::Starting => Some(busy("Starting the P2P engine…")),
+        EngineStatus::Failed(err) => {
+            Some(error_text(format!("The P2P engine isn't running: {err}")))
+        }
         EngineStatus::Off | EngineStatus::Ready(_) => None,
     };
     // The engine starts when needed, so "off" also means nothing downloading.
@@ -205,13 +231,12 @@ fn torrent_card(torrent: &TorrentInfo) -> El {
 pub fn confirm_dialog(s: &App) -> Option<El> {
     let (id, name) = s.downloads.confirm.clone()?;
     let th = t();
-    let answer = move |delete_files: bool| {
-        move |s: &mut App, _: &mut Tx| {
-            s.downloads.confirm = None;
-            s.torrent_command(id, Command::Remove { delete_files });
-        }
+    let delete = move |s: &mut App, _: &mut Tx| {
+        s.downloads.confirm = None;
+        s.torrent_command(id, Command::Remove { delete_files: true });
     };
-    let dialog = col().key("confirm-remove")
+    let dialog = col()
+        .key("confirm-remove")
         .w(460.0)
         .padding(24.0)
         .gap(12.0)
@@ -223,22 +248,36 @@ pub fn confirm_dialog(s: &App) -> Option<El> {
         .label("Remove this download?")
         .modal(true, |s: &mut App| s.downloads.confirm = None)
         .transition(rune::Transition::scale(0.96).combined(rune::Transition::opacity()))
-        .child(text("Remove this download?").font(ty::HEADING).color(th.text))
+        .child(
+            text("Remove this download?")
+                .font(ty::HEADING)
+                .color(th.text),
+        )
         .child(
             text(format!(
-                "“{name}” will be removed from the list. You can keep the downloaded files or delete them too."
+                "“{name}” and its downloaded files will be permanently deleted."
             ))
             .font(ty::BODY)
             .color(th.muted)
             .wrap(),
         )
         .child(
-            row().gap(8.0)
+            row()
+                .gap(8.0)
                 .pt(12.0)
                 .justify_end()
-                .child(Button::new("Cancel").variant(Variant::Ghost).on_press(|s: &mut App, _| s.downloads.confirm = None).build())
-                .child(Button::new("Keep files").on_press(answer(false)).build())
-                .child(Button::new("Delete files").variant(Variant::Danger).on_press(answer(true)).build()),
+                .child(
+                    Button::new("Cancel")
+                        .variant(Variant::Ghost)
+                        .on_press(|s: &mut App, _| s.downloads.confirm = None)
+                        .build(),
+                )
+                .child(
+                    Button::new("Delete download")
+                        .variant(Variant::Danger)
+                        .on_press(delete)
+                        .build(),
+                ),
         );
     Some(
         el().key("confirm-layer")
@@ -248,6 +287,38 @@ pub fn confirm_dialog(s: &App) -> Option<El> {
             .transition(rune::Transition::opacity())
             .child(dialog),
     )
+}
+
+#[cfg(test)]
+fn fixture() -> TorrentInfo {
+    TorrentInfo {
+        id: 7,
+        name: "A long title ".repeat(12),
+        state: "live".into(),
+        error: None,
+        progress: 0.5,
+        downloaded_bytes: 5_000_000_000,
+        total_bytes: 10_000_000_000,
+        down_speed: 32.0,
+        up_speed: 3.0,
+        peers: 124,
+        finished: false,
+        paused: false,
+    }
+}
+
+#[test]
+fn transfers_are_read_only_while_their_tab_shows() {
+    use crate::tests::{press, runtime, settle};
+
+    let mut rt = runtime();
+    rt.state.downloads.list.push(fixture());
+    rt.update(|s, tx| s.act(crate::app::Action::Go(Page::Settings), tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.downloads.list.len(), 1);
+    // The idle engine has none, so reading it empties the list.
+    press(&mut rt, "settings-tab-Downloads");
+    assert!(rt.state.downloads.list.is_empty());
 }
 
 #[test]
@@ -260,21 +331,9 @@ fn transfer_actions_fit_settings_and_removal_can_be_cancelled() {
     rt.set_viewport((960.0, 600.0), 1.0);
     rt.update(|app, tx| {
         app.nav.page = Page::Settings;
-        app.downloads.list.push(TorrentInfo {
-            id: 7,
-            name: "A long title ".repeat(12),
-            state: "live".into(),
-            error: None,
-            progress: 0.5,
-            downloaded_bytes: 5_000_000_000,
-            total_bytes: 10_000_000_000,
-            down_speed: 32.0,
-            up_speed: 3.0,
-            peers: 124,
-            finished: false,
-            paused: false,
-        });
-        tx.scroll_key_to("Downloads", crate::app::topbar::BAR_H);
+        app.settings.tab = SettingsTab::Downloads;
+        app.downloads.list.push(fixture());
+        tx.scroll_key_to("Transfers", crate::app::topbar::BAR_H);
     });
     settle(&mut rt);
     assert!(rt.find("Pause").is_some());
@@ -283,8 +342,8 @@ fn transfer_actions_fit_settings_and_removal_can_be_cancelled() {
     assert!(rt.find("Resume").is_some());
     press(&mut rt, "Remove");
     assert_eq!(rt.state.downloads.confirm.as_ref().unwrap().0, 7);
-    assert!(rt.find("Keep files").is_some());
-    assert!(rt.find("Delete files").is_some());
+    assert!(rt.find("Keep files").is_none());
+    assert!(rt.find("Delete download").is_some());
     press(&mut rt, "Cancel");
     assert!(rt.state.downloads.confirm.is_none());
 }

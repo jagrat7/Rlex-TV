@@ -314,6 +314,27 @@ pub fn ruled(rows: impl IntoIterator<Item = El>) -> El {
     out
 }
 
+/// A row of a [`ruled`] panel: what a setting is, and its control on the right.
+pub fn setting_row(title: &str, description: Option<El>, control: El) -> El {
+    row()
+        .key(title)
+        .w_full()
+        .min_h(56.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .shrink()
+                .child(text(title).font(ty::LABEL).color(t().text))
+                .children(description),
+        )
+        .child(control)
+}
+
 /// A centred message for pages with nothing to show yet.
 pub fn empty_state(glyph: &'static Icon, title: &str, body: &str) -> El {
     col()

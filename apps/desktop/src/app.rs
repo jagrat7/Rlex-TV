@@ -327,6 +327,7 @@ impl App {
                 let details = std::mem::take(&mut self.nav.details);
                 let page = self.nav.page;
                 self.go(Page::Settings, tx);
+                self.select_settings_tab(settings::SettingsTab::Sources, tx);
                 self.nav.parked = details;
                 self.nav.parked_page = page;
             }
@@ -473,7 +474,7 @@ pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('2') => go(s, Page::Library, tx),
         Key::Command('3') => {
             s.go(Page::Settings, tx);
-            s.downloads.reveal = true;
+            s.select_settings_tab(settings::SettingsTab::Downloads, tx);
             true
         }
         Key::Command(',') => go(s, Page::Settings, tx),
