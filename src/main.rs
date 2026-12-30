@@ -6,6 +6,7 @@
 
 mod addons;
 mod awake;
+mod cast;
 mod instance;
 mod library;
 mod picture;

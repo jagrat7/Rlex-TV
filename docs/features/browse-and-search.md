@@ -8,6 +8,7 @@ a sheet over the page. Typing anywhere searches.
 - `browse-home` shows the featured title and rows of popular and top rated titles.
 - `browse-filters` combines a category and genre across loaded Home catalogs.
 - `browse-details` shows a title's scores, story, cast and similar titles.
+- `browse-cast` shows who plays whom, with portraits, and searches for a person when pressed.
 - `browse-episodes` lists a series by season and marks which episode is next.
 - `search-results` finds movies and series by name.
 - `search-empty` says so when nothing matches.
@@ -34,6 +35,10 @@ Preconditions: the baseline.
   changes to the results.
 - **Episodes.** `$R click "Breaking Bad" --nth 1`, `$R wait "Season 1"`. The first episode, `Pilot`,
   has the tag `Next up`. `$R click Close`.
+- **Cast.** Search for and open *Breaking Bad* as above, then `$R wait "Bryan Cranston, Walter White"`.
+  The strip is under the episodes. `$R click "Aaron Paul, Jesse Pinkman"` searches for *Aaron Paul*;
+  `$R key Escape` returns to the show. With the keyboard, the strip is one Tab stop: Left and Right
+  move along it, Home and End go to its ends, and Return or Space searches.
 - **Search again.** `$R key ctrl+f`, `$R type "zzqqxx"`, `$R wait "No results"`.
 - **Leave.** `$R key Escape`. Home is back: `$R tree "Popular movies"`.
 
@@ -46,4 +51,6 @@ Preconditions: the baseline.
   A source that omits those details can leave titles out of this filter.
 - Titles and rankings come from Cinemeta and change daily. Check the rows and the layout, not
   which titles they hold.
+- The cast comes from TVmaze (shows) and Wikidata (movies), so it changes too. A title without
+  portraits has a **Cast:** line under About instead of the strip.
 - The quotes in `Results for “…”` are curly.

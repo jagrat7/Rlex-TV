@@ -16,8 +16,9 @@ use super::poster::skeleton_strip;
 use super::ratings::badges;
 use super::theme::{float_shadow, motion, space, t, ty};
 use super::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
-use super::{Action, App, DetailTarget, Load, icons};
+use super::{Action, App, DetailTarget, Load, cast, icons};
 use crate::addons::Meta;
+use crate::cast::Person;
 use crate::state::StreamResults;
 use crate::watch::PlayItem;
 
@@ -36,6 +37,8 @@ pub struct Detail {
     pub streams: Option<(String, Load<StreamResults>)>,
     /// Whether a movie's source list is folded out.
     pub show_sources: bool,
+    /// Who is in it, once asked for.
+    pub cast: Option<Load<Vec<Person>>>,
     /// Popular titles sharing the first genre, once asked for.
     pub similar: Option<Load<Vec<Meta>>>,
     /// An episode to fold out as soon as the metadata arrives.
@@ -106,6 +109,7 @@ impl App {
             episode: None,
             streams: None,
             show_sources: false,
+            cast: None,
             similar: None,
             preselect: None,
             scrolled: Rc::default(),
@@ -137,6 +141,7 @@ impl App {
             self.load_streams(id, meta.id.clone());
         }
         self.load_ratings(&meta.id);
+        self.load_cast(id, &meta);
         self.load_similar(id, &meta);
         let relevant_id = relevant.map(|video| video.id.clone());
         let active = self
@@ -296,19 +301,29 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
     let width = (window_w - 96.0).clamp(720.0, 1100.0);
     let scale = cx.env().scale;
 
-    let mut content = col().w_full().child(hero(s, d, scale)).child(
-        col()
-            .key("main")
-            .w_full()
-            .px(space::PAGE)
-            .pt(8.0)
-            .pb(8.0)
-            .child(body(s, d, scale)),
-    );
+    // Keyed, so it's one group to screen readers: AccessKit hides what a
+    // scroller holds directly once it's past the first screenful.
+    let mut content = col()
+        .key("content")
+        .w_full()
+        .child(hero(s, d, scale))
+        .child(
+            col()
+                .key("main")
+                .w_full()
+                .px(space::PAGE)
+                .pt(8.0)
+                .pb(8.0)
+                .child(body(s, d, scale)),
+        );
+    // Under the episodes, so they stay where Play left off.
+    if let Some(cast) = cast::section(s, d, scale) {
+        content = content.child(col().key("cast").w_full().pt(space::SECTION).child(cast));
+    }
     if let Some(similar) = similar(s, d, scale) {
         content = content.child(col().w_full().pt(space::SECTION).child(similar));
     }
-    if let Some(about) = d.meta().and_then(about) {
+    if let Some(about) = d.meta().and_then(|meta| about(d, meta)) {
         content = content.child(about.px(space::PAGE).pt(space::SECTION));
     }
 
@@ -637,7 +652,7 @@ fn similar(s: &App, d: &Detail, scale: f32) -> Option<El> {
 }
 
 /// The whole story when the hero had to cut it, and who made it.
-fn about(meta: &Meta) -> Option<El> {
+fn about(d: &Detail, meta: &Meta) -> Option<El> {
     let th = t();
     let long = meta
         .description
@@ -659,7 +674,8 @@ fn about(meta: &Meta) -> Option<El> {
                 )
         })
     };
-    if long.is_none() && meta.director.is_empty() && meta.cast.is_empty() {
+    let cast = cast::names(d, meta);
+    if long.is_none() && meta.director.is_empty() && cast.is_empty() {
         return None;
     }
     Some(
@@ -676,6 +692,6 @@ fn about(meta: &Meta) -> Option<El> {
                     .wrap()
             }))
             .children(people("Director", &meta.director))
-            .children(people("Cast", &meta.cast)),
+            .children(people("Cast", &cast)),
     )
 }

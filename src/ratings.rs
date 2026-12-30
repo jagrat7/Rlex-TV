@@ -36,7 +36,7 @@ pub fn built_in_key() -> Option<&'static str> {
         .filter(|k| !k.is_empty())
 }
 
-fn http_client() -> reqwest::Client {
+pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         // Wikimedia asks for a user agent that says who is calling.
         .user_agent(concat!(

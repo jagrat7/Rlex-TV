@@ -5,6 +5,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::{Action, App, Bg, DetailTarget, Load, Page, on_key, play, poll, view};
 use crate::addons::Meta;
+use crate::cast::Person;
 use crate::player::{Player, Status, Track, TrackKind};
 use crate::state::Core;
 
@@ -98,6 +99,111 @@ fn pressing_a_poster_opens_its_details() {
     settle(&mut rt);
     let opened = rt.state.nav.details.last().map(|d| d.target.id.clone());
     assert_eq!(opened.as_deref(), Some("tt1"));
+}
+
+/// A series sheet with two episodes and `cast`, as if both had loaded.
+fn series_with(cast: Load<Vec<Person>>) -> Runtime<App> {
+    let mut rt = runtime();
+    let meta: Meta = serde_json::from_value(serde_json::json!({
+        "id": "tt1", "type": "series", "name": "Show", "cast": ["Named Only"],
+        "videos": [{"id": "tt1:1:1", "season": 1, "episode": 1, "title": "One"},
+                   {"id": "tt1:1:2", "season": 1, "episode": 2, "title": "Two"}],
+    }))
+    .unwrap();
+    rt.update(move |s, _| {
+        s.open_detail(DetailTarget::from_meta(&meta));
+        let d = s.nav.details.last_mut().unwrap();
+        d.season = Some(1);
+        d.info = super::detail::Info::Ready(Box::new(meta));
+        d.cast = Some(cast);
+    });
+    settle(&mut rt);
+    rt
+}
+
+fn person(name: &str, portrait: bool) -> Person {
+    Person {
+        name: name.into(),
+        role: Some("Someone".into()),
+        portrait: portrait.then(|| "http://127.0.0.1:1/none.jpg".into()),
+    }
+}
+
+fn labels(rt: &Runtime<App>) -> Vec<String> {
+    rt.elements()
+        .iter()
+        .filter_map(|e| e.label.clone())
+        .collect()
+}
+
+#[test]
+fn the_cast_is_one_tab_stop_after_the_episodes_and_searches() {
+    let people = ["Ann", "Bob", "Cy"].map(|name| person(name, name == "Ann"));
+    let mut rt = series_with(Load::Ready(people.into()));
+    let focused = |rt: &Runtime<App>| {
+        let elements = rt.elements();
+        let at = elements.iter().find(|e| e.focused);
+        at.map(|e| e.path.clone()).unwrap_or_default()
+    };
+    let mut order = Vec::new();
+    for _ in 0..40 {
+        key(&mut rt, Key::Tab);
+        order.push(focused(&rt));
+        if order.last().unwrap().contains("cast") {
+            break;
+        }
+    }
+    let episode = order.iter().position(|p| p.contains("ep-tt1:1:2"));
+    assert!(episode.is_some_and(|at| at < order.len() - 1), "{order:?}");
+    assert!(order.last().unwrap().ends_with("Ann"), "{order:?}");
+    // Arrows go along the cast and stop at its ends.
+    key(&mut rt, Key::Left);
+    assert!(focused(&rt).ends_with("Ann"));
+    for _ in 0..3 {
+        key(&mut rt, Key::Right);
+    }
+    assert!(focused(&rt).ends_with("Cy"));
+    key(&mut rt, Key::Tab);
+    assert!(!focused(&rt).contains("cast"));
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.nav.page, Page::Search);
+    assert!(rt.state.nav.details.is_empty());
+    assert!(["Ann", "Bob", "Cy"].contains(&rt.state.search.query()));
+    // Back is the title they were pressed on.
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nav.page, Page::Home);
+    assert_eq!(rt.state.nav.details[0].target.name, "Show");
+}
+
+#[test]
+fn without_portraits_the_cast_is_a_line_of_names() {
+    let line = |cast| {
+        let rt = series_with(cast);
+        let strip = labels(&rt).iter().any(|l| l == "Cast");
+        let texts: Vec<_> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.clone())
+            .collect();
+        (strip, texts)
+    };
+    for (cast, shown) in [
+        (Load::Ready(vec![person("Ann", false)]), "Ann (Someone)"),
+        (Load::Ready(Vec::new()), "Named Only"),
+        (Load::Failed("offline".into()), "Named Only"),
+    ] {
+        let (strip, texts) = line(cast);
+        assert!(!strip);
+        assert!(texts.iter().any(|t| t == shown), "{texts:?}");
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! starts the title straight away, and an info button when clicking the card
 //! itself already plays (Continue watching).
 
-use rune::{Color, Cursor, El, SurfaceFit, col, el, icon, text};
+use rune::{Color, Cursor, El, Icon, SurfaceFit, col, el, icon, text};
 
 use super::images::px;
 use super::theme::{t, ty};
@@ -28,6 +28,7 @@ pub struct Card {
     play: Option<Action>,
     info: Option<Action>,
     width: f32,
+    glyph: Option<&'static Icon>,
 }
 
 impl Card {
@@ -44,6 +45,7 @@ impl Card {
             play: None,
             info: None,
             width: CARD_W,
+            glyph: None,
         }
     }
 
@@ -94,6 +96,12 @@ impl Card {
         self
     }
 
+    /// What stands in for a missing image, instead of the title.
+    pub fn glyph(mut self, glyph: &'static Icon) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
     pub fn build(self, s: &App, scale: f32) -> El {
         let th = t();
         let (w, h) = (self.width, self.width * 1.5);
@@ -106,7 +114,14 @@ impl Card {
                 .w_full()
                 .h_full()
                 .pixels_fit(&art.pixels, SurfaceFit::Fill),
-            _ => stand_in(&self.title),
+            _ => match self.glyph {
+                Some(glyph) => el()
+                    .w_full()
+                    .h_full()
+                    .center()
+                    .child(icon(glyph, 48.0).color(th.faint)),
+                None => stand_in(&self.title),
+            },
         };
 
         let mut frame = el()
@@ -151,7 +166,10 @@ impl Card {
                 .border(2.0, th.accent)
                 .group_opacity(0.0, 1.0),
         );
+        // Inside the poster: a strip would clip a ring around the card.
+        frame = frame.child(cover().radius(RADIUS).focus_ring(3.0, -3.0, th.accent));
 
+        let subtitle = self.subtitle.unwrap_or_default();
         let mut card = col()
             .key(self.key)
             .w(w)
@@ -168,17 +186,17 @@ impl Card {
                     .help_when_truncated(self.title.clone()),
             )
             .child(
-                text(self.subtitle.unwrap_or_default())
+                text(subtitle.clone())
                     .font(ty::CAPTION)
                     .color(th.muted)
                     .truncate()
+                    .help_when_truncated(subtitle)
                     .h(16.0),
             );
         if let Some(action) = self.open {
             card = card
                 .cursor(Cursor::Pointer)
                 .focusable(true)
-                .focus_ring(2.0, 3.0, th.accent)
                 .press_scale(0.97)
                 .on_press_tx(move |s: &mut App, tx| s.act(action.clone(), tx));
         }
