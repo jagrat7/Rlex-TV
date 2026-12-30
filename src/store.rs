@@ -22,6 +22,8 @@ pub struct Settings {
     /// Stremio addons the user added. Rlex ships with none.
     pub addons: Vec<Addon>,
     pub download_dir: Option<PathBuf>,
+    pub stream_cache: bool,
+    pub cache_gb: Option<u64>,
     /// The user's own OMDb key, for Rotten Tomatoes and Metacritic scores.
     #[serde(default)]
     pub omdb_api_key: Option<String>,

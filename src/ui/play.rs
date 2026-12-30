@@ -133,6 +133,24 @@ impl App {
                 None => self.play_failed(anyhow!("This stream has nothing to play")),
             };
         };
+        if self.core.settings.stream_cache {
+            let cache = self.settings.cache.store.clone();
+            let work = async move {
+                cache
+                    .stream(
+                        &info_hash,
+                        stream.file_idx.map(|i| i as usize),
+                        stream.behavior_hints.filename.as_deref(),
+                        &stream.trackers(),
+                    )
+                    .await
+            };
+            self.bg.run(work, move |s, result, _| match result {
+                Ok((url, playback)) => s.open_player(url, None, item, Some(playback)),
+                Err(err) => s.play_failed(err),
+            });
+            return;
+        }
         let engine = self.start_engine();
         let url = async move {
             let engine = engine
@@ -171,15 +189,21 @@ impl App {
 
     fn launch_file(&mut self, file: &LocalFile, item: PlayItem) {
         let token = file.remote.as_ref().map(|r| r.token.clone());
-        self.open_player(file.target(), token, item);
+        self.open_player(file.target(), token, item, None);
     }
 
     pub(super) fn launch(&mut self, target: String, item: PlayItem) {
-        self.open_player(target, None, item);
+        self.open_player(target, None, item, None);
     }
 
     /// Opens `target` in the player, resuming where the history says.
-    fn open_player(&mut self, target: String, token: Option<String>, item: PlayItem) {
+    fn open_player(
+        &mut self,
+        target: String,
+        token: Option<String>,
+        item: PlayItem,
+        playback: Option<crate::torrent::cache::Playback>,
+    ) {
         let (volume, muted) = self.sound;
         let launch = Launch {
             target,
@@ -191,13 +215,21 @@ impl App {
         self.core.watch.started(&item);
         self.core.save_watch();
         let bg = self.bg.clone();
-        let changed = move || bg.update(|s, tx| s.player_changed(tx));
+        let pin = playback.as_ref().and_then(|p| p.pin_state());
+        // The callback lives through decoder shutdown, including failed opens.
+        let changed = move || {
+            let _keep_alive = &playback;
+            bg.update(|s, tx| s.player_changed(tx))
+        };
         let open =
             async { tokio::task::spawn_blocking(move || Player::open(&launch, changed)).await? };
         self.bg.run(open, move |s, opened, tx| match opened {
             Ok(player) => {
                 s.starting = None;
                 s.show_player(player, item, tx);
+                if let Some(screen) = &mut s.player {
+                    screen.cache_pin = pin;
+                }
             }
             Err(err) => s.play_failed(err),
         });
