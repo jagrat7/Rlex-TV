@@ -8,9 +8,41 @@ use std::time::Duration;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::{El, NativeSurface, SurfaceFit};
+use serde::{Deserialize, Serialize};
 
 /// One to draw into, one waiting for the window, two being fetched.
 const PAGES: usize = 4;
+
+/// The colours of a picture made for HDR screens. Its pixels hold them as they
+/// were coded, in BT.2020, and `picture.wgsl` brings them down to what other
+/// screens show.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hdr {
+    /// Coded as hybrid log-gamma, as broadcasts are; otherwise as PQ (HDR10).
+    pub hlg: bool,
+    /// The brightest it gets, in cd/m².
+    pub peak: f32,
+}
+
+impl Hdr {
+    /// `gamma` and `peak` (in units of SDR white) are as mpv names them.
+    pub fn new(gamma: &str, peak: Option<f64>) -> Option<Self> {
+        let hlg = match gamma {
+            "pq" => false,
+            "hlg" => true,
+            _ => return None,
+        };
+        // Without a peak in the file, mpv may say PQ's own, which nothing is made for.
+        let nits = peak.map(|p| p as f32 * SDR_WHITE).filter(|p| *p < 9999.0);
+        Some(Self {
+            hlg,
+            peak: nits.unwrap_or(1000.0).max(SDR_WHITE),
+        })
+    }
+}
+
+/// How bright plain white is in HDR video, in cd/m² (ITU-R BT.2408).
+const SDR_WHITE: f32 = 203.0;
 
 /// Where a player's pictures wait to be shown.
 #[derive(Default)]
@@ -35,6 +67,20 @@ struct State {
     newest: Option<Page>,
     /// How many pages exist, wherever they are.
     pages: usize,
+    hdr: Option<Hdr>,
+    /// Pictures drawn, and those the window didn't get to before the next one.
+    tally: Tally,
+}
+
+/// How showing the pictures went, counted since the last look.
+#[derive(Clone, Copy, Default)]
+pub struct Tally {
+    /// Pictures mpv drew.
+    pub drawn: u32,
+    /// Those the window didn't get to before the next one.
+    pub unseen: u32,
+    /// Times the window was drawn.
+    pub window: u32,
 }
 
 /// Memory for one picture, which the CPU and the GPU take turns with.
@@ -62,6 +108,20 @@ impl Pictures {
     /// There's a new picture to draw.
     pub fn due(&self) {
         self.change(|s| s.due = true);
+    }
+
+    /// How the pictures' colours are coded from now on.
+    pub fn set_hdr(&self, hdr: Option<Hdr>) {
+        let old = std::mem::replace(&mut self.state.lock().unwrap().hdr, hdr);
+        if old != hdr {
+            self.bell.clear();
+        }
+    }
+
+    /// The counts since the last call, and the pictures' size.
+    pub fn tally(&self) -> (Tally, [u32; 2]) {
+        let mut s = self.state.lock().unwrap();
+        (std::mem::take(&mut s.tally), s.size)
     }
 
     pub fn stop(&self) {
@@ -101,6 +161,8 @@ impl Pictures {
             drawn = size;
             self.change(|s| {
                 let unseen = s.newest.replace(page);
+                s.tally.drawn += 1;
+                s.tally.unseen += u32::from(unseen.is_some());
                 s.free.extend(unseen);
             });
             self.bell.clear();
@@ -173,9 +235,11 @@ impl Pictures {
         });
     }
 
-    /// The newest picture that hasn't been shown.
-    fn take(&self) -> Option<Page> {
-        self.state.lock().unwrap().newest.take()
+    /// The newest picture that hasn't been shown, and how its colours are coded.
+    fn take(&self) -> (Option<Page>, Option<Hdr>) {
+        let mut s = self.state.lock().unwrap();
+        s.tally.window += 1;
+        (s.newest.take(), s.hdr)
     }
 }
 
@@ -200,7 +264,7 @@ struct Gpu {
     key: DeviceKey,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    corners: wgpu::Buffer,
+    place: wgpu::Buffer,
     pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     shown: Option<(wgpu::Texture, wgpu::BindGroup)>,
 }
@@ -217,7 +281,8 @@ impl<S: Shows> Compositor<S> for Screen {
             pictures.show_on(key, f.device);
         }
         let gpu = self.gpu.as_mut().expect("made above");
-        if let Some(page) = pictures.take() {
+        let (page, hdr) = pictures.take();
+        if let Some(page) = page {
             if page.gpu == key {
                 gpu.fetch(f.device, f.encoder, page, pictures);
             } else {
@@ -231,7 +296,7 @@ impl<S: Shows> Compositor<S> for Screen {
         f.ui.draw_with(f.encoder, f.target, black, &mut |pass, site| {
             let [x, y, w, h] = site.instance.rect;
             let rect = [x - site.origin[0], y - site.origin[1], w, h];
-            gpu.draw(device, queue, pass, rect, site.size, site.format);
+            gpu.draw(device, queue, pass, rect, site.size, site.format, hdr);
         });
     }
 }
@@ -249,7 +314,7 @@ impl Gpu {
             entries: &[
                 entry(
                     0,
-                    wgpu::ShaderStages::VERTEX,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
                     wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -280,9 +345,9 @@ impl Gpu {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            corners: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("video corners"),
-                size: 16,
+            place: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("video place"),
+                size: 32,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -324,7 +389,7 @@ impl Gpu {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: self.corners.as_entire_binding(),
+                        resource: self.place.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -362,6 +427,7 @@ impl Gpu {
     }
 
     /// Draws the picture as large as fits `rect`, centred in it.
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -370,6 +436,7 @@ impl Gpu {
         [x, y, w, h]: [f32; 4],
         target: [u32; 2],
         format: wgpu::TextureFormat,
+        hdr: Option<Hdr>,
     ) {
         let Some((texture, bind)) = &self.shown else {
             return;
@@ -386,8 +453,11 @@ impl Gpu {
             (fx + fw) / tw * 2.0 - 1.0,
             1.0 - (fy + fh) / th * 2.0,
         ];
-        let bytes: Vec<u8> = corners.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        queue.write_buffer(&self.corners, 0, &bytes);
+        let coded = hdr.map_or(0.0, |hdr| if hdr.hlg { 2.0 } else { 1.0 });
+        let peak = hdr.map_or(0.0, |hdr| hdr.peak);
+        let place = corners.into_iter().chain([coded, peak, SDR_WHITE, 0.0]);
+        let bytes: Vec<u8> = place.flat_map(|v| v.to_ne_bytes()).collect();
+        queue.write_buffer(&self.place, 0, &bytes);
         if self.pipeline.as_ref().is_none_or(|(f, _)| *f != format) {
             self.pipeline = Some((format, pipeline(device, &self.layout, format)));
         }

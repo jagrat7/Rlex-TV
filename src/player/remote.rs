@@ -42,6 +42,9 @@ fn checked(mut status: Status) -> anyhow::Result<Status> {
                 .iter()
                 .all(|t| (0.0..=31536000.).contains(t))
             && status.tracks.len() <= 128
+            && status
+                .hdr
+                .is_none_or(|hdr| (100.0..=10000.).contains(&hdr.peak))
     );
     for t in &mut status.tracks {
         anyhow::ensure!((1..=65535).contains(&t.id) && t.kind != TrackKind::Other);
@@ -232,6 +235,7 @@ fn run(
         )?;
         let (status, fresh): (Status, bool) = receive(pipe)?;
         let status = checked(status)?;
+        shared.pictures.set_hdr(status.hdr);
         let _ = beat.try_send(());
         if !started {
             started = true;
@@ -361,6 +365,11 @@ mod tests {
         status.volume = 101.;
         assert!(checked(status.clone()).is_err());
         status.volume = 50.;
+        for peak in [f32::NAN, f32::INFINITY, 0., -1.] {
+            status.hdr = Some(crate::picture::Hdr { hlg: false, peak });
+            assert!(checked(status.clone()).is_err());
+        }
+        status.hdr = None;
         let track = Track {
             id: 1,
             kind: TrackKind::Sub,

@@ -12,6 +12,7 @@ watched near the end.
 - `play-tracks-kept` plays other videos with the audio language and subtitles last chosen, or with
   subtitles off, also after Rlex restarts.
 - `play-full` fills the screen, and comes back.
+- `play-hdr` shows HDR10 and HLG videos with their highlights, brought down to an SDR screen's range.
 - `play-progress` saves the position while the video plays.
 - `play-resume` starts from the saved position, also after Rlex restarts.
 - `play-watched` marks a movie or episode watched, and unmarks it, by hand.
@@ -44,6 +45,9 @@ Preconditions: the baseline.
   `$R data tracks.json` has `fre` and `off`. Leave, `$R restart`, play another episode and open the
   menu: `French` and `Off` are ticked in `$R shot play-tracks-kept`. A video without French plays its
   own default, and `tracks.json` stays as it was.
+- **HDR.** Before `up`, or followed by `restart`, copy `assets/test/hdr.mkv` over a video in the library
+  folder and play it: six grey bars, of 10, 50, 100, 203, 400 and 1,000 cd/m², each brighter than the
+  one before. If the last four are the same white, the highlights are lost.
 - **Resting.** `sleep 4`, `$R tree Seek` finds nothing. `$R point`, and it does.
 - **Progress.** `$R data watch.json`. The entry for `S1 E1` has a `position` past 300 and a
   `duration` of 600.
@@ -63,3 +67,25 @@ Preconditions: the baseline.
 - Passing 90% also marks a video watched, and closes nothing. The unit tests in `src/watch.rs`
   cover that.
 - `Play` appears several times on most screens. Check `$R tree Play` and choose with `--nth`.
+
+## When a video stutters
+
+Start Rlex with `RUST_LOG=warn,rlex=debug`. Every ten seconds of playback adds a line to its log, for
+videos on this computer and streams (not for linked ones, which play in a process of their own):
+
+```text
+playback: hevc 3840x2160 23.976 fps, pq, decoder d3d11va-copy; drawn at 2560x1440: 240, not shown: 0, window drawn: 250; since the start, late: 2, not decoded: 0
+```
+
+- `drawn` is about ten times the frame rate when all is well.
+- `late` grows when decoding and drawing take too long: a slow or busy CPU. `decoder no` means the
+  graphics card isn't decoding.
+- `not shown` grows when the window doesn't keep up with the pictures: a slow or busy graphics card.
+- `pq` and `hlg` are HDR.
+
+On Windows, in PowerShell, with Rlex closed:
+
+```powershell
+$env:RUST_LOG = 'warn,rlex=debug'
+Start-Process "$env:LOCALAPPDATA\Programs\Rlex\rlex.exe" -RedirectStandardError "$env:USERPROFILE\Desktop\rlex.log"
+```
