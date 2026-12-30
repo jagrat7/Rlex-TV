@@ -8,7 +8,7 @@ use crate::addons::Meta;
 use crate::player::{Player, Status, Track, TrackKind};
 use crate::state::Core;
 
-fn runtime() -> Runtime<App> {
+pub(super) fn runtime() -> Runtime<App> {
     let mut rt = Runtime::new(
         App::with(Core::empty(), Bg::detached()),
         view,
@@ -21,7 +21,7 @@ fn runtime() -> Runtime<App> {
     rt
 }
 
-fn settle(rt: &mut Runtime<App>) {
+pub(super) fn settle(rt: &mut Runtime<App>) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -140,7 +140,7 @@ fn sent(rt: &Runtime<App>) -> Vec<String> {
     rt.state.player.as_ref().unwrap().player.sent()
 }
 
-fn press(rt: &mut Runtime<App>, path: &str) {
+pub(super) fn press(rt: &mut Runtime<App>, path: &str) {
     let (x, y) = rt
         .find(path)
         .unwrap_or_else(|| panic!("{path} is on screen"));

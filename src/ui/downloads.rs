@@ -16,6 +16,8 @@ use crate::torrent::TorrentInfo;
 #[derive(Default)]
 pub struct Downloads {
     list: Vec<TorrentInfo>,
+    /// Reveal the section after Settings has opened.
+    pub(super) reveal: bool,
     /// When to read the engine again, on the poll clock.
     next: f64,
     /// A download waiting on "keep or delete its files?".
@@ -29,6 +31,9 @@ impl App {
         if self.nav.page != Page::Settings || !self.nav.details.is_empty() {
             self.downloads.next = 0.0;
             return false;
+        }
+        if std::mem::take(&mut self.downloads.reveal) {
+            tx.scroll_into_view("Downloads");
         }
         let wait = self.downloads.next - clock;
         if wait > 0.0 {
@@ -241,4 +246,43 @@ pub fn confirm_dialog(s: &App) -> Option<El> {
             .transition(rune::Transition::opacity())
             .child(dialog),
     )
+}
+
+#[test]
+fn transfer_actions_fit_settings_and_removal_can_be_cancelled() {
+    use super::tests::{press, runtime, settle};
+
+    // Leave polling off so the idle engine doesn't replace this fixture.
+    let mut rt = runtime();
+    rt.poll = None;
+    rt.set_viewport((960.0, 600.0), 1.0);
+    rt.update(|app, tx| {
+        app.nav.page = Page::Settings;
+        app.downloads.list.push(TorrentInfo {
+            id: 7,
+            name: "A long title ".repeat(12),
+            state: "live".into(),
+            error: None,
+            progress: 0.5,
+            downloaded_bytes: 5_000_000_000,
+            total_bytes: 10_000_000_000,
+            down_speed: 32.0,
+            up_speed: 3.0,
+            peers: 124,
+            finished: false,
+            paused: false,
+        });
+        tx.scroll_into_view("Downloads");
+    });
+    settle(&mut rt);
+    assert!(rt.find("Pause").is_some());
+    rt.update(|s, _| s.downloads.list[0].paused = true);
+    settle(&mut rt);
+    assert!(rt.find("Resume").is_some());
+    press(&mut rt, "Remove");
+    assert_eq!(rt.state.downloads.confirm.as_ref().unwrap().0, 7);
+    assert!(rt.find("Keep files").is_some());
+    assert!(rt.find("Delete files").is_some());
+    press(&mut rt, "Cancel");
+    assert!(rt.state.downloads.confirm.is_none());
 }

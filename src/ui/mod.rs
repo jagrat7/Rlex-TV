@@ -474,7 +474,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('2') => go(s, Page::Library, tx),
         Key::Command('3') => {
             s.go(Page::Settings, tx);
-            tx.scroll_into_view("Downloads");
+            s.downloads.reveal = true;
             true
         }
         Key::Command(',') => go(s, Page::Settings, tx),

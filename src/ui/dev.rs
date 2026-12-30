@@ -18,7 +18,10 @@ type Scene = (&'static str, fn(&mut App));
 pub const SCENES: &[Scene] = &[
     ("home", |_| {}),
     ("library", |s| s.nav.page = Page::Library),
-    ("downloads", |s| s.nav.page = Page::Settings),
+    ("downloads", |s| {
+        s.nav.page = Page::Settings;
+        s.downloads.reveal = true;
+    }),
     ("settings", |s| s.nav.page = Page::Settings),
     ("search", |s| {
         let rows = crate::runtime::get().block_on(s.core.search("star wars"));
@@ -40,6 +43,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("remove", |s| {
         s.nav.page = Page::Settings;
+        s.downloads.reveal = true;
         s.downloads.confirm = Some((0, "Big Buck Bunny".into()));
     }),
     ("player", |s| {
