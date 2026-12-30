@@ -95,8 +95,9 @@ does the same on Windows, with the installed Rlex. Both are explained in the
 
 ## Releasing
 
-`.github/workflows/release.yml` tests, builds and publishes Rlex for both systems:
+`.github/workflows/release.yml` publishes builds for three platforms:
 
+- **macOS:** an Apple Silicon app zip. The job checks the architecture, plist and ad-hoc signature. Playback uses Homebrew mpv.
 - **Linux:** a tar.gz with `rlex`, its icons and the install script. It uses the system's libmpv.
 - **Windows:** an installer, and a zip to run without installing. Both have `rlex.exe` and the
   libmpv it plays with, from
@@ -105,6 +106,10 @@ does the same on Windows, with the installed Rlex. Both are explained in the
   [Inno Setup](https://jrsoftware.org/isinfo.php), and `scripts/verify/installer.ps1` installs,
   upgrades and uninstalls it on every build. Neither is signed: there's no certificate.
 
+Use patch increments for routine releases (0.0.15 → 0.0.16). The five releases originally
+numbered 0.1.0, 0.2.0, 0.2.1, 0.3.0 and 0.4.0 now correspond to 0.0.10 through 0.0.14
+in order. Their original source tags and embedded binary versions remain unchanged.
+
 There are two ways to start a release, both from `main`:
 
 - **The button.** Actions → Release → Run workflow, then pick `patch`, `minor` or `major`,
@@ -112,7 +117,7 @@ There are two ways to start a release, both from `main`:
   `Cargo.lock`, commits `Release vX` to `main`, and tags that commit. Run `git pull` afterwards.
 
   ```sh
-  gh workflow run release.yml                         # patch: 0.2.0 → 0.2.1
+  gh workflow run release.yml                         # patch: 0.0.15 → 0.0.16
   gh workflow run release.yml -f bump=minor           # 0.2.0 → 0.3.0
   gh workflow run release.yml -f version=1.0.0-beta.1
   ```
