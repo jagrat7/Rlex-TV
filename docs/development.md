@@ -39,6 +39,7 @@ RLEX_OMDB_KEY=your-key cargo build --release
 | --- | --- |
 | `src/state.rs` | The backend: settings, library, history, sources, ratings and the engine; slow work comes back as futures |
 | `src/addons.rs` | Stremio addon protocol client and types; Cinemeta |
+| `src/cast.rs` | A title's cast, characters and portraits, from TVmaze and Wikidata |
 | `src/library.rs` | Folder scanning, release-name parsing, Cinemeta matching |
 | `src/torrent.rs` | librqbit session and the localhost streaming server |
 | `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |

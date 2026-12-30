@@ -76,6 +76,14 @@ and open `rlex.exe`. Keep the files next to it: they play the videos.
 
 Rlex stores settings in `%APPDATA%\rlex\` and downloads in `%USERPROFILE%\Downloads\Rlex\`.
 
+### Cast
+
+A title's cast, with their characters and portraits, comes from [TVmaze](https://www.tvmaze.com)
+for shows ([CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/)) and from
+[Wikidata](https://www.wikidata.org) for movies, with photos from
+[Wikimedia Commons](https://commons.wikimedia.org). Neither needs a key. When they have no
+portraits, Rlex lists the names instead. Press someone to search for what else they're in.
+
 ### Ratings
 
 IMDb scores come with Cinemeta. Rotten Tomatoes and Metacritic come from Wikidata, which

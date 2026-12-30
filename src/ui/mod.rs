@@ -9,6 +9,7 @@
 
 mod bg;
 mod cache;
+mod cast;
 mod computers;
 mod detail;
 mod dev;
@@ -157,6 +158,8 @@ pub enum Action {
     /// A movie, or a series' next-up episode, with the best source there is.
     PlayTitle(DetailTarget),
     PlayVideo(PlayItem),
+    /// What else someone is in, with the details set aside to come back to.
+    SearchPerson(String),
     /// There's nothing to play from: Settings, to add a source, with the
     /// details set aside to come back to.
     AddSource,
@@ -341,6 +344,7 @@ impl App {
             Action::Open(target) => self.open_detail(target),
             Action::PlayTitle(target) => self.play_title(target),
             Action::PlayVideo(item) => self.play_video(item, None),
+            Action::SearchPerson(name) => self.search_person(&name, tx),
             Action::AddSource => {
                 let details = std::mem::take(&mut self.nav.details);
                 let page = self.nav.page;
@@ -388,6 +392,7 @@ impl App {
         if self.nav.details.pop().is_none() && !self.nav.parked.is_empty() {
             self.nav.details = std::mem::take(&mut self.nav.parked);
             self.show(self.nav.parked_page, tx);
+            self.restore_scroll(tx);
         }
     }
 }
