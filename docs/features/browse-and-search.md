@@ -17,9 +17,9 @@ a sheet over the page. Typing anywhere searches.
 ## How to get to it (user POV)
 
 - **Home** in the top bar, the Rlex logo, or Ctrl+1.
-- Choose **Movies**, **TV Shows** or **Anime** above the featured title. The genre
-  menu beside them narrows the category, and changing category keeps the genre. **All** and
-  **All genres** bring back the full Home.
+- On Home, the filter button beside the search box opens categories and genres. The panel stays
+  open while you choose both; Escape or a click outside closes it. **All** and **All genres**
+  bring back the full Home.
 - A poster or **More info** opens details; **Close**, Escape or a click outside closes them.
 - The search box, Ctrl+F, Ctrl+K, `/`, or typing with nothing focused.
 
@@ -28,8 +28,8 @@ a sheet over the page. Typing anywhere searches.
 Preconditions: the baseline.
 
 - **Home.** `$R wait "Popular movies"`. `$R shot home` shows artwork, `Play` and `More info`.
-- **Filters.** `$R click Movies`, `$R click Genre --role "combo box"`, `$R click Comedy`, then `$R click "TV Shows"`.
-  Check that the genre stays selected and the rows switch to series. Choosing **All genres** and **All** restores Home.
+- **Filters.** `$R click Filter`, `$R click Movies`, `$R click Comedy`, `$R key Escape`. Home is headed
+  `Comedy movies` and the filter icon is orange. Choosing **All** and **All genres** restores Home.
 - **Details.** `$R click "More info"`, `$R wait "About"`. The sheet has the title's facts and
   cast. `$R key Escape` closes it.
 - **Search by typing.** `$R type "breaking bad"`, `$R wait "Results for “breaking bad”"`. The page
@@ -50,8 +50,6 @@ Preconditions: the baseline.
   (`src/ui/topbar.rs`). That's a bug in Rlex, not in the recipe. Use Escape.
 - Anime includes explicit anime types and genres, Kitsu IDs and animation from Japan.
   A source that omits those details can leave titles out of this filter.
-- `click` can't reach a genre below the menu's visible part. Pick one in view, or use Down and
-  Return.
 - Titles and rankings come from Cinemeta and change daily. Check the rows and the layout, not
   which titles they hold.
 - The cast comes from TVmaze (shows) and Wikidata (movies), so it changes too. A title without

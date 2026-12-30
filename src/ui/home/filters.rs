@@ -1,10 +1,10 @@
 //! Filters apply to the catalog rows. Personal shelves have no genre metadata.
-use rune::{El, row};
-use rune_kit::{Placement, Select};
+use rune::{Color, Cursor, El, col, el, row, text};
+use rune_kit::{Placement, popover, scrim};
 
-use super::super::theme::{space, t};
+use super::super::theme::{t, ty};
 use super::super::widgets::{Button, Variant};
-use super::{App, Load, Meta};
+use super::{App, Load, Meta, Page, icons};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Category {
@@ -16,7 +16,7 @@ enum Category {
 }
 
 #[derive(Default)]
-pub(super) struct Filters {
+pub struct Filters {
     category: Category,
     genre: Option<String>,
     open: bool,
@@ -51,6 +51,24 @@ impl Filters {
         };
         category && self.genre.as_deref().is_none_or(has)
     }
+
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// What's showing, as a heading: "Comedy movies", "TV Shows", "Drama".
+    pub fn title(&self) -> String {
+        let (alone, after) = match self.category {
+            Category::All => ("Everything", ""),
+            Category::Movies => ("Movies", " movies"),
+            Category::Shows => ("TV Shows", " TV shows"),
+            Category::Anime => ("Anime", " anime"),
+        };
+        match &self.genre {
+            Some(genre) => format!("{genre}{after}"),
+            None => alone.to_owned(),
+        }
+    }
 }
 
 /// The genres the loaded shelves hold. The same for every category, so the
@@ -74,53 +92,132 @@ fn genres(s: &App) -> Vec<&str> {
     genres
 }
 
-/// One centred row: the categories, then the genre menu, which opens into `layer`.
-pub(super) fn controls(s: &App, layer: &mut Vec<El>) -> El {
-    const ANY: &str = "All genres";
+/// The top bar's filter button. Its panel opens into `layer` and stays open
+/// while a category and a genre are chosen, over the rows they change.
+pub fn button(s: &App, layer: &mut Vec<El>) -> El {
+    const KEY: &str = "filter";
     let filters = &s.home.filters;
-    let mut categories = row().key("categories").gap(4.0);
-    for (label, category) in [
-        ("All", Category::All),
-        ("Movies", Category::Movies),
-        ("TV Shows", Category::Shows),
-        ("Anime", Category::Anime),
-    ] {
-        let selected = category == filters.category;
-        let button = Button::new(label).on_press(move |s: &mut App, _| {
-            s.home.filters.category = category;
-        });
-        let button = if selected {
-            button.variant(Variant::Glass)
-        } else {
-            button.variant(Variant::Ghost).ink(t().muted)
-        };
-        categories = categories.child(button.build().checked(selected));
+    if filters.open {
+        let content = panel(s)
+            .focus_return(KEY)
+            .modal(true, |s: &mut App| s.home.filters.close());
+        layer.push(scrim("filter-scrim", |s: &mut App| s.home.filters.close()));
+        layer.push(popover::anchored(
+            &t().kit,
+            content,
+            KEY,
+            Placement::BottomEnd,
+            8.0,
+        ));
     }
-
-    let mut options = vec![ANY];
-    options.extend(genres(s));
-    let genre = Select::new("genre", &options)
-        .label("Genre")
-        .current(Some(filters.genre.as_deref().unwrap_or(ANY)))
-        .placement(Placement::BottomStart)
-        .open(filters.open)
-        .on_toggle(|s: &mut App| s.home.filters.open = !s.home.filters.open)
-        .on_close(|s: &mut App| s.home.filters.open = false)
-        .on_choose(|s: &mut App, genre, _| {
-            s.home.filters.genre = (genre != ANY).then(|| genre.to_owned());
-            s.home.filters.open = false;
+    let button = Button::icon(&icons::FILTER, "Filter")
+        .key(KEY)
+        .variant(if filters.open {
+            Variant::Glass
+        } else {
+            Variant::Ghost
         })
-        .disabled(options.len() == 1 && filters.genre.is_none())
-        .build(&t().kit, layer);
+        .on_press(|s: &mut App, tx| {
+            s.home.filters.open = !s.home.filters.open;
+            // Choices change what's at the top, so show it.
+            tx.scroll_to_instant(Page::Home.key(), 0.0, 0.0);
+        });
+    if filters.active() {
+        button.ink(t().accent_hover)
+    } else {
+        button
+    }
+    .build()
+    .expanded(filters.open)
+}
 
-    row()
-        .key("filters")
-        .w_full()
-        .px(space::PAGE)
-        .py(10.0)
-        .gap(16.0)
-        .center()
+/// Categories on the left, genres in columns on the right.
+fn panel(s: &App) -> El {
+    const COLUMNS: usize = 3;
+    let filters = &s.home.filters;
+    let categories = col()
+        .key("categories")
+        .w(112.0)
+        .gap(2.0)
+        .role("radiogroup")
+        .label("Category")
+        .children(
+            [
+                ("All", Category::All),
+                ("Movies", Category::Movies),
+                ("TV Shows", Category::Shows),
+                ("Anime", Category::Anime),
+            ]
+            .map(|(label, category)| {
+                choice(label, category == filters.category, move |s| {
+                    s.home.filters.category = category;
+                })
+            }),
+        );
+    let choices: Vec<El> = std::iter::once(None)
+        .chain(genres(s).into_iter().map(Some))
+        .map(|genre| {
+            let value = genre.map(str::to_owned);
+            choice(
+                genre.unwrap_or("All genres"),
+                filters.genre.as_deref() == genre,
+                move |s| s.home.filters.genre = value.clone(),
+            )
+            .w(120.0)
+        })
+        .collect();
+    let mut grid = col()
+        .key("genres")
+        .gap(2.0)
+        .role("radiogroup")
+        .label("Genre");
+    let mut choices = choices.into_iter().peekable();
+    while choices.peek().is_some() {
+        grid = grid.child(row().gap(2.0).children(choices.by_ref().take(COLUMNS)));
+    }
+    let content = row()
+        .key("filter-panel")
+        .role("dialog")
+        .label("Filter")
+        .padding(10.0)
+        .gap(10.0)
+        .items_start()
         .child(categories)
-        // Room for the longest usual genre, so choosing one doesn't move the row.
-        .child(row().key("genre-slot").min_w(120.0).child(genre))
+        .child(el().w(1.0).self_stretch().fill(t().line))
+        .child(grid);
+    popover::raised(&t().kit, content, 12.0).fill(t().raised)
+}
+
+fn choice(label: &str, selected: bool, choose: impl Fn(&mut App) + 'static) -> El {
+    let th = t();
+    row()
+        .key(format!("choice-{label}"))
+        .h(30.0)
+        .px(10.0)
+        .center_y()
+        .radius(6.0)
+        .fill(if selected {
+            Color::WHITE.alpha(0.12)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(th.hover)
+        .cursor(Cursor::Pointer)
+        .role("radio")
+        .label(label)
+        .checked(selected)
+        .focusable(true)
+        .focus_selected(selected)
+        .on_press(choose)
+        .child(
+            text(label)
+                .font(if selected {
+                    ty::SMALL_STRONG
+                } else {
+                    ty::SMALL
+                })
+                .color(if selected { th.text } else { th.muted })
+                .group_color(th.text)
+                .truncate(),
+        )
 }

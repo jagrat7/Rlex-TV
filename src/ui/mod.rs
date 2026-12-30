@@ -370,6 +370,7 @@ impl App {
 
     /// Shows `page` where it was left scrolled.
     pub fn show(&mut self, page: Page, tx: &mut Tx) {
+        self.home.filters.close();
         if self.nav.page != page {
             self.nav.page = page;
             tx.scroll_to_instant(page.key(), 0.0, self.scrolled[page as usize].get());
@@ -424,13 +425,14 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(computers::ask_dialog(s))
             .child(toast::stack(s));
     }
-    let mut layer = Vec::new();
     let page = match s.nav.page {
-        Page::Home => home::page(s, cx, &mut layer),
+        Page::Home => home::page(s, cx),
         Page::Library => library::page(s, cx),
         Page::Search => search::page(s, cx),
         Page::Settings => settings::page(s, cx),
     };
+    // What floats over the page and the top bar.
+    let mut layer = Vec::new();
     let mut root = el()
         .key("app")
         .w_full()
@@ -445,7 +447,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         })
         .child(page)
-        .child(topbar::bar(s, cx))
+        .child(topbar::bar(s, cx, &mut layer))
         .children(layer);
     if let Some(detail) = s.nav.details.last() {
         root = root.child(detail::sheet(s, detail, cx));
