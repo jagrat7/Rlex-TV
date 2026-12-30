@@ -1,0 +1,83 @@
+/// PROTOTYPE: plays one video with libmpv and draws it with Blood's `ui`.
+/// Space pauses, arrows skip ten seconds, F fills the screen, Escape quits.
+namespace blood_player
+
+extern service Video {
+    fn open(path: std.ffi.CStr, host: u64) -> u64 = "video_open"
+    fn size(video: u64, w: u32, h: u32) = "video_size"
+    fn frame(video: u64, mut size: [u32]) -> Option<std.ffi.Ptr<u8>> = "video_frame"
+    fn toggle(video: u64) = "video_toggle"
+    fn skip(video: u64, seconds: i32) = "video_skip"
+    fn close(video: u64) = "video_close"
+    // `ui.Window.replace_image` takes a Blood slice; this takes libmpv's picture where it lies.
+    fn upload(host: u64, image: u64, rgba: std.ffi.Ptr<u8>, len: u64, w: u64, h: u64) -> u64 = "blood_ui_image"
+}
+
+@derive(Copy, Eq) pub enum Msg { Toggle, Skip(i32), Fullscreen, Quit }
+@derive(Copy) pub struct State { video: u64, picture: ui.ImageId }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Space, ui.Mods {}, .Toggle)
+    v.key(ui.KeyIn.Left, ui.Mods {}, .Skip(-10))
+    v.key(ui.KeyIn.Right, ui.Mods {}, .Skip(10))
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods {}, .Fullscreen)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+    v.image("video", v.vp(), s.picture)
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Video, std.sys.Host, std.mem.Arena } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: blood-player VIDEO")
+            return 1
+        }
+        let path = std.ffi.CStr.from_str(args[0]) catch { std.Malformed { .. } => { return 1 } }
+        play(path)
+    }
+}
+
+fn play(path: std.ffi.CStr) -> u8 needs { ui.WindowHost, Video } {
+    let sh = ui.Window.open(1280.0, 800.0, "Blood player", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let video = Video.open(path, sh.host_handle())
+    if video == 0 {
+        sh.close()
+        return 3
+    }
+    let s = State { video, picture: ui.ImageId.none() }
+    let w = ui.Scene.open<Msg>(16, 1280.0, 800.0)
+    let text = ui.OutlineText {}
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let size: buf<u32> = std.buf.filled<u32>(2, 0u32)
+    let open = true
+    while open {
+        let kind = w.step_with(s, mut sh, text, draw)
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64)
+            sh.poll_inputs_with(1000u64, mut into, mut w, mut s, text, draw) { mut s, move msg, move cmds =>
+                match msg {
+                    .Toggle => Video.toggle(s.video)
+                    .Skip(seconds) => Video.skip(s.video, seconds)
+                    .Fullscreen => cmds.fullscreen()
+                    .Quit => cmds.quit()
+                }
+                move cmds
+            }
+        }
+        let vp = w.vp()
+        Video.size(video, vp.w.to_u32(), vp.h.to_u32())
+        let into: [u32] = std.buf.slice_mut<u32>(mut size, 0u64, 2u64)
+        if Video.frame(video, mut into) is .Some(rgba) {
+            let pw = size.get(0).to_u64()
+            let ph = size.get(1).to_u64()
+            let id = Video.upload(sh.host_handle(), s.picture.raw.to_u64(), rgba, pw * ph * 4, pw, ph)
+            s.picture = ui.ImageId { raw: id.to_u32() }
+            w.invalidate()
+        }
+    }
+    Video.close(video)
+    sh.close()
+    0
+}

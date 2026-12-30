@@ -1,0 +1,25 @@
+/// PROTOTYPE: fetches each URL it's given over HTTPS, as Rlex would. Exits 1 if any fails.
+namespace blood_fetch
+
+fn fetch(url: str) -> bool needs { http.Client, std.sys.Stdio } {
+    match try http.Client.execute(http.ClientRequest.get(url)) {
+        .Ok(reply) => {
+            std.sys.Stdio.eprintln("${reply.status}  ${reply.body.len()} bytes  $url")
+            reply.status == 200
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("FAIL $e  $url")
+            false
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let ok = true
+        for url in std.os.args() {
+            if !fetch(url) { ok = false }
+        }
+        if ok { 0 } else { 1 }
+    }
+}

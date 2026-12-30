@@ -1,0 +1,78 @@
+# PROTOTYPE: builds prototypes/blood-player on clean Ubuntu and Windows machines, and drives its
+# window there. Neither has a graphics chip, so this says whether it works, not how fast.
+name: Blood prototype
+
+on:
+  pull_request:
+    paths: [prototypes/blood-player/**, .github/workflows/blood-prototype.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SERVICES: >-
+    https://v3-cinemeta.strem.io/meta/movie/tt0133093.json
+    https://images.metahub.space/poster/medium/tt0133093/img
+
+jobs:
+  ubuntu:
+    name: Ubuntu, X11, with sound
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install what it needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy clang-19 libmpv-dev libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            mesa-vulkan-drivers xvfb openbox xdotool ffmpeg pulseaudio
+      - name: Build
+        run: CC=clang-19 prototypes/blood-player/build.sh
+      - name: Drive it
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 & sleep 2
+          export DISPLAY=:99
+          openbox &
+          # A speaker that only records. PulseAudio won't start with PULSE_SERVER already set.
+          pulseaudio -n --daemonize=yes --exit-idle-time=-1 --load="module-null-sink sink_name=out" \
+            --load="module-native-protocol-unix socket=/tmp/pulse.sock auth-anonymous=1"
+          export PULSE_SERVER=unix:/tmp/pulse.sock
+          pactl info
+          prototypes/blood-player/check.py x11
+      - name: Reach the services Rlex uses
+        shell: bash
+        continue-on-error: true
+        run: target/blood-player/blood-fetch $SERVICES
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu
+          path: target/blood-player/check-x11
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install ffmpeg
+        run: choco install -y --no-progress ffmpeg
+      - name: Build
+        shell: pwsh
+        run: prototypes/blood-player/build.ps1
+      - name: Drive it
+        run: python prototypes/blood-player/check.py windows
+      - name: Reach the services Rlex uses
+        shell: bash
+        continue-on-error: true
+        run: target/blood-player/blood-fetch $SERVICES
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/blood-player/check-windows
