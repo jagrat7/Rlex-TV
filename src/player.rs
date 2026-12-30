@@ -13,7 +13,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,7 @@ mod stream;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use remote::worker;
 
-use crate::picture::Pictures;
+use crate::picture::{Hdr, Pictures};
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -63,6 +63,8 @@ pub struct Status {
     pub volume: f64,
     pub muted: bool,
     pub tracks: Vec<Track>,
+    /// How its colours are coded, when that isn't as a screen shows them.
+    pub hdr: Option<Hdr>,
     /// Set once: it played to the end, or why it couldn't play.
     pub ended: Option<Result<(), String>>,
 }
@@ -105,6 +107,13 @@ const ONLY_THE_VIDEO: [(&str, &str); 4] = [
     // Fonts are files too, and a way in through the font reader.
     ("embeddedfonts", "no"),
 ];
+
+/// Has mpv hand over an HDR picture's colours as they're coded, for the GPU to
+/// convert ([`Hdr`]). mpv's own conversion here turns everything brighter than
+/// 100 cd/m² white, and takes twice as long to draw a 4K picture.
+const AS_CODED: &str = "format:gamma=bt.1886:primaries=bt.709";
+/// How often to log how playback goes, at the debug level.
+const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 /// One video, playing until it ends or this is dropped.
 pub struct Player(Arc<Shared>);
@@ -384,19 +393,10 @@ impl Player {
         let Some(handle) = *mpv else {
             return;
         };
-        let (Ok(api), Ok(args)) = (
-            api(),
-            args.iter()
-                .map(|a| CString::new(*a))
-                .collect::<Result<Vec<_>, _>>(),
-        ) else {
-            return;
-        };
-        let mut pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        pointers.push(std::ptr::null());
-        // SAFETY: a null-terminated list of C strings, which mpv copies. The
-        // handle stays live while `mpv` is locked.
-        unsafe { (api.command_async)(handle.0, 0, pointers.as_mut_ptr()) };
+        if let Ok(api) = api() {
+            // SAFETY: the handle stays live while `mpv` is locked.
+            unsafe { api.command(handle, 0, args) };
+        }
     }
 
     #[cfg(test)]
@@ -465,6 +465,9 @@ impl Shared {
 
     fn listen(&self, api: &Api, mpv: Handle) {
         let (mut seeking, mut buffering) = (true, false);
+        // How the file codes brightness, its peak, and whether `AS_CODED` applies.
+        let (mut coded, mut peak, mut as_coded) = (String::new(), None, false);
+        let mut report = Instant::now();
         loop {
             // SAFETY: only this thread waits for events. An event and what it
             // points at stay valid until the next wait.
@@ -478,6 +481,8 @@ impl Shared {
                     let (prefix, text) = unsafe { (string(message.prefix), string(message.text)) };
                     log::warn!("mpv {prefix}: {}", text.trim_end());
                 }
+                // Not `video-out-params`: mpv 0.37 doesn't update it for this.
+                EVENT_COMMAND_REPLY if event.userdata == FILTER_SET => as_coded = event.error >= 0,
                 EVENT_SEEK => seeking = true,
                 EVENT_PLAYBACK_RESTART => seeking = false,
                 EVENT_END_FILE => {
@@ -508,6 +513,18 @@ impl Shared {
                         b"pause" => now.paused = flag().unwrap_or(now.paused),
                         b"mute" => now.muted = flag().unwrap_or(now.muted),
                         b"paused-for-cache" => buffering = flag().unwrap_or(false),
+                        b"video-params/sig-peak" => peak = number().or(peak),
+                        b"video-params/gamma" if property.format == FORMAT_STRING => {
+                            let was = Hdr::new(&coded, None).is_some();
+                            coded = unsafe { string(*(property.data as *const *const c_char)) };
+                            let is = Hdr::new(&coded, None).is_some();
+                            if is != was {
+                                let filter = if is { AS_CODED } else { "" };
+                                // SAFETY: this thread destroys the handle, after this loop.
+                                unsafe { api.command(mpv, FILTER_SET, &["vf", "set", filter]) };
+                                as_coded = false;
+                            }
+                        }
                         b"track-list" if property.format == FORMAT_STRING => {
                             let json = unsafe { string(*(property.data as *const *const c_char)) };
                             now.tracks = parse_tracks(&json);
@@ -516,6 +533,14 @@ impl Shared {
                     }
                 }
                 _ => {}
+            }
+            now.hdr = Hdr::new(&coded, peak).filter(|_| as_coded);
+            if now.hdr != before.hdr {
+                self.pictures.set_hdr(now.hdr);
+            }
+            if log::log_enabled!(log::Level::Debug) && report.elapsed() >= REPORT_EVERY {
+                report = Instant::now();
+                self.report(api, mpv);
             }
             now.loading = seeking || buffering;
             if now == before {
@@ -531,6 +556,40 @@ impl Shared {
                 (self.changed)();
             }
         }
+    }
+}
+
+impl Shared {
+    /// Says where pictures were lost, if they were: mpv skips those it can't
+    /// decode or draw in time, and the window those it doesn't get to.
+    fn report(&self, api: &Api, mpv: Handle) {
+        let get = |name: &CStr| {
+            // SAFETY: called on the thread that destroys the handle, before it does.
+            unsafe {
+                let value = (api.get_property_string)(mpv.0, name.as_ptr());
+                let text = string(value);
+                (api.free)(value.cast());
+                text
+            }
+        };
+        let (tally, size) = self.pictures.tally();
+        log::debug!(
+            "playback: {} {}x{} {} fps, {}, decoder {}; drawn at {}x{}: {}, not shown: {}, window drawn: {}; \
+             since the start, late: {}, not decoded: {}",
+            get(c"video-format"),
+            get(c"video-params/w"),
+            get(c"video-params/h"),
+            get(c"container-fps"),
+            get(c"video-params/gamma"),
+            get(c"hwdec-current"),
+            size[0],
+            size[1],
+            tally.drawn,
+            tally.unseen,
+            tally.window,
+            get(c"frame-drop-count"),
+            get(c"decoder-frame-drop-count"),
+        );
     }
 }
 
@@ -574,6 +633,7 @@ unsafe fn string(text: *const c_char) -> String {
 
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_LOG_MESSAGE: c_int = 2;
+const EVENT_COMMAND_REPLY: c_int = 5;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_SEEK: c_int = 20;
 const EVENT_PLAYBACK_RESTART: c_int = 21;
@@ -596,10 +656,13 @@ const PARAM_SW_FORMAT: c_int = 18;
 const PARAM_SW_STRIDE: c_int = 19;
 const PARAM_SW_POINTER: c_int = 20;
 
+/// Marks the reply to setting [`AS_CODED`]; other commands have 0.
+const FILTER_SET: u64 = 1;
+
 const UPDATE_FRAME: u64 = 1;
 
 /// The properties [`Status`] follows; an event names one by its place here.
-const OBSERVED: [(&CStr, c_int); 7] = [
+const OBSERVED: [(&CStr, c_int); 9] = [
     (c"time-pos", FORMAT_DOUBLE),
     (c"duration", FORMAT_DOUBLE),
     (c"volume", FORMAT_DOUBLE),
@@ -607,6 +670,8 @@ const OBSERVED: [(&CStr, c_int); 7] = [
     (c"mute", FORMAT_FLAG),
     (c"paused-for-cache", FORMAT_FLAG),
     (c"track-list", FORMAT_STRING),
+    (c"video-params/sig-peak", FORMAT_DOUBLE),
+    (c"video-params/gamma", FORMAT_STRING),
 ];
 
 /// `mpv_event`.
@@ -677,6 +742,8 @@ functions! {
     observe_property = "mpv_observe_property": fn(Mpv, u64, *const c_char, c_int) -> c_int;
     command_async = "mpv_command_async": fn(Mpv, u64, *mut *const c_char) -> c_int;
     wait_event = "mpv_wait_event": fn(Mpv, f64) -> *mut Event;
+    get_property_string = "mpv_get_property_string": fn(Mpv, *const c_char) -> *mut c_char;
+    free = "mpv_free": fn(*mut c_void);
     error_string = "mpv_error_string": fn(c_int) -> *const c_char;
     render_create = "mpv_render_context_create": fn(*mut Render, Mpv, *mut Param) -> c_int;
     render_set_update_callback = "mpv_render_context_set_update_callback":
@@ -687,6 +754,19 @@ functions! {
 }
 
 impl Api {
+    /// Queues a command. Its reply carries `id`.
+    ///
+    /// # Safety
+    /// `mpv` hasn't been destroyed.
+    unsafe fn command(&self, mpv: Handle, id: u64, args: &[&str]) {
+        let args: Result<Vec<_>, _> = args.iter().map(|a| CString::new(*a)).collect();
+        let Ok(args) = args else { return };
+        let mut pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+        pointers.push(std::ptr::null());
+        // SAFETY: a null-terminated list of C strings, which mpv copies.
+        unsafe { (self.command_async)(mpv.0, id, pointers.as_mut_ptr()) };
+    }
+
     fn error(&self, code: c_int) -> String {
         // SAFETY: returns a static string for any code.
         unsafe { string((self.error_string)(code)) }
@@ -901,6 +981,25 @@ mod live_tests {
         wait(&player, "the end", |s| s.ended.is_some() || !s.loading);
         assert!(matches!(player.status().ended, Some(Err(_))));
         assert_eq!(asked.load(Ordering::Relaxed), 0);
+    }
+
+    /// Played here and, over HTTP with a key, in a worker.
+    #[test]
+    #[ignore = "needs libmpv and bubblewrap"]
+    fn live_leaves_hdr_for_the_gpu() {
+        const HDR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/test/hdr.mkv");
+        let hdr = wait(&open(HDR, None), "HDR", |s| s.hdr.is_some()).hdr;
+        // What the clip says it was mastered on.
+        assert!(hdr.is_some_and(|hdr| !hdr.hlg && (hdr.peak - 1000.0).abs() < 1.0));
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let (url, _) = serve(std::fs::read(HDR).unwrap(), None);
+            let player = open_with(&url, None, Some("key"));
+            assert_eq!(wait(&player, "HDR", |s| s.hdr.is_some()).hdr, hdr);
+        }
+        let player = open(CLIP, None);
+        let status = wait(&player, "SDR", |s| !s.loading && s.position > 0.5);
+        assert_eq!(status.hdr, None);
     }
 
     #[test]
