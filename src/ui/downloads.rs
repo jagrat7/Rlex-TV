@@ -1,4 +1,4 @@
-//! Downloads: the torrent engine's transfers. While the page shows, `poll`
+//! Downloads: the torrent engine's transfers. While Settings shows, `poll`
 //! reads the engine's numbers once a second, and the view runs only when
 //! they changed.
 
@@ -7,18 +7,17 @@ use std::time::Duration;
 use rune::{Color, El, Tx, col, el, row, text};
 
 use super::format::{fmt_bytes, fmt_speed};
-use super::theme::{float_shadow, space, t, ty};
-use super::topbar::BAR_H;
-use super::widgets::{
-    Button, Size, Tone, Variant, busy, empty_state, error_text, page_title, panel, progress, tag,
-};
-use super::{App, Page, icons, scroller};
+use super::theme::{float_shadow, t, ty};
+use super::widgets::{Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, tag};
+use super::{App, Page, icons};
 use crate::state::EngineStatus;
 use crate::torrent::TorrentInfo;
 
 #[derive(Default)]
 pub struct Downloads {
     list: Vec<TorrentInfo>,
+    /// Reveal the section after Settings has opened.
+    pub(super) reveal: bool,
     /// When to read the engine again, on the poll clock.
     next: f64,
     /// A download waiting on "keep or delete its files?".
@@ -29,9 +28,12 @@ impl App {
     /// While Downloads shows, reads the engine's numbers once a second;
     /// `true` when they changed.
     pub fn refresh_downloads(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        if self.nav.page != Page::Downloads || !self.nav.details.is_empty() {
+        if self.nav.page != Page::Settings || !self.nav.details.is_empty() {
             self.downloads.next = 0.0;
             return false;
+        }
+        if std::mem::take(&mut self.downloads.reveal) {
+            tx.scroll_into_view("Downloads");
         }
         let wait = self.downloads.next - clock;
         if wait > 0.0 {
@@ -75,7 +77,7 @@ enum Command {
     Remove { delete_files: bool },
 }
 
-pub fn page(s: &App, _: &mut rune::Cx<App>) -> El {
+pub fn transfers(s: &App) -> El {
     let status = match &s.core.engine {
         EngineStatus::Starting => Some(busy("Starting the torrent engine…")),
         EngineStatus::Failed(err) => Some(error_text(format!(
@@ -85,21 +87,15 @@ pub fn page(s: &App, _: &mut rune::Cx<App>) -> El {
     };
     // The engine starts when needed, so "off" also means nothing downloading.
     let idle = matches!(s.core.engine, EngineStatus::Ready(_) | EngineStatus::Off);
-    let mut content = col()
-        .key("downloads")
-        .w_full()
-        .px(space::PAGE)
-        .pt(BAR_H + 28.0)
-        .pb(56.0)
-        .gap(20.0)
-        .child(page_title("Downloads"))
-        .children(status);
-    content = if s.downloads.list.is_empty() && idle {
-        content.child(empty_state(
-            &icons::DOWNLOAD,
-            "Nothing downloading",
-            "Torrent streams you play show up here while they download.",
-        ))
+    let content = col().key("downloads").w_full().gap(12.0).children(status);
+    if s.downloads.list.is_empty() && idle {
+        content.child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(rune::icon(&icons::DOWNLOAD, 16.0).color(t().muted))
+                .child(muted("Nothing downloading")),
+        )
     } else {
         content.child(
             col()
@@ -107,8 +103,7 @@ pub fn page(s: &App, _: &mut rune::Cx<App>) -> El {
                 .gap(12.0)
                 .children(s.downloads.list.iter().map(torrent_card)),
         )
-    };
-    scroller(s, Page::Downloads, content)
+    }
 }
 
 fn torrent_card(torrent: &TorrentInfo) -> El {
@@ -161,11 +156,13 @@ fn torrent_card(torrent: &TorrentInfo) -> El {
         .child(
             row()
                 .gap(16.0)
+                .flex_wrap()
                 .center_y()
                 .justify_between()
                 .child(
                     row()
                         .gap(18.0)
+                        .flex_wrap()
                         .children(stats.map(|s| text(s).font(ty::CAPTION).color(th.muted))),
                 )
                 .child(
@@ -249,4 +246,43 @@ pub fn confirm_dialog(s: &App) -> Option<El> {
             .transition(rune::Transition::opacity())
             .child(dialog),
     )
+}
+
+#[test]
+fn transfer_actions_fit_settings_and_removal_can_be_cancelled() {
+    use super::tests::{press, runtime, settle};
+
+    // Leave polling off so the idle engine doesn't replace this fixture.
+    let mut rt = runtime();
+    rt.poll = None;
+    rt.set_viewport((960.0, 600.0), 1.0);
+    rt.update(|app, tx| {
+        app.nav.page = Page::Settings;
+        app.downloads.list.push(TorrentInfo {
+            id: 7,
+            name: "A long title ".repeat(12),
+            state: "live".into(),
+            error: None,
+            progress: 0.5,
+            downloaded_bytes: 5_000_000_000,
+            total_bytes: 10_000_000_000,
+            down_speed: 32.0,
+            up_speed: 3.0,
+            peers: 124,
+            finished: false,
+            paused: false,
+        });
+        tx.scroll_into_view("Downloads");
+    });
+    settle(&mut rt);
+    assert!(rt.find("Pause").is_some());
+    rt.update(|s, _| s.downloads.list[0].paused = true);
+    settle(&mut rt);
+    assert!(rt.find("Resume").is_some());
+    press(&mut rt, "Remove");
+    assert_eq!(rt.state.downloads.confirm.as_ref().unwrap().0, 7);
+    assert!(rt.find("Keep files").is_some());
+    assert!(rt.find("Delete files").is_some());
+    press(&mut rt, "Cancel");
+    assert!(rt.state.downloads.confirm.is_none());
 }

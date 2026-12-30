@@ -3,6 +3,8 @@
 //! catalog rows every source offers. Every poster plays from its hover
 //! button; clicking the poster opens its details.
 
+mod filters;
+
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use rune::{Cx, El, SurfaceFit, col, el, row, text};
@@ -26,6 +28,7 @@ const OVERLAP: f32 = 72.0;
 
 pub struct Home {
     pub rows: Vec<Shelf>,
+    filters: filters::Filters,
     /// Bumped whenever the catalog list changes, so late results for an old
     /// list are dropped.
     generation: u64,
@@ -43,6 +46,7 @@ impl Default for Home {
         };
         Self {
             rows: Vec::new(),
+            filters: filters::Filters::default(),
             generation: 0,
             seed,
         }
@@ -124,28 +128,51 @@ impl App {
 pub fn page(s: &App, cx: &mut Cx<App>) -> El {
     let [w, h] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
     let scale = cx.env().scale;
-    let billboard = billboard(s, w, (h * 0.68).clamp(440.0, 660.0));
+    let filtered = s.home.filters.active();
+    let billboard = if filtered {
+        None
+    } else {
+        billboard(s, w, (h * 0.68 - BAR_H).clamp(440.0, 660.0))
+    };
     let has_billboard = billboard.is_some();
 
     let mut shelves = col().key("shelves").w_full().gap(space::SECTION).pb(64.0);
     shelves = if has_billboard {
         shelves.mt(-OVERLAP)
     } else {
-        shelves.pt(BAR_H + 24.0)
+        shelves.pt(16.0)
     };
-    shelves = shelves
-        .children(continue_watching(s, scale))
-        .children(recently_added(s, scale));
+    if !filtered {
+        shelves = shelves
+            .children(continue_watching(s, scale))
+            .children(recently_added(s, scale));
+    }
+    let mut shown = false;
     for (i, row) in s.home.rows.iter().enumerate() {
         let body = match &row.items {
             Load::Loading => skeleton_strip(),
             Load::Failed(err) => {
                 error_text(format!("Couldn't load this list: {err}")).mx(space::PAGE)
             }
+            Load::Ready(items) if filtered => {
+                let matches: Vec<_> = items.iter().filter(|m| s.home.filters.matches(m)).collect();
+                if matches.is_empty() {
+                    continue;
+                }
+                strip(s, &format!("filtered-{i}"), matches.len(), POSTER_H, |i| {
+                    meta_card(s, i, matches[i], scale)
+                })
+            }
             Load::Ready(items) if items.is_empty() => muted("Nothing here yet.").mx(space::PAGE),
             Load::Ready(items) => meta_strip(s, &format!("home-{i}"), items, scale),
         };
+        shown = true;
         shelves = shelves.child(shelf(&row.catalog.title, body));
+    }
+    if filtered && !shown {
+        shelves = shelves.child(
+            muted("No matching titles. Try another genre or reset the filters.").mx(space::PAGE),
+        );
     }
     scroller(
         s,
@@ -153,6 +180,8 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
         col()
             .key("home")
             .w_full()
+            .pt(BAR_H)
+            .child(filters::controls(s))
             .children(billboard)
             .child(shelves),
     )

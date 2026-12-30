@@ -6,6 +6,7 @@ a sheet over the page. Typing anywhere searches.
 ## Sub-features
 
 - `browse-home` shows the featured title and rows of popular and top rated titles.
+- `browse-filters` combines a category and genre across loaded Home catalogs.
 - `browse-details` shows a title's scores, story, cast and similar titles.
 - `browse-episodes` lists a series by season and marks which episode is next.
 - `search-results` finds movies and series by name.
@@ -15,6 +16,8 @@ a sheet over the page. Typing anywhere searches.
 ## How to get to it (user POV)
 
 - **Home** in the top bar, the Rlex logo, or Ctrl+1.
+- Choose **Movies**, **TV Shows** or **Anime** above the featured title. **Genre** narrows
+  the category. **All** keeps the selected genre, and **Reset** clears both filters.
 - A poster or **More info** opens details; **Close**, Escape or a click outside closes them.
 - The search box, Ctrl+F, Ctrl+K, `/`, or typing with nothing focused.
 
@@ -23,6 +26,8 @@ a sheet over the page. Typing anywhere searches.
 Preconditions: the baseline.
 
 - **Home.** `$R wait "Popular movies"`. `$R shot home` shows artwork, `Play` and `More info`.
+- **Filters.** `$R click Movies`, `$R click Genre`, `$R click Drama`, then `$R click "TV Shows"`.
+  Check that the genre stays selected and the rows switch to series. `$R click Reset` restores Home.
 - **Details.** `$R click "More info"`, `$R wait "About"`. The sheet has the title's facts and
   cast. `$R key Escape` closes it.
 - **Search by typing.** `$R type "breaking bad"`, `$R wait "Results for “breaking bad”"`. The page
@@ -37,6 +42,8 @@ Preconditions: the baseline.
 - Escape clears the search only while the box has the keyboard. If it doesn't, press Ctrl+F first.
 - The **Clear** button in the search box does nothing: it's drawn without a handler
   (`src/ui/topbar.rs`). That's a bug in Rlex, not in the recipe. Use Escape.
+- Anime includes explicit anime types and genres, Kitsu IDs and animation from Japan.
+  A source that omits those details can leave titles out of this filter.
 - Titles and rankings come from Cinemeta and change daily. Check the rows and the layout, not
   which titles they hold.
 - The quotes in `Results for “…”` are curly.

@@ -8,7 +8,7 @@ use crate::addons::Meta;
 use crate::player::{Player, Status, Track, TrackKind};
 use crate::state::Core;
 
-fn runtime() -> Runtime<App> {
+pub(super) fn runtime() -> Runtime<App> {
     let mut rt = Runtime::new(
         App::with(Core::empty(), Bg::detached()),
         view,
@@ -21,7 +21,7 @@ fn runtime() -> Runtime<App> {
     rt
 }
 
-fn settle(rt: &mut Runtime<App>) {
+pub(super) fn settle(rt: &mut Runtime<App>) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -103,13 +103,7 @@ fn pressing_a_poster_opens_its_details() {
 #[test]
 fn every_page_builds_with_nothing_loaded() {
     let mut rt = runtime();
-    for page in [
-        Page::Library,
-        Page::Downloads,
-        Page::Settings,
-        Page::Search,
-        Page::Home,
-    ] {
+    for page in [Page::Library, Page::Settings, Page::Search, Page::Home] {
         rt.update(move |s, tx| s.act(Action::Go(page), tx));
         settle(&mut rt);
         assert!(rt.find(page.key()).is_some(), "{page:?} shows");
@@ -146,7 +140,7 @@ fn sent(rt: &Runtime<App>) -> Vec<String> {
     rt.state.player.as_ref().unwrap().player.sent()
 }
 
-fn press(rt: &mut Runtime<App>, path: &str) {
+pub(super) fn press(rt: &mut Runtime<App>, path: &str) {
     let (x, y) = rt
         .find(path)
         .unwrap_or_else(|| panic!("{path} is on screen"));
@@ -345,4 +339,77 @@ fn a_long_track_list_scrolls_to_the_highlighted_one() {
     assert!(!inside(&rt, "track-Sub-None"));
     key(&mut rt, Key::Enter);
     assert_eq!(sent(&rt), ["set sid 18"]);
+}
+
+#[test]
+fn top_filters_intersect_and_reset_at_minimum_window_size() {
+    let mut rt = runtime();
+    rt.set_viewport((960.0, 600.0), 1.0);
+    rt.update(|s,_| {
+        let titles: Vec<Meta> = serde_json::from_value(serde_json::json!([
+            {"type":"movie","name":"Movie","id":"m","genre":["Drama"]},
+            {"type":"series","name":"Show","id":"s","genres":["Drama"]},
+            {"type":"series","name":"Cartoon","id":"c","genres":["Animation","Action"],"country":"US"},
+            {"type":"series","name":"Anime show","id":"a","genres":["Animation","Action"],"country":"Japan"},
+            {"type":"movie","name":"Anime film","id":"f","genre":["Anime","Comedy"]}
+        ])).unwrap();
+        s.home.rows = vec![super::home::Shelf {
+            catalog: s.core.home_catalogs().remove(0),
+            items: Load::Ready(titles),
+        }];
+    });
+    settle(&mut rt);
+    let mut edge = 0.0;
+    for name in ["All", "Movies", "TV Shows", "Anime", "genre-picker"] {
+        let ([x, y, w, h], _) = rt.presented(name).unwrap();
+        assert!(
+            x >= edge && x + w <= 960.0 && y >= super::topbar::BAR_H && y + h <= 140.0,
+            "{name} at {x}, {y}"
+        );
+        edge = x + w;
+    }
+    press(&mut rt, "Movies");
+    press(&mut rt, "genre-picker");
+    press(&mut rt, "Drama");
+    let first = "filtered-0/scroll/#0/0/poster";
+    let second = "filtered-0/scroll/#0/1/poster";
+    assert!(rt.find(second).is_none());
+    press(&mut rt, first);
+    assert_eq!(rt.state.nav.details[0].target.id, "m");
+    key(&mut rt, Key::Escape);
+    press(&mut rt, "TV Shows");
+    press(&mut rt, first);
+    assert_eq!(rt.state.nav.details[0].target.id, "s");
+    key(&mut rt, Key::Escape);
+    press(&mut rt, "Anime");
+    assert!(rt.find("filtered-0").is_none());
+    press(&mut rt, "genre-picker");
+    press(&mut rt, "Action");
+    assert!(rt.find(second).is_none());
+    press(&mut rt, first);
+    assert_eq!(rt.state.nav.details[0].target.id, "a");
+    key(&mut rt, Key::Escape);
+    press(&mut rt, "genre-picker");
+    press(&mut rt, "All genres");
+    assert!(rt.find(second).is_some());
+    press(&mut rt, "Reset");
+    assert!(rt.find("billboard").is_some());
+    assert!(rt.find("Reset").is_none());
+}
+
+#[test]
+fn downloads_shortcut_reveals_settings_transfers() {
+    let mut rt = runtime();
+    rt.set_viewport((960.0, 600.0), 1.0);
+    key(&mut rt, Key::Command('3'));
+    assert_eq!(rt.state.nav.page, Page::Settings);
+    let ([_, y, _, h], _) = rt.presented("downloads").unwrap();
+    assert!(
+        y >= super::topbar::BAR_H && y + h <= 601.0,
+        "transfers at {y} with height {h}"
+    );
+    key(&mut rt, Key::Command('2'));
+    assert_eq!(rt.state.nav.page, Page::Library);
+    key(&mut rt, Key::Command(','));
+    assert_eq!(rt.state.nav.page, Page::Settings);
 }

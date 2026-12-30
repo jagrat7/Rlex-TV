@@ -12,13 +12,13 @@ paused, resumed, or removed with or without its files.
 
 ## How to get to it (user POV)
 
-- **Downloads** in the top bar, or Ctrl+3.
+- **Settings** → **Downloads**, or Ctrl+3 to jump there directly.
 
 ## Driving it with scripts/verify/rlex
 
 Preconditions: the baseline.
 
-- **Empty list.** `$R click Downloads`, `$R tree "Nothing downloading"`.
+- **Empty list.** `$R key ctrl+3`, `$R tree "Nothing downloading"`.
 - **Remove dialog.** `$R snap downloads-remove --scene remove --at 1`. The picture shows
   `Remove this download?` with Cancel, Keep files and Delete files.
 

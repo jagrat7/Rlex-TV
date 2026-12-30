@@ -14,7 +14,7 @@ a GPU-rendered UI framework with its own layout, text and springs.
   (Stremio's metadata service, no API key needed). Add any [Stremio addon](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md)
   URL as a source.
 - **Torrent streaming built in.** An in-process [librqbit](https://github.com/ikatson/rqbit)
-  engine streams torrents from their first bytes, with a downloads page.
+  engine streams torrents from their first bytes, with download controls in Settings.
 - **Your other computers.** Watch what's on your Windows PC from your Linux laptop, or the other
   way round.
 - **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
