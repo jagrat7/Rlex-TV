@@ -225,7 +225,10 @@ fn aired_day(video: &Video) -> Option<i64> {
 
 /// Days from 1970-01-01 to the date `text` starts with (`2008-01-20…`).
 fn day_number(text: &str) -> Option<i64> {
-    let mut parts = text.get(..10)?.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let mut parts = text
+        .get(..10)?
+        .splitn(3, '-')
+        .map(|p| p.parse::<i64>().ok());
     let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
@@ -270,11 +273,11 @@ pub fn tabs(id: u64, current: EpisodesTab) -> El {
                     d.tab = tab;
                 }
             })
-            .child(text(label.to_string()).font(ty::SMALL_STRONG).color(if selected {
-                th.bg
-            } else {
-                th.text
-            }))
+            .child(
+                text(label.to_string())
+                    .font(ty::SMALL_STRONG)
+                    .color(if selected { th.bg } else { th.text }),
+            )
     };
     row()
         .key("episode-tabs")
@@ -375,7 +378,11 @@ pub fn heatmap(s: &App, d: &Detail, meta: &Meta, width: f32) -> El {
                     .gap(GAP)
                     .center_y()
                     .child(season_label(season, i == 0))
-                    .children(chunk.iter().map(|video| score_cell(s, d, video, range, cell)))
+                    .children(
+                        chunk
+                            .iter()
+                            .map(|video| score_cell(s, d, video, range, cell)),
+                    )
             })
             .collect()
     };
@@ -441,11 +448,9 @@ fn legend(range: Range) -> El {
         .center_y()
         .child(number(range.lo))
         .child(
-            el().w(96.0)
-                .h(8.0)
-                .radius(4.0)
-                .clip_rounded(4.0)
-                .child(cover().linear_gradient(FRAC_PI_2, [(0.0, ramp(0.0).0), (1.0, ramp(1.0).0)])),
+            el().w(96.0).h(8.0).radius(4.0).clip_rounded(4.0).child(
+                cover().linear_gradient(FRAC_PI_2, [(0.0, ramp(0.0).0), (1.0, ramp(1.0).0)]),
+            ),
         )
         .child(number(range.hi))
 }
@@ -455,11 +460,8 @@ fn season_label(season: u32, shown: bool) -> El {
         0 => "SP".to_string(),
         n => format!("S{n}"),
     };
-    el().w(LABEL_W).children(shown.then(|| {
-        text(label)
-            .font(ty::SMALL_STRONG)
-            .color(t().muted)
-    }))
+    el().w(LABEL_W)
+        .children(shown.then(|| text(label).font(ty::SMALL_STRONG).color(t().muted)))
 }
 
 /// A season of a long show in one line: its average, and the way into it.

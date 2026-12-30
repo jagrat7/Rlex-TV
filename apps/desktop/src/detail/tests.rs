@@ -124,10 +124,9 @@ fn a_show_never_watched_opens_at_the_top_of_its_first_season() {
 fn no_detail_offers_to_mark_anything_watched() {
     // A movie with its sources out, and a finished entry that once read
     // "Watched".
-    let movie: Meta = serde_json::from_value(
-        serde_json::json!({"id": "tt2", "type": "movie", "name": "Film"}),
-    )
-    .unwrap();
+    let movie: Meta =
+        serde_json::from_value(serde_json::json!({"id": "tt2", "type": "movie", "name": "Film"}))
+            .unwrap();
     let mut rt = runtime();
     rt.update(|s, _| {
         let target = DetailTarget::from_meta(&movie);
@@ -178,6 +177,25 @@ fn the_heatmap_takes_the_lists_place_and_a_cell_goes_back_to_it() {
     assert_eq!(d.season, Some(2));
     assert!(d.episode.is_none() && d.streams.is_none());
     assert!(has(&rt, "ep-tt1:2:5") && !has(&rt, "heatmap"));
+
+    // In a window too short for the list, it scrolls to the episode.
+    rt.set_viewport((1280.0, 800.0), 1.0);
+    rt.update(|s, tx| {
+        let id = s.nav.details[0].id;
+        s.reveal_episode(id, "tt1:2:12".into(), tx);
+    });
+    settle(&mut rt);
+    let sheet = format!("detail-{}", rt.state.nav.details[0].id);
+    let rect = |key: &str| {
+        let elements = rt.elements();
+        let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("{key} is built")).rect
+    };
+    let ([_, top, _, height], [_, y, _, h]) = (rect(&sheet), rect("ep-tt1:2:12"));
+    assert!(
+        y >= top && y + h <= top + height,
+        "{y}+{h} in {top}+{height}"
+    );
 }
 
 #[test]
@@ -198,7 +216,10 @@ fn a_long_shows_seasons_stay_folded_until_pressed() {
 
 #[test]
 fn find_match_searches_and_escape_closes_it() {
-    let mut rt = library_sheet(vec![file("/films/Home Video (2010).mkv", "movie:homevideo")]);
+    let mut rt = library_sheet(vec![file(
+        "/films/Home Video (2010).mkv",
+        "movie:homevideo",
+    )]);
     press(&mut rt, "match");
     assert!(has(&rt, "match-dialog"));
     let MatchDialog::Open(search) = &rt.state.nav.details[0].match_dialog else {
@@ -222,7 +243,10 @@ fn find_match_searches_and_escape_closes_it() {
 
 #[test]
 fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
-    let mut rt = library_sheet(vec![file("/films/Home Video (2010).mkv", "movie:homevideo")]);
+    let mut rt = library_sheet(vec![file(
+        "/films/Home Video (2010).mkv",
+        "movie:homevideo",
+    )]);
     press(&mut rt, "match");
     rt.update(|s, _| {
         let MatchDialog::Open(search) = &mut s.nav.details[0].match_dialog else {

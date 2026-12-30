@@ -10,9 +10,7 @@ use rune_kit::TextInput;
 use crate::app::detail::Detail;
 use crate::app::images::px;
 use crate::app::theme::{float_shadow, t, ty};
-use crate::app::widgets::{
-    Button, Size, Tone, Variant, busy, dotted, error_text, muted, tag,
-};
+use crate::app::widgets::{Button, Size, Tone, Variant, busy, dotted, error_text, muted, tag};
 use crate::app::{App, DetailTarget, Load, icons};
 use rlex_core::library::{Library, LocalFile, Match, match_files};
 use rlex_core::ratings::is_imdb_id;
@@ -151,11 +149,7 @@ impl App {
         let Some(d) = self.nav.details.iter().find(|d| d.id == id) else {
             return;
         };
-        let files: Vec<LocalFile> = self
-            .own_files(&d.target.id)
-            .into_iter()
-            .cloned()
-            .collect();
+        let files: Vec<LocalFile> = self.own_files(&d.target.id).into_iter().cloned().collect();
         if files.is_empty() {
             return;
         }
@@ -215,19 +209,20 @@ impl App {
                 return;
             };
             search.applying = false;
-            // Neither a match nor a "no": Cinemeta didn't answer, or there
-            // was nothing to ask it.
-            if trial.misses.is_empty() && trial.files.iter().all(|f| f.matched.is_none()) {
-                return s.toast_error("Couldn't look up an automatic match.");
-            }
             if s.core.scanning {
                 return s.toast_info("The library is being scanned. Try again when it's done.");
             }
-            let changes = trial
+            // Only files Cinemeta answered about: a lookup that failed
+            // leaves its file as it was.
+            let changes: Vec<_> = trial
                 .files
                 .into_iter()
+                .filter(|f| f.matched.is_some() || trial.misses.contains(&f.cluster))
                 .map(|f| (f.path, f.matched))
                 .collect();
+            if changes.is_empty() {
+                return s.toast_error("Couldn't look up an automatic match.");
+            }
             s.set_matches(id, changes, &trial.misses);
         });
     }
@@ -298,9 +293,8 @@ fn candidates(
         .map(|m| {
             let year = m.year_label().map(str::to_string);
             MatchCandidate {
-                reason: parsed.and_then(|(title, wanted)| {
-                    reason(&m.name, year.as_deref(), title, *wanted)
-                }),
+                reason: parsed
+                    .and_then(|(title, wanted)| reason(&m.name, year.as_deref(), title, *wanted)),
                 id: m.id.clone(),
                 kind: m.kind.clone(),
                 name: m.name.clone(),
@@ -321,8 +315,8 @@ fn reason(name: &str, year: Option<&str>, title: &str, wanted: Option<u16>) -> O
             .collect::<String>()
     };
     let same_name = plain(name) == plain(title);
-    let same_year = wanted.is_some()
-        && year.and_then(|y| y.get(..4)).and_then(|y| y.parse().ok()) == wanted;
+    let same_year =
+        wanted.is_some() && year.and_then(|y| y.get(..4)).and_then(|y| y.parse().ok()) == wanted;
     let reason = match (same_name, same_year) {
         (true, true) => "Same title and year",
         (true, false) => "Same title",
@@ -398,13 +392,19 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
             muted("Nothing found. Try another spelling of the title.")
         }
         Load::Ready(found) => {
+            // Clear of the scroll bar.
             let list = col()
                 .w_full()
                 .gap(4.0)
+                .pr(12.0)
                 .children(found.iter().map(|c| candidate_row(s, id, c, scale)));
             el().w_full()
                 .h(room(found.len()))
-                .child(crate::app::scroll::scroll_area("match-results", list, |_| {}))
+                .child(crate::app::scroll::scroll_area(
+                    "match-results",
+                    list,
+                    |_| {},
+                ))
         }
     };
 
