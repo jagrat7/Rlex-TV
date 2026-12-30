@@ -616,4 +616,149 @@ mod tests {
         assert_eq!(&response.bytes().await?[..], &vec![2; N]);
         Ok(())
     }
+
+    #[tear_pbt::test(runs = 60)]
+    fn prop_rolling_cache_preserves_pins_bounds_unpinned_and_keeps_decoys() {
+        use std::collections::HashMap;
+        use tear_pbt::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Write {
+                slot: usize,
+                pieces: Vec<usize>,
+                pin_live: bool,
+            },
+            Pin {
+                slot: usize,
+                pinned: bool,
+            },
+            SetLimit(u64),
+            Trim,
+        }
+
+        let op = gens::frequency([
+            (
+                3,
+                gens::tuple((
+                    gens::usize_range(0..=2),
+                    gens::vec(gens::usize_range(1..=5), 1..=3),
+                    gens::bool(),
+                ))
+                .map(|(slot, pieces, pin_live)| Op::Write {
+                    slot,
+                    pieces,
+                    pin_live,
+                }),
+            ),
+            (
+                3,
+                gens::tuple((gens::usize_range(0..=2), gens::bool()))
+                    .map(|(slot, pinned)| Op::Pin { slot, pinned }),
+            ),
+            (2, gens::u64_range(0..=20).map(Op::SetLimit)),
+            (1, gens::constant(Op::Trim)),
+        ]);
+
+        property(
+            (gens::u64_range(4..=20), gens::vec(op, 2..=12)),
+            |cx, (initial_limit, ops)| {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = tmp.path().join("cache");
+                fs::create_dir_all(&root).unwrap();
+                let decoy_root = root.join("unrelated.mkv");
+                fs::write(&decoy_root, b"keep-me").unwrap();
+
+                let cache = Cache::new(root.clone(), initial_limit);
+                let mut limit = initial_limit;
+                let mut tick = 1u64;
+                let mut pinned_bytes: HashMap<String, u64> = HashMap::new();
+
+                for step in ops {
+                    match step {
+                        Op::Write {
+                            slot,
+                            pieces,
+                            pin_live,
+                        } => {
+                            let k = key(slot);
+                            let lease = cache.acquire(k.clone(), "ep", b"meta").unwrap();
+                            let dir = root.join(&k);
+                            let decoy = dir.join("keep.txt");
+                            fs::write(&decoy, b"stay").unwrap();
+                            for (i, size) in pieces.iter().enumerate() {
+                                let path = dir.join(format!("{i}.piece"));
+                                fs::write(&path, vec![7u8; *size]).unwrap();
+                                tick += 1;
+                                stamp(&path, tick).unwrap();
+                            }
+                            tick += 1;
+                            stamp(&dir.join("source.torrent"), tick).unwrap();
+                            if pin_live && !pinned_bytes.contains_key(&k) {
+                                cache.pin(&k, true).unwrap();
+                                cx.collect("pinned");
+                            }
+                            let during = cache.trim().unwrap();
+                            let active = during.iter().find(|it| it.key == k && it.active);
+                            prop_assert!(active.is_some(), "active lease {k} must not be evicted");
+                            let active = active.unwrap();
+                            if active.pinned {
+                                pinned_bytes.insert(k.clone(), active.bytes);
+                            }
+                            drop(lease);
+                        }
+                        Op::Pin { slot, pinned } => {
+                            let k = key(slot);
+                            let before = cache.trim().unwrap();
+                            if let Some(item) = before.iter().find(|it| it.key == k)
+                                && item.pinned != pinned
+                            {
+                                cache.pin(&k, pinned).unwrap();
+                                if pinned {
+                                    pinned_bytes.insert(k, item.bytes);
+                                    cx.collect("pinned");
+                                } else {
+                                    pinned_bytes.remove(&k);
+                                    cx.collect("unpinned");
+                                }
+                            }
+                        }
+                        Op::SetLimit(new_limit) => {
+                            limit = new_limit;
+                            cache.set_limit(new_limit);
+                        }
+                        Op::Trim => {}
+                    }
+
+                    let items = cache.trim().unwrap();
+                    let unpinned_total: u64 = items
+                        .iter()
+                        .filter(|it| !it.pinned)
+                        .map(|it| it.bytes)
+                        .sum();
+                    prop_assert!(
+                        unpinned_total <= limit,
+                        "unpinned bytes {unpinned_total} exceeded limit {limit}"
+                    );
+                    for (k, expected) in &pinned_bytes {
+                        let found = items.iter().find(|it| &it.key == k);
+                        prop_assert!(found.is_some(), "pinned item {k} was evicted");
+                        let found = found.unwrap();
+                        prop_assert!(found.pinned);
+                        prop_assert_eq!(found.bytes, *expected);
+                    }
+                    prop_assert_eq!(fs::read(&decoy_root).unwrap(), b"keep-me");
+                    for slot in 0..=2 {
+                        let decoy = root.join(key(slot)).join("keep.txt");
+                        if decoy.parent().unwrap().exists() {
+                            prop_assert_eq!(fs::read(&decoy).unwrap(), b"stay");
+                        }
+                    }
+                }
+            },
+        )
+        .cover("pinned", 25.0)
+        .cover("unpinned", 5.0)
+        .check();
+    }
 }

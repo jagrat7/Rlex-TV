@@ -508,3 +508,48 @@ fn pipeline(
         cache: None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn prop_hdr_peak_is_always_finite_and_in_valid_range() {
+        let gamma = gens::one_of([
+            gens::constant_from(["pq", "hlg", "bt.1886", "srgb", ""]).map(str::to_string),
+            gens::ascii_printable().max_len(12),
+        ]);
+        let peak = gens::option(
+            gens::f64()
+                .allow_nan(true)
+                .allow_infinity(true)
+                .allow_neg_zero(true),
+        );
+
+        property((gamma, peak), |cx, (gamma, peak)| {
+            let hdr = Hdr::new(&gamma, peak);
+            match gamma.as_str() {
+                "pq" => {
+                    cx.collect("pq");
+                    let hdr = hdr.expect("pq should produce Hdr");
+                    prop_assert!(!hdr.hlg);
+                    prop_assert!(hdr.peak.is_finite());
+                    prop_assert!((SDR_WHITE..9999.0).contains(&hdr.peak));
+                }
+                "hlg" => {
+                    cx.collect("hlg");
+                    let hdr = hdr.expect("hlg should produce Hdr");
+                    prop_assert!(hdr.hlg);
+                    prop_assert!(hdr.peak.is_finite());
+                    prop_assert!((SDR_WHITE..9999.0).contains(&hdr.peak));
+                }
+                _ => {
+                    cx.collect("sdr");
+                    prop_assert_eq!(hdr, None);
+                }
+            }
+        })
+        .check();
+    }
+}

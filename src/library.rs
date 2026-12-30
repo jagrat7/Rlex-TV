@@ -1756,3 +1756,102 @@ mod live_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn prop_plain_strips_control_and_bidi_is_bounded_and_idempotent() {
+        let ch = gens::one_of([
+            gens::char(),
+            gens::constant_from([
+                '\0', '\n', '\r', '\t', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}',
+                '\u{2069}',
+            ]),
+        ]);
+        let input = gens::string_of(ch, 0..=48);
+        let limit = gens::usize_range(0..=32);
+
+        property((input, limit), |_cx, (s, most)| {
+            let cleaned = plain(&s, most);
+            prop_assert!(cleaned.chars().count() <= most);
+            prop_assert!(cleaned.chars().all(|c| !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )));
+            prop_assert_eq!(plain(&cleaned, most), cleaned);
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn prop_distrusted_keeps_distinct_arcs_and_seasons_apart() {
+        let arc = gens::alphanumeric().min_len(1).max_len(16);
+        let ep = gens::u32_range(1..=50);
+        let season = gens::u32_range(1..=10);
+
+        property((arc.clone(), arc, ep, season), |_cx, (a, b, ep, season)| {
+            let make = |parsed: Parsed| LocalFile {
+                path: PathBuf::from("Shows/Episode.mkv"),
+                size: 1024,
+                modified: 100,
+                parsed,
+                quality: Quality::default(),
+                cluster: "show".into(),
+                matched: Some(Match {
+                    id: "tt9335498".into(),
+                    kind: "series".into(),
+                    name: "Show".into(),
+                    poster: None,
+                    background: None,
+                    year: None,
+                }),
+                remote: None,
+            };
+
+            let f_a = make(Parsed {
+                title: "Show".into(),
+                episode: Some(ep),
+                alt_title: Some(format!("Show - {a}")),
+                ..Default::default()
+            })
+            .distrusted()
+            .unwrap();
+            let f_b = make(Parsed {
+                title: "Show".into(),
+                episode: Some(ep),
+                alt_title: Some(format!("Show - {b}")),
+                ..Default::default()
+            })
+            .distrusted()
+            .unwrap();
+
+            prop_assert!(f_a.parsed.alt_title.is_none());
+            if a.eq_ignore_ascii_case(&b) {
+                prop_assert_eq!(f_a.video_id(), f_b.video_id());
+            } else {
+                prop_assert_ne!(f_a.video_id(), f_b.video_id());
+            }
+
+            let s1 = make(Parsed {
+                title: "Show".into(),
+                season: Some(season),
+                ..Default::default()
+            })
+            .distrusted()
+            .unwrap();
+            let s2 = make(Parsed {
+                title: "Show".into(),
+                season: Some(season + 1),
+                ..Default::default()
+            })
+            .distrusted()
+            .unwrap();
+            prop_assert_ne!(s1.video_id(), s2.video_id());
+        })
+        .check();
+    }
+}
