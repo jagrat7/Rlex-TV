@@ -162,8 +162,9 @@ impl Server {
 
     /// The user's answer to an [`Ask`].
     pub fn answer(&self, ask: u64, allow: bool) {
-        if let Some(answer) = self.shared.asks.lock().unwrap().remove(&ask) {
-            let _ = answer.send(allow);
+        let answer = self.shared.asks.lock().unwrap().remove(&ask);
+        if let Some(answer) = answer {
+            answer.send(allow).ok();
         }
     }
 
@@ -262,7 +263,7 @@ async fn answer_who(here: Here) -> std::io::Result<()> {
         // Windows reports an answer that couldn't be delivered as an error here.
         match socket.recv_from(&mut heard).await {
             Ok((n, from)) if &heard[..n] == WHO => {
-                let _ = socket.send_to(&here, from).await;
+                socket.send_to(&here, from).await.ok();
             }
             Ok(_) => {}
             Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -484,7 +485,7 @@ mod tests {
     impl Drop for Shared {
         fn drop(&mut self) {
             self.server.take();
-            let _ = std::fs::remove_dir_all(&self.dir);
+            std::fs::remove_dir_all(&self.dir).ok();
         }
     }
 

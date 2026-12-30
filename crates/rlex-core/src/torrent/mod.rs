@@ -397,6 +397,6 @@ mod live_tests {
         let listed = engine.torrents();
         assert_eq!(listed.len(), 1);
         engine.remove(listed[0].id, true).await.unwrap();
-        let _ = std::fs::remove_dir_all(dir);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

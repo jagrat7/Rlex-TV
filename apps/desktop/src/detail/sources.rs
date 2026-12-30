@@ -6,7 +6,9 @@
 use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::app::detail::Detail;
-use crate::app::format::{fmt_bytes, fmt_clock, fmt_date, fmt_minutes, fmt_time_left, runtime_minutes};
+use crate::app::format::{
+    fmt_bytes, fmt_clock, fmt_date, fmt_minutes, fmt_time_left, runtime_minutes,
+};
 use crate::app::images::px;
 use crate::app::play::{local_item, next_up, play_item};
 use crate::app::theme::{t, ty};

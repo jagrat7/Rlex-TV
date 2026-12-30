@@ -21,10 +21,10 @@ use rune::{
 
 use crate::app::{App, Bg};
 use crate::awake::Awake;
-use rlex_player::picture::{self, Pictures, Shows};
-use rlex_player::{Player, Status, Track, TrackKind};
 use rlex_core::tracks::{TrackChoices, language};
 use rlex_core::watch::PlayItem;
+use rlex_player::picture::{self, Pictures, Shows};
+use rlex_player::{Player, Status, Track, TrackKind};
 
 const CONTROLS_LINGER_SECS: f64 = 3.0;
 const SAVE_EVERY_SECS: f64 = 5.0;

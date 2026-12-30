@@ -69,7 +69,7 @@ pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
                 path.display(),
                 backup.display()
             );
-            let _ = std::fs::rename(&path, &backup);
+            std::fs::rename(&path, &backup).ok();
             T::default()
         }),
         Err(err) if err.kind() == ErrorKind::NotFound => T::default(),

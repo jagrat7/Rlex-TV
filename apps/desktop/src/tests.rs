@@ -6,8 +6,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use crate::app::{Action, App, Bg, DetailTarget, Load, Page, on_key, play, poll, view};
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
-use rlex_player::{Player, Status, Track, TrackKind};
 use rlex_core::state::Core;
+use rlex_player::{Player, Status, Track, TrackKind};
 
 pub(crate) fn runtime() -> Runtime<App> {
     let mut rt = Runtime::new(

@@ -1,8 +1,8 @@
 //! The player's visual layer: video, controls, seek bar and track menu.
 
 use rune::{
-    Color, Cursor, Cx, El, Icon, Phase, PointerButton, Transition, Tx, col, el, icon, row,
-    spacer, text,
+    Color, Cursor, Cx, El, Icon, Phase, PointerButton, Transition, Tx, col, el, icon, row, spacer,
+    text,
 };
 
 use crate::app::format::fmt_clock;
@@ -361,4 +361,3 @@ fn choice<S: Host>(
                 .truncate(),
         )
 }
-

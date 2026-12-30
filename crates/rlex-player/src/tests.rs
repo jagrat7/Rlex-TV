@@ -1,25 +1,19 @@
 use super::*;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_mpv_track_lists() {
-        let tracks = parse_tracks(
-            r#"[{"id":1,"type":"video","selected":true},
-                {"id":1,"type":"audio","lang":"eng","selected":true,"codec":"ac3"},
-                {"id":2,"type":"sub","title":"SDH","selected":false}]"#,
-        );
-        assert_eq!(tracks.len(), 2);
-        assert_eq!(tracks[0].kind, TrackKind::Audio);
-        assert_eq!(tracks[0].lang.as_deref(), Some("eng"));
-        assert!(tracks[0].selected);
-        assert_eq!(tracks[1].title.as_deref(), Some("SDH"));
-    }
+#[test]
+fn reads_mpv_track_lists() {
+    let tracks = parse_tracks(
+        r#"[{"id":1,"type":"video","selected":true},
+            {"id":1,"type":"audio","lang":"eng","selected":true,"codec":"ac3"},
+            {"id":2,"type":"sub","title":"SDH","selected":false}]"#,
+    );
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0].kind, TrackKind::Audio);
+    assert_eq!(tracks[0].lang.as_deref(), Some("eng"));
+    assert!(tracks[0].selected);
+    assert_eq!(tracks[1].title.as_deref(), Some("SDH"));
 }
 
-#[cfg(test)]
 mod live_tests {
     use std::io::{Read as _, Write as _};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -246,11 +240,12 @@ mod live_tests {
                     let mut request = [0; 4096];
                     let n = stream.read(&mut request).unwrap_or(0);
                     if let Some(elsewhere) = elsewhere {
-                        let _ = write!(
+                        write!(
                             stream,
                             "HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\n\
                              Content-Length: 0\r\nConnection: close\r\n\r\n"
-                        );
+                        )
+                        .ok();
                         return;
                     }
                     let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
@@ -260,7 +255,7 @@ mod live_tests {
                         .and_then(|r| r.split('-').next()?.parse().ok())
                         .unwrap_or(0);
                     let body = &clip[from.min(clip.len())..];
-                    let _ = write!(
+                    write!(
                         stream,
                         "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\n\
                          Accept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\
@@ -268,13 +263,14 @@ mod live_tests {
                         clip.len() - 1,
                         clip.len(),
                         body.len()
-                    );
+                    )
+                    .ok();
                     let body = if interrupt && first {
                         &body[..1024]
                     } else {
                         body
                     };
-                    let _ = stream.write_all(body);
+                    stream.write_all(body).ok();
                 });
             }
         });

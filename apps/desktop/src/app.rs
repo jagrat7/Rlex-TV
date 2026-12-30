@@ -14,14 +14,16 @@ use std::time::Duration;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Live, OverlayHandle, PointerButton, Tx, Waker, el};
 
 pub use crate::detail::{self, Detail, cast, ratings, sources};
-pub use crate::pages::{home, library, search, settings};
 pub use crate::pages::settings::{cache, computers, downloads};
+pub use crate::pages::{home, library, search, settings};
 pub use crate::player::{self, play};
 pub use crate::shell::bg::Bg;
 pub use crate::shell::images::Images;
 pub use crate::shell::strip::Strips;
 pub use crate::shell::toast::Toasts;
-pub use crate::shell::{dev, format, icons, images, poster, scroll, strip, theme, toast, topbar, widgets};
+pub use crate::shell::{
+    dev, format, icons, images, poster, scroll, strip, theme, toast, topbar, widgets,
+};
 pub use rlex_core::addons::Meta;
 
 use crate::awake::Awake;

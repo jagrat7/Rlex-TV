@@ -92,11 +92,11 @@ pub(super) fn start(
         let mut session = match platform::spawn() {
             Ok((session, control, input, frame, audio)) => {
                 *LIVE_PLAYERS.0.lock().unwrap() += 1;
-                let _ = started.send(Ok((control, input, frame, audio)));
+                started.send(Ok((control, input, frame, audio))).ok();
                 session
             }
             Err(err) => {
-                let _ = started.send(Err(err));
+                started.send(Err(err)).ok();
                 return;
             }
         };
@@ -139,7 +139,7 @@ pub(super) fn start(
         ready.recv()?.context("Couldn't isolate the video player")?;
     send(&mut control, &(launch.start, launch.volume, launch.muted))?;
     std::thread::Builder::new().spawn(move || {
-        let _ = stream::serve(input, launch, stop);
+        stream::serve(input, launch, stop).ok();
     })?;
     let surface = Arc::new(Mutex::new(Surface::default()));
     let copy = surface.clone();
@@ -236,7 +236,7 @@ fn run(
         let (status, fresh): (Status, bool) = receive(pipe)?;
         let status = checked(status)?;
         shared.pictures.set_hdr(status.hdr);
-        let _ = beat.try_send(());
+        beat.try_send(()).ok();
         if !started {
             started = true;
             progress = Instant::now();

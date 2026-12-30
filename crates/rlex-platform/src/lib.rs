@@ -12,6 +12,7 @@ pub fn windows_file_id(path: &std::path::Path) -> Option<String> {
     let file = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
     // SAFETY: FILE_ID_INFO is plain data, and the call writes at most its size.
     let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open, and `info` is writable for the size given.
     let ok = unsafe {
         GetFileInformationByHandleEx(
             file.as_raw_handle(),

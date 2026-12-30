@@ -1,5 +1,5 @@
 //! The top bar, laid over the page: the brand, the pages, search and
-//! Settings. Clear over a page's artwork, it frosts over as the page scrolls
+//! Settings. Clear over a page's artwork, it darkens as the page scrolls
 //! under it (a live value the page sets, so scrolling never runs the view).
 
 use std::f32::consts::PI;
@@ -17,9 +17,10 @@ pub const BAR_H: f32 = 64.0;
 pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let th = t();
     let gradient = cover().linear_gradient(PI, [(0.0, th.bg.alpha(0.92)), (1.0, th.bg.alpha(0.0))]);
-    let frost = cover()
-        .fill(th.bg.alpha(0.8))
-        .backdrop_blur(20.0)
+    // A fill, not a backdrop blur: the bar is always up, and a blur would hold
+    // its textures for as long as the window is.
+    let shade = cover()
+        .fill(th.bg.alpha(0.94))
         .live_opacity(&s.bar)
         .child(
             el().pin(Some(0.0), None, Some(0.0), Some(0.0))
@@ -35,7 +36,7 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         .gap(30.0)
         .center_y()
         .child(gradient)
-        .child(frost);
+        .child(shade);
     if let Some(parked) = s.nav.parked.last() {
         bar = bar.child(
             Button::new(format!("Back to {}", parked.target.name))

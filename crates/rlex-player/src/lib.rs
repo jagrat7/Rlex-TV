@@ -14,7 +14,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
@@ -39,11 +39,13 @@ mod stream;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use remote::worker;
 
+mod mpv;
 pub mod picture;
 #[cfg(test)]
 mod tests;
 
 use crate::picture::{Hdr, Pictures};
+use mpv::*;
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -109,7 +111,9 @@ static LIVE_PLAYERS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 /// process that exits while mpv is decoding can crash in the video driver.
 pub fn finish() {
     let (count, changed) = &LIVE_PLAYERS;
-    let _ = changed.wait_timeout_while(count.lock().unwrap(), Duration::from_secs(2), |n| *n > 0);
+    changed
+        .wait_timeout_while(count.lock().unwrap(), Duration::from_secs(2), |n| *n > 0)
+        .ok();
 }
 
 struct Shared {
@@ -299,7 +303,7 @@ impl Player {
                 move || {
                     shared.listen(api, mpv);
                     shared.pictures.stop();
-                    let _ = painter.join();
+                    painter.join().ok();
                     shared.mpv.lock().unwrap().take();
                     // SAFETY: the render context is freed, and nothing else holds the handle.
                     (api.terminate_destroy)({ mpv }.0);
@@ -371,7 +375,9 @@ impl Player {
         #[cfg(any(test, feature = "test-support"))]
         self.0.sent.lock().unwrap().push(args.join(" "));
         if let Some(commands) = &self.0.commands {
-            let _ = commands.try_send(args.iter().map(|s| s.to_string()).collect());
+            commands
+                .try_send(args.iter().map(|s| s.to_string()).collect())
+                .ok();
             return;
         }
         let mpv = self.0.mpv.lock().unwrap();
@@ -440,7 +446,7 @@ impl Shared {
         };
         #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
         if _isolated {
-            let _ = remote::draw(Player(self.clone()), draw);
+            remote::draw(Player(self.clone()), draw).ok();
             std::process::exit(1);
         }
         self.pictures.paint(draw);
@@ -462,8 +468,12 @@ impl Shared {
             match event.id {
                 EVENT_SHUTDOWN => break,
                 EVENT_LOG_MESSAGE => {
-                    let message = unsafe { &*(event.data as *const LogMessage) };
-                    let (prefix, text) = unsafe { (string(message.prefix), string(message.text)) };
+                    // SAFETY: this event's data is an `mpv_event_log_message`, whose
+                    // strings are valid until the next wait.
+                    let (prefix, text) = unsafe {
+                        let message = &*(event.data as *const LogMessage);
+                        (string(message.prefix), string(message.text))
+                    };
                     log::warn!("mpv {prefix}: {}", text.trim_end());
                 }
                 // Not `video-out-params`: mpv 0.37 doesn't update it for this.
@@ -471,6 +481,7 @@ impl Shared {
                 EVENT_SEEK => seeking = true,
                 EVENT_PLAYBACK_RESTART => seeking = false,
                 EVENT_END_FILE => {
+                    // SAFETY: this event's data is an `mpv_event_end_file`.
                     let end = unsafe { &*(event.data as *const EndFile) };
                     match end.reason {
                         END_EOF => now.ended = Some(Ok(())),
@@ -480,15 +491,18 @@ impl Shared {
                     }
                 }
                 EVENT_PROPERTY_CHANGE => {
+                    // SAFETY: this event's data is an `mpv_event_property`.
                     let property = unsafe { &*(event.data as *const Property) };
                     let name = OBSERVED[event.userdata as usize].0;
                     // `None` while mpv has no value, such as before the file opens.
                     let number = || {
                         (property.format == FORMAT_DOUBLE)
+                            // SAFETY: a double property's data points at a double.
                             .then(|| unsafe { *(property.data as *const f64) })
                     };
                     let flag = || {
                         (property.format == FORMAT_FLAG)
+                            // SAFETY: a flag property's data points at an int.
                             .then(|| unsafe { *(property.data as *const c_int) } != 0)
                     };
                     match name.to_bytes() {
@@ -501,6 +515,7 @@ impl Shared {
                         b"video-params/sig-peak" => peak = number().or(peak),
                         b"video-params/gamma" if property.format == FORMAT_STRING => {
                             let was = Hdr::new(&coded, None).is_some();
+                            // SAFETY: a string property's data points at a C string.
                             coded = unsafe { string(*(property.data as *const *const c_char)) };
                             let is = Hdr::new(&coded, None).is_some();
                             if is != was {
@@ -511,6 +526,7 @@ impl Shared {
                             }
                         }
                         b"track-list" if property.format == FORMAT_STRING => {
+                            // SAFETY: a string property's data points at a C string.
                             let json = unsafe { string(*(property.data as *const *const c_char)) };
                             now.tracks = parse_tracks(&json);
                         }
@@ -601,197 +617,4 @@ fn parse_tracks(json: &str) -> Vec<Track> {
     });
     tracks.retain(|t| t.kind != TrackKind::Other);
     tracks
-}
-
-/// # Safety
-/// `text` is null or a C string.
-unsafe fn string(text: *const c_char) -> String {
-    if text.is_null() {
-        return String::new();
-    }
-    unsafe { CStr::from_ptr(text) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-// What Rlex uses of mpv's client.h and render.h (client API 2.x, mpv 0.35 on).
-
-const EVENT_SHUTDOWN: c_int = 1;
-const EVENT_LOG_MESSAGE: c_int = 2;
-const EVENT_COMMAND_REPLY: c_int = 5;
-const EVENT_END_FILE: c_int = 7;
-const EVENT_SEEK: c_int = 20;
-const EVENT_PLAYBACK_RESTART: c_int = 21;
-const EVENT_PROPERTY_CHANGE: c_int = 22;
-
-const END_EOF: c_int = 0;
-const END_ERROR: c_int = 4;
-
-const ERROR_LOADING_FAILED: c_int = -13;
-const ERROR_NOTHING_TO_PLAY: c_int = -16;
-const ERROR_UNKNOWN_FORMAT: c_int = -17;
-
-const FORMAT_STRING: c_int = 1;
-const FORMAT_FLAG: c_int = 3;
-const FORMAT_DOUBLE: c_int = 5;
-
-const PARAM_API_TYPE: c_int = 1;
-const PARAM_SW_SIZE: c_int = 17;
-const PARAM_SW_FORMAT: c_int = 18;
-const PARAM_SW_STRIDE: c_int = 19;
-const PARAM_SW_POINTER: c_int = 20;
-
-/// Marks the reply to setting [`AS_CODED`]; other commands have 0.
-const FILTER_SET: u64 = 1;
-
-const UPDATE_FRAME: u64 = 1;
-
-/// The properties [`Status`] follows; an event names one by its place here.
-const OBSERVED: [(&CStr, c_int); 9] = [
-    (c"time-pos", FORMAT_DOUBLE),
-    (c"duration", FORMAT_DOUBLE),
-    (c"volume", FORMAT_DOUBLE),
-    (c"pause", FORMAT_FLAG),
-    (c"mute", FORMAT_FLAG),
-    (c"paused-for-cache", FORMAT_FLAG),
-    (c"track-list", FORMAT_STRING),
-    (c"video-params/sig-peak", FORMAT_DOUBLE),
-    (c"video-params/gamma", FORMAT_STRING),
-];
-
-/// `mpv_event`.
-#[repr(C)]
-struct Event {
-    id: c_int,
-    error: c_int,
-    userdata: u64,
-    data: *mut c_void,
-}
-
-/// `mpv_event_property`.
-#[repr(C)]
-struct Property {
-    name: *const c_char,
-    format: c_int,
-    data: *mut c_void,
-}
-
-/// The start of `mpv_event_end_file`.
-#[repr(C)]
-struct EndFile {
-    reason: c_int,
-    error: c_int,
-}
-
-/// The start of `mpv_event_log_message`.
-#[repr(C)]
-struct LogMessage {
-    prefix: *const c_char,
-    level: *const c_char,
-    text: *const c_char,
-}
-
-/// `mpv_render_param`: a type and a pointer to its value.
-#[repr(C)]
-struct Param(c_int, *mut c_void);
-
-type Mpv = *mut c_void;
-type Render = *mut c_void;
-
-macro_rules! functions {
-    ($($field:ident = $symbol:literal: fn($($arg:ty),*) $(-> $out:ty)?;)*) => {
-        struct Api {
-            $($field: unsafe extern "C" fn($($arg),*) $(-> $out)?,)*
-            _library: libloading::Library,
-        }
-
-        impl Api {
-            /// # Safety
-            /// `library` is libmpv.
-            unsafe fn load(library: libloading::Library) -> Result<Self, libloading::Error> {
-                Ok(Self {
-                    $($field: *unsafe { library.get(concat!($symbol, "\0").as_bytes()) }?,)*
-                    _library: library,
-                })
-            }
-        }
-    };
-}
-
-functions! {
-    create = "mpv_create": fn() -> Mpv;
-    initialize = "mpv_initialize": fn(Mpv) -> c_int;
-    terminate_destroy = "mpv_terminate_destroy": fn(Mpv);
-    set_option_string = "mpv_set_option_string": fn(Mpv, *const c_char, *const c_char) -> c_int;
-    request_log_messages = "mpv_request_log_messages": fn(Mpv, *const c_char) -> c_int;
-    observe_property = "mpv_observe_property": fn(Mpv, u64, *const c_char, c_int) -> c_int;
-    command_async = "mpv_command_async": fn(Mpv, u64, *mut *const c_char) -> c_int;
-    wait_event = "mpv_wait_event": fn(Mpv, f64) -> *mut Event;
-    get_property_string = "mpv_get_property_string": fn(Mpv, *const c_char) -> *mut c_char;
-    free = "mpv_free": fn(*mut c_void);
-    error_string = "mpv_error_string": fn(c_int) -> *const c_char;
-    render_create = "mpv_render_context_create": fn(*mut Render, Mpv, *mut Param) -> c_int;
-    render_set_update_callback = "mpv_render_context_set_update_callback":
-        fn(Render, unsafe extern "C" fn(*mut c_void), *mut c_void);
-    render_update = "mpv_render_context_update": fn(Render) -> u64;
-    render = "mpv_render_context_render": fn(Render, *mut Param) -> c_int;
-    render_free = "mpv_render_context_free": fn(Render);
-}
-
-impl Api {
-    /// Queues a command. Its reply carries `id`.
-    ///
-    /// # Safety
-    /// `mpv` hasn't been destroyed.
-    unsafe fn command(&self, mpv: Handle, id: u64, args: &[&str]) {
-        let args: Result<Vec<_>, _> = args.iter().map(|a| CString::new(*a)).collect();
-        let Ok(args) = args else { return };
-        let mut pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        pointers.push(std::ptr::null());
-        // SAFETY: a null-terminated list of C strings, which mpv copies.
-        unsafe { (self.command_async)(mpv.0, id, pointers.as_mut_ptr()) };
-    }
-
-    fn error(&self, code: c_int) -> String {
-        // SAFETY: returns a static string for any code.
-        unsafe { string((self.error_string)(code)) }
-    }
-}
-
-/// libmpv, loaded the first time it's needed. A failure isn't kept, so
-/// installing it is enough to play the next video.
-fn api() -> anyhow::Result<&'static Api> {
-    static API: OnceLock<Api> = OnceLock::new();
-    if let Some(api) = API.get() {
-        return Ok(api);
-    }
-    let (path, missing) = if cfg!(windows) {
-        // By its full path, so a file of that name elsewhere is never loaded.
-        let exe = std::env::current_exe().context("can't find rlex.exe's folder")?;
-        (
-            exe.with_file_name("libmpv-2.dll"),
-            "libmpv-2.dll is missing. It has to be in the same folder as rlex.exe.",
-        )
-    } else if cfg!(target_os = "macos") {
-        // dyld doesn't look in Homebrew's folder on Apple Silicon.
-        let homebrew = Path::new("/opt/homebrew/lib/libmpv.2.dylib");
-        let path = if homebrew.exists() {
-            homebrew.into()
-        } else {
-            "libmpv.2.dylib".into()
-        };
-        (path, "libmpv is missing. Install mpv.")
-    } else {
-        (
-            "libmpv.so.2".into(),
-            "libmpv is missing. Install mpv (Debian and Ubuntu: libmpv2).",
-        )
-    };
-    // SAFETY: loads libmpv and looks up functions by their names in its headers.
-    let api = unsafe { libloading::Library::new(&path).and_then(|library| Api::load(library)) }
-        .map_err(|err| {
-            log::error!("{}: {err}", path.display());
-            anyhow!(missing)
-        })?;
-    Ok(API.get_or_init(|| api))
 }

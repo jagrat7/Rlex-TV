@@ -12,9 +12,9 @@ use futures::FutureExt as _;
 use crate::app::{App, DetailTarget};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::{LocalFile, LocalVideo};
-use rlex_player::{Launch, Player};
 use rlex_core::state::{EngineStart, FoundStream, StreamResults};
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
+use rlex_player::{Launch, Player};
 
 impl App {
     /// Plays a whole title from a poster or the Home billboard: the movie,
@@ -357,9 +357,8 @@ pub fn latest_relevant<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Vid
         let season = meta
             .seasons()
             .into_iter()
-            .filter(|season| *season != 0)
-            .last()
-            .or_else(|| meta.seasons().into_iter().last());
+            .rfind(|season| *season != 0)
+            .or_else(|| meta.seasons().into_iter().next_back());
         season
             .and_then(|season| meta.episodes(season).into_iter().last())
             .or_else(|| episodes.last().copied())

@@ -360,6 +360,12 @@ pub struct Client {
     http: reqwest::Client,
 }
 
+impl Default for Client {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Client {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
@@ -441,7 +447,7 @@ fn items<T: DeserializeOwned>(value: Option<&Value>) -> Vec<T> {
     };
     values
         .iter()
-        .filter_map(|v| match serde_json::from_value(v.clone()) {
+        .filter_map(|v| match T::deserialize(v) {
             Ok(item) => Some(item),
             Err(err) => {
                 log::debug!("skipping malformed addon item: {err}");

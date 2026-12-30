@@ -214,7 +214,7 @@ impl Pictures {
             }
             // All in use: the GPU gives one back when it's asked how far it is.
             drop(s);
-            let _ = gpu.poll(wgpu::PollType::Poll);
+            gpu.poll(wgpu::PollType::Poll).ok();
             s = self.state.lock().unwrap();
             if s.free.is_empty() {
                 s = self
@@ -456,7 +456,11 @@ impl Gpu {
         let coded = hdr.map_or(0.0, |hdr| if hdr.hlg { 2.0 } else { 1.0 });
         let peak = hdr.map_or(0.0, |hdr| hdr.peak);
         let place = corners.into_iter().chain([coded, peak, SDR_WHITE, 0.0]);
-        let bytes: Vec<u8> = place.flat_map(|v| v.to_ne_bytes()).collect();
+        // On the stack: this runs on every frame the window draws.
+        let mut bytes = [0u8; 32];
+        for (into, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(place) {
+            *into = value.to_ne_bytes();
+        }
         queue.write_buffer(&self.place, 0, &bytes);
         if self.pipeline.as_ref().is_none_or(|(f, _)| *f != format) {
             self.pipeline = Some((format, pipeline(device, &self.layout, format)));

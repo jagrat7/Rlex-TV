@@ -8,7 +8,9 @@ use rune::{Color, El, Tx, col, el, row, text};
 
 use crate::app::format::{fmt_bytes, fmt_speed};
 use crate::app::theme::{float_shadow, t, ty};
-use crate::app::widgets::{Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, tag};
+use crate::app::widgets::{
+    Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, tag,
+};
 use crate::app::{App, Page, icons};
 use rlex_core::state::EngineStatus;
 use rlex_core::torrent::TorrentInfo;

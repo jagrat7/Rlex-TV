@@ -178,8 +178,8 @@ impl Cache {
                 if item.bytes == 0 {
                     let dir = self.root.join(&item.key);
                     fs::remove_file(dir.join("source.torrent"))?;
-                    let _ = fs::remove_file(dir.join("name"));
-                    let _ = fs::remove_dir(dir);
+                    fs::remove_file(dir.join("name")).ok();
+                    fs::remove_dir(dir).ok();
                     continue;
                 }
             }
@@ -374,7 +374,7 @@ impl Drop for Playback {
         let lease = self.lease.take();
         crate::runtime::get().spawn(async move {
             session.stop().await;
-            let _ = tokio::task::spawn_blocking(move || drop(lease)).await;
+            tokio::task::spawn_blocking(move || drop(lease)).await.ok();
         });
     }
 }

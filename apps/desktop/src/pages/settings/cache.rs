@@ -38,7 +38,7 @@ impl App {
             .cache_gb
             .filter(|n| (1..=u64::MAX / GB).contains(n))
             .unwrap_or(10);
-        self.settings.cache.size = TextEdit::new(&size.to_string());
+        self.settings.cache.size = TextEdit::new(size.to_string());
         self.settings.cache.store.set_limit(size * GB);
         if self.core.settings.stream_cache {
             self.refresh_cache(None);

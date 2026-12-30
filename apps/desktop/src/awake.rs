@@ -6,6 +6,12 @@ pub struct Awake {
     _release: tokio::sync::oneshot::Sender<()>,
 }
 
+impl Default for Awake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl Awake {
     pub fn new() -> Self {
@@ -37,7 +43,7 @@ async fn inhibit(released: tokio::sync::oneshot::Receiver<()>) -> zbus::Result<(
         .await?
         .body()
         .deserialize()?;
-    let _ = released.await;
+    released.await.ok();
     conn.call_method(Some(service), path, Some(service), "UnInhibit", &(cookie,))
         .await?;
     Ok(())
@@ -45,6 +51,7 @@ async fn inhibit(released: tokio::sync::oneshot::Receiver<()>) -> zbus::Result<(
 
 /// Windows keeps this per thread; the interface makes and drops it on its own.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 impl Awake {
     pub fn new() -> Self {
         use windows_sys::Win32::System::Power::*;
@@ -57,6 +64,7 @@ impl Awake {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 impl Drop for Awake {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Power::*;

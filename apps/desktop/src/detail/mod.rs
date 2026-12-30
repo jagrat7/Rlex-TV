@@ -158,13 +158,11 @@ impl App {
         d.target.poster = meta.poster.clone();
         d.season = season;
         d.info = Info::Ready(Box::new(meta));
-        if active {
-            if let Some(video_id) = relevant_id {
-                // Reveal the actual keyed row after async layout. This follows
-                // the selected season and any expanded sources row regardless
-                // of measured heights.
-                tx.scroll_into_view(format!("ep-{video_id}"));
-            }
+        if active && let Some(video_id) = relevant_id {
+            // Reveal the actual keyed row after async layout. This follows
+            // the selected season and any expanded sources row regardless
+            // of measured heights.
+            tx.scroll_into_view(format!("ep-{video_id}"));
         }
         if let Some(video_id) = d.preselect.take() {
             self.select_episode(id, video_id);
@@ -635,7 +633,9 @@ fn body(s: &App, d: &Detail, scale: f32) -> El {
             .child(skeleton(Some(420.0), 14.0)),
         Info::Failed(err) => error_text(format!("Couldn't load details: {err}")),
         Info::Local => crate::app::sources::local_body(s, d),
-        Info::Ready(meta) if meta.kind == "series" => crate::app::sources::episodes(s, d, meta, scale),
+        Info::Ready(meta) if meta.kind == "series" => {
+            crate::app::sources::episodes(s, d, meta, scale)
+        }
         Info::Ready(meta) => match d.show_sources {
             true => crate::app::sources::movie_sources(s, d, meta),
             false => el(),

@@ -160,6 +160,7 @@ impl File {
 // SAFETY: mpv calls these serially for one stream, from open to close.
 // Only the first open gets the channel.
 unsafe extern "C" fn open(data: Mpv, _uri: *mut c_char, out: *mut Info) -> c_int {
+    // SAFETY: `data` is the mutex `register` leaked, which lives as long as the worker.
     let Some(pipe) = unsafe { &*data.cast::<Mutex<Option<Pipe>>>() }
         .lock()
         .unwrap()
@@ -175,6 +176,7 @@ unsafe extern "C" fn open(data: Mpv, _uri: *mut c_char, out: *mut Info) -> c_int
     if file.fetch(&mut []).is_err() {
         return ERROR_LOADING_FAILED;
     }
+    // SAFETY: mpv gives a valid `out` to fill; `close` takes the box back.
     unsafe {
         out.write(Info {
             cookie: Box::into_raw(file).cast(),
@@ -191,11 +193,14 @@ unsafe extern "C" fn read(cookie: Mpv, buf: *mut u8, n: u64) -> i64 {
     if n == 0 {
         return 0;
     }
+    // SAFETY: `cookie` is the `File` `open` boxed, and mpv calls serially.
     let file = unsafe { &mut *cookie.cast::<File>() };
+    // SAFETY: mpv's buffer holds `n` bytes, and no more than that are sliced.
     file.fetch(unsafe { std::slice::from_raw_parts_mut(buf, (n as usize).min(BLOCK)) })
         .unwrap_or(-1)
 }
 unsafe extern "C" fn seek(cookie: Mpv, offset: i64) -> i64 {
+    // SAFETY: `cookie` is the `File` `open` boxed, and mpv calls serially.
     let file = unsafe { &mut *cookie.cast::<File>() };
     if !(0..=file.length).contains(&offset) {
         return -1;
@@ -204,9 +209,11 @@ unsafe extern "C" fn seek(cookie: Mpv, offset: i64) -> i64 {
     offset
 }
 unsafe extern "C" fn size(cookie: Mpv) -> i64 {
+    // SAFETY: `cookie` is the `File` `open` boxed, and mpv calls serially.
     unsafe { (*cookie.cast::<File>()).length }
 }
 unsafe extern "C" fn close(cookie: Mpv) {
+    // SAFETY: mpv closes a stream once, after its last use of `cookie`.
     drop(unsafe { Box::from_raw(cookie.cast::<File>()) });
 }
 
@@ -219,7 +226,9 @@ pub(super) unsafe fn register(api: &Api, mpv: Mpv, pipe: Pipe) -> anyhow::Result
     ) -> c_int;
     // The worker exits with its one mpv instance.
     let data = Box::into_raw(Box::new(Mutex::new(Some(pipe))));
+    // SAFETY: `Add` is the signature of this symbol in mpv's stream_cb.h.
     let add = unsafe { api._library.get::<Add>(b"mpv_stream_cb_add_ro\0")? };
+    // SAFETY: `mpv` is a live handle, and the callbacks match `Add`.
     anyhow::ensure!(unsafe { add(mpv, c"rlex".as_ptr(), data.cast(), open) } >= 0);
     Ok(())
 }
