@@ -31,7 +31,15 @@ Inspired by [Ventic](https://github.com/ventic/ventic).
 ## Download and install
 
 Download the latest build from the [Releases page](https://github.com/jagrat7/Rlex-TV/releases/latest).
-There are builds for 64-bit Windows and Linux computers.
+There are builds for 64-bit Windows, Linux and Apple Silicon Macs.
+
+### macOS (Apple Silicon)
+
+Install [Homebrew](https://brew.sh/) and run `brew install mpv` for video playback. Unzip
+[`rlex-macos-arm64.zip`](https://github.com/jagrat7/Rlex-TV/releases/latest/download/rlex-macos-arm64.zip)
+and move **Rlex.app** into Applications. The app is ad-hoc signed and has no Apple notarization,
+so macOS may ask you to approve it in System Settings → Privacy & Security.
+Playback from another computer is disabled on macOS because decoder isolation is unavailable.
 
 ### Linux
 

@@ -1,5 +1,5 @@
 # Builds Rlex on GitHub's runners, and releases an installer and a zip for Windows, and a
-# tar.gz for Linux.
+# tar.gz for Linux, plus an Apple Silicon app for macOS.
 #
 # Two ways to release, both from main:
 #   - Run this workflow (Actions → Release → Run workflow) and pick patch, minor or
@@ -24,6 +24,7 @@ on:
       - .github/workflows/release.yml
       - scripts/release-version.sh
       - scripts/install-desktop.sh
+      - scripts/package-macos.sh
       - scripts/verify/installer.ps1
       - assets/windows/**
       - build.rs
@@ -300,9 +301,35 @@ jobs:
           name: rlex-linux-x64
           path: dist/rlex-linux-x64.tar.gz
 
+  macos:
+    name: Build for macOS (Apple Silicon)
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - if: needs.plan.outputs.stamp == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package Rlex.app
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          RLEX_OMDB_KEY: ${{ secrets.RLEX_OMDB_KEY }}
+        run: |
+          cargo build --release --locked
+          scripts/package-macos.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rlex-macos-arm64
+          path: dist/rlex-macos-arm64.zip
+          if-no-files-found: error
+
   release:
     name: Publish
-    needs: [plan, windows, linux]
+    needs: [plan, windows, linux, macos]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -365,6 +392,6 @@ jobs:
           flags=()
           [[ $PRERELEASE == true ]] && flags+=(--prerelease)
           gh release create "v$VERSION" \
-            dist/rlex-windows-x64-setup.exe dist/rlex-windows-x64.zip dist/rlex-linux-x64.tar.gz \
+            dist/rlex-windows-x64-setup.exe dist/rlex-windows-x64.zip dist/rlex-linux-x64.tar.gz dist/rlex-macos-arm64.zip \
             --target "$TARGET" --title "Rlex v$VERSION" --generate-notes "${flags[@]}"
           echo "Published https://github.com/${{ github.repository }}/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"
