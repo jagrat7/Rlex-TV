@@ -36,7 +36,7 @@ pub struct Parsed {
 
 impl Parsed {
     pub fn kind(&self) -> &'static str {
-        if self.episode.is_some() {
+        if self.season.is_some() || self.episode.is_some() {
             "series"
         } else {
             "movie"
@@ -453,6 +453,9 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
+            // A file that is still present keeps its match across parser and
+            // cluster improvements. This also keeps its stable meta id, so
+            // watch history and alternate sources survive a rescan.
             let matched = known
                 .get(path)
                 .filter(|f| f.size == size)
@@ -470,14 +473,6 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
         }
     }
     triage(&mut files);
-    for file in &mut files {
-        let same_cluster = known
-            .get(file.path.as_path())
-            .is_some_and(|f| f.cluster == file.cluster);
-        if !same_cluster {
-            file.matched = None;
-        }
-    }
     files
 }
 
@@ -742,9 +737,18 @@ static NXNN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(\d{1,2})x(\d{2,3})\b").unwrap());
 static SEASON_EPISODE_WORDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bseason\s*(\d{1,2})\s*,?\s*episode\s*(\d{1,3})\b").unwrap());
+static SEASON_ONLY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:season|series|s)\s*(\d{1,2})\b").unwrap());
 /// `Show - 01`, as anime releases number episodes.
 static DASH_EPISODE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s-\s(\d{1,3})(?:v\d)?(?:\s|$)").unwrap());
+    LazyLock::new(|| Regex::new(r"\s-\s(\d{1,5})(?:v\d)?(?:\s|$)").unwrap());
+/// Anime opening, ending, and other extras are season-zero episodes.
+static SPECIAL_EPISODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:ncop|nced|op|ed|ova|special|sp)\s*[-_. ]?\s*(\d{1,3})(?:[a-z])?\b")
+        .unwrap()
+});
+static SPECIAL_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:ncop|nced|op|ed|ova|special|sp)\b").unwrap());
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(19\d{2}|20\d{2})\b").unwrap());
 static JUNK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -797,11 +801,19 @@ pub fn parse_path(path: &Path) -> Parsed {
     }
 
     if parsed.episode.is_some() {
-        // `Show/S01E02.mkv`
+        // `Show/S01E02.mkv`. A meaningful parent is also authoritative for
+        // releases that use a romaji title while the folder uses English (or
+        // the reverse), such as `Demon Slayer/Kimetsu no Yaiba - 01.mkv`.
         let show = parse_name(&parent_name);
-        if parsed.title.is_empty() && !is_generic(&show.title) {
-            parsed.title = show.title;
-            parsed.year = parsed.year.or(show.year);
+        if !is_generic(&show.title) {
+            if parsed.title.is_empty() {
+                parsed.title = show.title;
+                parsed.year = parsed.year.or(show.year);
+            } else if normalize(&parsed.title) != normalize(&show.title) {
+                let file_title = std::mem::replace(&mut parsed.title, show.title);
+                parsed.year = parsed.year.or(show.year);
+                parsed.alt_title = Some(file_title);
+            }
         }
         return parsed;
     }
@@ -912,6 +924,20 @@ fn split_name(name: &str) -> (Parsed, Quality) {
     } else if let Some(caps) = DASH_EPISODE.captures(&s) {
         episode = caps[1].parse().ok();
         cut = cut.min(caps.get(0).unwrap().start());
+    } else if let Some(caps) = SPECIAL_EPISODE.captures(&s) {
+        season = Some(0);
+        episode = caps[1].parse().ok();
+        cut = cut.min(caps.get(0).unwrap().start());
+    } else if let Some(marker) = SPECIAL_MARKER.find(&s) {
+        season = Some(0);
+        cut = cut.min(marker.start());
+    }
+
+    if episode.is_none() {
+        if let Some(caps) = SEASON_ONLY.captures(&s[..cut]) {
+            season = caps[1].parse().ok();
+            cut = cut.min(caps.get(0).unwrap().start());
+        }
     }
 
     if let Some(junk) = JUNK.find(&s) {
@@ -1059,6 +1085,18 @@ mod tests {
             parse_name("Show Name Season 2 Episode 10"),
             p("Show Name", None, Some(2), Some(10))
         );
+        assert_eq!(
+            parse_name("One Piece - 1122"),
+            p("One Piece", None, None, Some(1122))
+        );
+        assert_eq!(
+            parse_name("Spy x Family S2"),
+            p("Spy x Family", None, Some(2), None)
+        );
+        assert_eq!(
+            parse_name("Tensei Shitara Slime Datta Ken - NCED 02a"),
+            p("Tensei Shitara Slime Datta Ken", None, Some(0), Some(2))
+        );
     }
 
     #[test]
@@ -1121,6 +1159,16 @@ mod tests {
         assert_eq!(
             parse_path(Path::new("/media/TV/Season 1/Breaking.Bad.S01E01.mkv")),
             p("Breaking Bad", None, Some(1), Some(1))
+        );
+        assert_eq!(
+            parse_path(Path::new(
+                "/tv/Demon Slayer/Kimetsu no Yaiba - Katanakaji no Sato-hen - 01.mkv"
+            )),
+            Parsed {
+                title: "Demon Slayer".into(),
+                alt_title: Some("Kimetsu no Yaiba - Katanakaji no Sato-hen".into()),
+                ..p("", None, None, Some(1))
+            }
         );
     }
 
@@ -1225,6 +1273,41 @@ mod tests {
         let names: Vec<String> = files.iter().map(LocalFile::file_name).collect();
         assert_eq!(files.len(), 2, "{names:?}");
         assert!(names.contains(&"copy.1999.mkv".to_string()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rescan_keeps_match_when_parser_improves_cluster() {
+        let root = std::env::temp_dir().join(format!("rlex-rescan-{}", std::process::id()));
+        let path = root.join("One Piece - 1122.mkv");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&path, b"video").unwrap();
+        let mut previous = Library {
+            files: vec![LocalFile {
+                path: path.clone(),
+                size: 5,
+                modified: 0,
+                parsed: p("One Piece - 1122", None, None, None),
+                quality: Quality::default(),
+                cluster: "movie:onepiece1122".into(),
+                matched: Some(Match {
+                    id: "tt0388629".into(),
+                    kind: "series".into(),
+                    name: "One Piece".into(),
+                    poster: None,
+                    background: None,
+                    year: None,
+                }),
+                remote: None,
+            }],
+            ..Default::default()
+        };
+        let files = scan(std::slice::from_ref(&root), &previous);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].parsed.episode, Some(1122));
+        assert_eq!(files[0].matched.as_ref().unwrap().id, "tt0388629");
+        previous.files = files;
         let _ = std::fs::remove_dir_all(root);
     }
 
