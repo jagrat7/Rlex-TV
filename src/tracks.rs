@@ -333,4 +333,105 @@ mod tests {
         assert_eq!(choices.pick(&tracks, Audio), Some(Some(1)));
         assert_eq!(choices.pick(&tracks[..1], Sub), None);
     }
+
+    #[tear_pbt::test]
+    fn prop_language_code_normalizes_case_and_region() {
+        use tear_pbt::prelude::*;
+
+        let code = gens::one_of([
+            gens::constant_from([
+                "en", "eng", "ja", "jpn", "fr", "fre", "fra", "pt", "por", "zh", "chi", "zho",
+            ])
+            .map(str::to_string),
+            gens::ascii_printable()
+                .min_len(2)
+                .max_len(4)
+                .filter(|s| !s.contains(['-', '_'])),
+        ]);
+        let region = gens::alphanumeric().min_len(1).max_len(4);
+        let sep = gens::constant_from(['-', '_']);
+        let upper = gens::bool();
+
+        property(
+            (code, region, sep, upper),
+            |_cx, (code, region, sep, upper)| {
+                let base = language(&code);
+                let decorated = if upper {
+                    format!("{}{sep}{}", code.to_uppercase(), region.to_uppercase())
+                } else {
+                    format!("{}{sep}{}", code.to_lowercase(), region.to_lowercase())
+                };
+                prop_assert_eq!(language(&decorated), base);
+            },
+        )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn prop_track_choice_survives_reorder_roundtrip_and_respects_flags() {
+        use tear_pbt::prelude::*;
+
+        let lang = gens::constant_from(["", "en", "eng", "en-US", "jpn", "fre", "pt-BR", "pt-PT"]);
+        let title = gens::constant_from(["", "Main", "Commentary", "SDH", "Forced", "English 5.1"]);
+        let track_spec = gens::tuple((gens::bool(), lang, title, gens::bool()));
+        let specs = gens::unique_vec(track_spec, 1..=7);
+        let pick_idx = gens::usize_range(0..=15);
+        let rotate = gens::usize_range(0..=15);
+        let reverse = gens::bool();
+
+        property(
+            (specs, pick_idx, rotate, reverse),
+            |cx, (specs, pick_idx, rotate, reverse)| {
+                let mut raw: Vec<Track> = specs
+                    .iter()
+                    .map(|&(is_sub, l, t, forced)| Track {
+                        forced,
+                        ..track(if is_sub { Sub } else { Audio }, l, t)
+                    })
+                    .collect();
+                let chosen_i = pick_idx % raw.len();
+                let chosen_kind = raw[chosen_i].kind;
+                let chosen = raw[chosen_i].clone();
+
+                let initial = video(&raw);
+                let chosen_id = initial[chosen_i].id;
+                let mut choices = TrackChoices::default();
+                choices.choose(&initial, chosen_kind, Some(chosen_id));
+
+                let saved = serde_json::to_vec(&choices).unwrap();
+                let restored: TrackChoices = serde_json::from_slice(&saved).unwrap();
+                prop_assert_eq!(restored, choices);
+
+                let shift = rotate % raw.len();
+                raw.rotate_left(shift);
+                if reverse {
+                    raw.reverse();
+                }
+                let reordered = video(&raw);
+                let picked_id = restored.pick(&reordered, chosen_kind);
+                cx.collect(if chosen_kind == Audio { "audio" } else { "sub" });
+
+                let chosen_wanted = Wanted::of(&chosen, 0);
+                if chosen_wanted.language().is_some() || chosen_wanted.title.is_some() {
+                    let id = picked_id.flatten();
+                    prop_assert!(id.is_some(), "expected a match for {chosen:?}");
+                    let picked = reordered
+                        .iter()
+                        .find(|t| t.kind == chosen_kind && Some(t.id) == id)
+                        .unwrap();
+                    let picked_wanted = Wanted::of(picked, 0);
+                    prop_assert_eq!(picked_wanted.is_forced(), chosen_wanted.is_forced());
+                    if !chosen_wanted.is_commentary() {
+                        prop_assert!(!picked_wanted.is_commentary());
+                    }
+                }
+
+                let mut off = TrackChoices::default();
+                off.choose(&reordered, Sub, None);
+                let has_sub = reordered.iter().any(|t| t.kind == Sub);
+                prop_assert_eq!(off.pick(&reordered, Sub), has_sub.then_some(None));
+            },
+        )
+        .check();
+    }
 }

@@ -58,9 +58,14 @@ RLEX_OMDB_KEY=your-key cargo build --release
 ## Tests
 
 ```sh
-cargo test                 # unit tests
+cargo test                 # unit and Tear property tests
 cargo test -- --ignored    # live checks: Cinemeta, a CC-licensed torrent, libmpv
 ```
+
+Property tests use [tear](https://github.com/anomalyco/tear) (`tear-pbt`, skill in
+[`.agents/skills/tear/SKILL.md`](../.agents/skills/tear/SKILL.md)) and run inside `cargo test`.
+Set `PBT_PROFILE=nightly` for 1,000 cases per property, or `PBT_REPLAY=tpbt2_…` to replay a shrunk
+failure.
 
 The UI tests drive the real views headlessly through Rune's `Runtime`, on an empty backend.
 

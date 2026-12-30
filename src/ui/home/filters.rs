@@ -6,7 +6,7 @@ use super::super::theme::{t, ty};
 use super::super::widgets::{Button, Variant};
 use super::{App, Load, Meta, Page, icons};
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Category {
     #[default]
     All,
@@ -220,4 +220,87 @@ fn choice(label: &str, selected: bool, choose: impl Fn(&mut App) + 'static) -> E
                 .group_color(th.text)
                 .truncate(),
         )
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn prop_filters_are_monotonic_and_case_insensitive_on_genres() {
+        let kind = gens::constant_from(["movie", "series", "anime"]);
+        let id = gens::constant_from(["tt0133093", "tt0903747", "kitsu:12"]);
+        let genre_word = gens::constant_from([
+            "Action",
+            "Comedy",
+            "Drama",
+            "Anime",
+            "Animation",
+            "  comedy  ",
+            "DRAMA",
+        ]);
+        let genres = gens::vec(genre_word.map(str::to_string), 0..=3);
+        let country = gens::option(
+            gens::constant_from(["Japan", "USA, Japan", "United States"]).map(str::to_string),
+        );
+        let category = gens::constant_from([
+            Category::All,
+            Category::Movies,
+            Category::Shows,
+            Category::Anime,
+        ]);
+        let chosen_genre = gens::option(
+            gens::constant_from(["Action", "Comedy", "Drama", "Animation", "Sci-Fi"])
+                .map(str::to_string),
+        );
+
+        property(
+            (kind, id, genres, country, category, chosen_genre),
+            |_cx, (kind, id, genres, country, category, chosen_genre)| {
+                let meta: Meta = serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "type": kind,
+                    "name": "Sample",
+                    "genres": genres,
+                    "country": country,
+                }))
+                .unwrap();
+
+                let all = Filters::default();
+                prop_assert!(all.matches(&meta));
+
+                let cat_only = Filters {
+                    category,
+                    genre: None,
+                    open: false,
+                };
+                let genre_only = Filters {
+                    category: Category::All,
+                    genre: chosen_genre.clone(),
+                    open: false,
+                };
+                let both = Filters {
+                    category,
+                    genre: chosen_genre.clone(),
+                    open: false,
+                };
+
+                prop_assert_eq!(
+                    both.matches(&meta),
+                    cat_only.matches(&meta) && genre_only.matches(&meta)
+                );
+
+                if let Some(ref g) = chosen_genre {
+                    let upper = Filters {
+                        category,
+                        genre: Some(g.to_uppercase()),
+                        open: false,
+                    };
+                    prop_assert_eq!(both.matches(&meta), upper.matches(&meta));
+                }
+            },
+        )
+        .check();
+    }
 }
