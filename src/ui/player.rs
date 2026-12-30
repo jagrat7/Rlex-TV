@@ -22,6 +22,7 @@ use super::{App, Bg, icons};
 use crate::awake::Awake;
 use crate::picture::{self, Pictures, Shows, picture};
 use crate::player::{Player, Status, Track, TrackKind};
+use crate::tracks::{TrackChoices, language};
 use crate::watch::PlayItem;
 
 const CONTROLS_LINGER_SECS: f64 = 3.0;
@@ -35,6 +36,9 @@ pub struct Screen {
     pub(super) cache_pin: Option<(String, bool)>,
     item: PlayItem,
     status: Status,
+    /// The tracks last matched against what the user chose before.
+    matched: Vec<Track>,
+    by_hand: Vec<TrackKind>,
     controls: bool,
     menu: bool,
     menu_at: Option<usize>,
@@ -67,6 +71,32 @@ struct Opening {
 impl Screen {
     fn highlighted(&self) -> Option<(TrackKind, Option<i64>)> {
         choices(&self.status.tracks).get(self.menu_at?).copied()
+    }
+
+    /// Switches to the tracks the user chose before, each time the video lists
+    /// new ones, except those picked by hand for this video.
+    fn follow_choices(&mut self, chosen: &TrackChoices) {
+        let mut listed = self.status.tracks.clone();
+        listed.iter_mut().for_each(|t| t.selected = false);
+        if listed == self.matched {
+            return;
+        }
+        self.matched = listed;
+        for kind in [TrackKind::Audio, TrackKind::Sub] {
+            let tracks = &self.status.tracks;
+            let Some(id) = chosen
+                .pick(tracks, kind)
+                .filter(|_| !self.by_hand.contains(&kind))
+            else {
+                continue;
+            };
+            let on = tracks
+                .iter()
+                .any(|t| t.kind == kind && t.selected && Some(t.id) == id);
+            if !on {
+                self.player.select(kind, id);
+            }
+        }
     }
 }
 
@@ -172,6 +202,8 @@ impl App {
             cache_pin: None,
             item,
             status,
+            matched: Vec::new(),
+            by_hand: Vec::new(),
             controls: true,
             menu: false,
             menu_at: None,
@@ -204,6 +236,7 @@ impl App {
             }
             return;
         }
+        screen.follow_choices(&self.core.tracks);
         if moved >= SAVE_EVERY_SECS {
             self.save_position();
         }
@@ -258,7 +291,12 @@ impl App {
                 self.sync_player();
                 return self.reveal_choice(tx);
             }
-            Cmd::Select(kind, id) => player.select(kind, id),
+            Cmd::Select(kind, id) => {
+                player.select(kind, id);
+                screen.by_hand.push(kind);
+                self.core.tracks.choose(&screen.status.tracks, kind, id);
+                self.core.save_tracks();
+            }
             Cmd::FullScreen => {
                 let full = !screen.full;
                 return self.set_full(full, tx);
@@ -882,27 +920,6 @@ fn track_name(track: &Track, number: usize) -> String {
     }
 }
 
-fn language(code: &str) -> String {
-    #[rustfmt::skip]
-    const NAMES: [(&[&str], &str); 30] = [
-        (&["en", "eng"], "English"), (&["es", "spa"], "Spanish"), (&["fr", "fre", "fra"], "French"),
-        (&["de", "ger", "deu"], "German"), (&["it", "ita"], "Italian"), (&["pt", "por"], "Portuguese"),
-        (&["nl", "dut", "nld"], "Dutch"), (&["sv", "swe"], "Swedish"), (&["da", "dan"], "Danish"),
-        (&["no", "nor", "nob"], "Norwegian"), (&["fi", "fin"], "Finnish"), (&["pl", "pol"], "Polish"),
-        (&["cs", "cze", "ces"], "Czech"), (&["hu", "hun"], "Hungarian"), (&["ro", "rum", "ron"], "Romanian"),
-        (&["el", "gre", "ell"], "Greek"), (&["tr", "tur"], "Turkish"), (&["ru", "rus"], "Russian"),
-        (&["uk", "ukr"], "Ukrainian"), (&["ar", "ara"], "Arabic"), (&["he", "heb"], "Hebrew"),
-        (&["hi", "hin"], "Hindi"), (&["gu", "guj"], "Gujarati"), (&["ta", "tam"], "Tamil"),
-        (&["te", "tel"], "Telugu"), (&["ja", "jpn"], "Japanese"), (&["ko", "kor"], "Korean"),
-        (&["zh", "chi", "zho"], "Chinese"), (&["th", "tha"], "Thai"), (&["vi", "vie"], "Vietnamese"),
-    ];
-    let short = code.split(['-', '_']).next().unwrap_or(code).to_lowercase();
-    NAMES
-        .iter()
-        .find(|(codes, _)| codes.contains(&short.as_str()))
-        .map_or_else(|| code.to_uppercase(), |(_, name)| name.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,6 +932,7 @@ mod tests {
             title: title.map(str::to_string),
             lang: lang.map(str::to_string),
             selected: false,
+            forced: false,
         };
         assert_eq!(track_name(&track(None, Some("eng")), 1), "English");
         assert_eq!(
@@ -941,6 +959,7 @@ mod tests {
             title: None,
             lang: lang.map(str::to_string),
             selected: false,
+            forced: false,
         });
         let tracks: Vec<Track> = (1..).zip(tracks).map(|(id, t)| Track { id, ..t }).collect();
         let names = (1..=5).map(|id| choice_name(&tracks, TrackKind::Audio, Some(id)));

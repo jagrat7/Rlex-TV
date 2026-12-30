@@ -9,6 +9,8 @@ watched near the end.
 - `play-local` plays the best copy on this computer.
 - `play-controls` pauses, seeks, skips and changes the volume, by mouse and by key.
 - `play-tracks` switches the audio and subtitle tracks.
+- `play-tracks-kept` plays other videos with the audio language and subtitles last chosen, or with
+  subtitles off, also after Rlex restarts.
 - `play-full` fills the screen, and comes back.
 - `play-progress` saves the position while the video plays.
 - `play-resume` starts from the saved position, also after Rlex restarts.
@@ -38,6 +40,10 @@ Preconditions: the baseline.
 - **Full screen.** `$R key space`, `$R key f`, `$R tree "Leave full screen"`. A second frame,
   `rlex-player`, is in `$R tree`. By key: `$R key c`, `$R key Down` three times, `$R key Return` turns
   subtitles off. `$R key Escape` closes the menu, and a second one leaves: `$R tree "Full screen (F)"`.
+- **Tracks kept.** With subtitles off, open the menu, `$R click French --role "radio menu item"`, and
+  `$R data tracks.json` has `fre` and `off`. Leave, `$R restart`, play another episode and open the
+  menu: `French` and `Off` are ticked in `$R shot play-tracks-kept`. A video without French plays its
+  own default, and `tracks.json` stays as it was.
 - **Resting.** `sleep 4`, `$R tree Seek` finds nothing. `$R point`, and it does.
 - **Progress.** `$R data watch.json`. The entry for `S1 E1` has a `position` past 300 and a
   `duration` of 600.
