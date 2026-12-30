@@ -6,6 +6,7 @@
 pub mod addons;
 pub mod cast;
 pub mod library;
+pub mod media_verify;
 pub mod ratings;
 pub mod runtime;
 pub mod server;
