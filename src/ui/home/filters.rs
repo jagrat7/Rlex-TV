@@ -74,7 +74,7 @@ fn genres(s: &App) -> Vec<&str> {
     genres
 }
 
-/// One row: the categories, then the genre menu, which opens into `layer`.
+/// One centred row: the categories, then the genre menu, which opens into `layer`.
 pub(super) fn controls(s: &App, layer: &mut Vec<El>) -> El {
     const ANY: &str = "All genres";
     let filters = &s.home.filters;
@@ -119,7 +119,8 @@ pub(super) fn controls(s: &App, layer: &mut Vec<El>) -> El {
         .px(space::PAGE)
         .py(10.0)
         .gap(16.0)
-        .center_y()
+        .center()
         .child(categories)
-        .child(genre)
+        // Room for the longest usual genre, so choosing one doesn't move the row.
+        .child(row().key("genre-slot").min_w(120.0).child(genre))
 }
