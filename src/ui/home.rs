@@ -3,7 +3,7 @@
 //! catalog rows every source offers. Every poster plays from its hover
 //! button; clicking the poster opens its details.
 
-mod filters;
+pub mod filters;
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -16,7 +16,9 @@ use super::ratings::badges;
 use super::strip::strip;
 use super::theme::{space, t, ty};
 use super::topbar::BAR_H;
-use super::widgets::{Button, Size, Variant, cover, dotted, error_text, muted, skeleton};
+use super::widgets::{
+    Button, Size, Variant, cover, dotted, error_text, muted, page_title, skeleton,
+};
 use super::{Action, App, DetailTarget, Load, Page, icons, on, scroller};
 use crate::addons::Meta;
 use crate::state::CatalogRef;
@@ -39,7 +41,7 @@ pub fn title_card_actions(s: &App, card: Card, kind: &str, play: Action, details
 
 pub struct Home {
     pub rows: Vec<Shelf>,
-    filters: filters::Filters,
+    pub filters: filters::Filters,
     /// Bumped whenever the catalog list changes, so late results for an old
     /// list are dropped.
     generation: u64,
@@ -143,7 +145,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
     let billboard = if filtered {
         None
     } else {
-        billboard(s, w, (h * 0.68 - BAR_H).clamp(440.0, 660.0))
+        billboard(s, w, (h * 0.68).clamp(440.0, 660.0))
     };
     let has_billboard = billboard.is_some();
 
@@ -151,9 +153,11 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
     shelves = if has_billboard {
         shelves.mt(-OVERLAP)
     } else {
-        shelves.pt(16.0)
+        shelves.pt(BAR_H + 24.0)
     };
-    if !filtered {
+    if filtered {
+        shelves = shelves.child(page_title(s.home.filters.title()).px(space::PAGE));
+    } else {
         shelves = shelves
             .children(continue_watching(s, scale))
             .children(recently_added(s, scale));
@@ -181,9 +185,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
         shelves = shelves.child(shelf(&row.catalog.title, body));
     }
     if filtered && !shown {
-        shelves = shelves.child(
-            muted("No matching titles. Try another genre or reset the filters.").mx(space::PAGE),
-        );
+        shelves = shelves.child(muted("No matching titles. Try another genre.").mx(space::PAGE));
     }
     scroller(
         s,
@@ -191,8 +193,6 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
         col()
             .key("home")
             .w_full()
-            .pt(BAR_H)
-            .child(filters::controls(s))
             .children(billboard)
             .child(shelves),
     )

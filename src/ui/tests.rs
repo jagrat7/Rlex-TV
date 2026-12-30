@@ -642,7 +642,7 @@ fn tracks_that_turn_up_late_are_followed_until_one_is_picked_by_hand() {
 }
 
 #[test]
-fn top_filters_intersect_and_reset_at_minimum_window_size() {
+fn top_filters_intersect_and_clear_at_minimum_window_size() {
     let mut rt = runtime();
     rt.set_viewport((960.0, 600.0), 1.0);
     rt.update(|s,_| {
@@ -659,42 +659,44 @@ fn top_filters_intersect_and_reset_at_minimum_window_size() {
         }];
     });
     settle(&mut rt);
-    let mut edge = 0.0;
-    for name in ["All", "Movies", "TV Shows", "Anime", "genre-picker"] {
-        let ([x, y, w, h], _) = rt.presented(name).unwrap();
-        assert!(
-            x >= edge && x + w <= 960.0 && y >= super::topbar::BAR_H && y + h <= 140.0,
-            "{name} at {x}, {y}"
-        );
-        edge = x + w;
-    }
-    press(&mut rt, "Movies");
-    press(&mut rt, "genre-picker");
-    press(&mut rt, "Drama");
+    press(&mut rt, "filter");
+    let ([x, y, w, h], _) = rt.presented("filter-panel").unwrap();
+    assert!(x >= 0.0 && x + w <= 960.0 && y >= 0.0 && y + h <= 600.0);
+    // The panel stays open, so both choices take one visit.
+    press(&mut rt, "choice-Movies");
+    press(&mut rt, "choice-Drama");
+    key(&mut rt, Key::Escape);
+    assert!(rt.find("filter-panel").is_none());
     let first = "filtered-0/scroll/#0/0/poster";
     let second = "filtered-0/scroll/#0/1/poster";
-    assert!(rt.find(second).is_none());
-    press(&mut rt, first);
-    assert_eq!(rt.state.nav.details[0].target.id, "m");
-    key(&mut rt, Key::Escape);
-    press(&mut rt, "TV Shows");
-    press(&mut rt, first);
-    assert_eq!(rt.state.nav.details[0].target.id, "s");
-    key(&mut rt, Key::Escape);
-    press(&mut rt, "Anime");
+    let choose = |rt: &mut Runtime<App>, choice: &str| {
+        press(rt, "filter");
+        press(rt, choice);
+        key(rt, Key::Escape);
+    };
+    let opens = |rt: &mut Runtime<App>, id: &str| {
+        assert!(rt.find(second).is_none());
+        press(rt, first);
+        assert_eq!(rt.state.nav.details[0].target.id, id);
+        key(rt, Key::Escape);
+    };
+    assert_eq!(rt.state.home.filters.title(), "Drama movies");
+    opens(&mut rt, "m");
+    choose(&mut rt, "choice-TV Shows");
+    opens(&mut rt, "s");
+    choose(&mut rt, "choice-Anime");
     assert!(rt.find("filtered-0").is_none());
-    press(&mut rt, "genre-picker");
-    press(&mut rt, "Action");
-    assert!(rt.find(second).is_none());
-    press(&mut rt, first);
-    assert_eq!(rt.state.nav.details[0].target.id, "a");
-    key(&mut rt, Key::Escape);
-    press(&mut rt, "genre-picker");
-    press(&mut rt, "All genres");
+    choose(&mut rt, "choice-Action");
+    opens(&mut rt, "a");
+    choose(&mut rt, "choice-All genres");
     assert!(rt.find(second).is_some());
-    press(&mut rt, "Reset");
+    choose(&mut rt, "choice-All");
     assert!(rt.find("billboard").is_some());
-    assert!(rt.find("Reset").is_none());
+    // Only Home is filtered, and leaving it closes the panel.
+    press(&mut rt, "filter");
+    rt.update(|s, tx| s.act(Action::Go(Page::Library), tx));
+    settle(&mut rt);
+    assert!(rt.find("filter").is_none() && rt.find("filter-panel").is_none());
 }
 
 #[test]

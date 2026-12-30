@@ -9,11 +9,12 @@ use rune_kit::TextInput;
 
 use super::theme::{motion, space, t, ty};
 use super::widgets::{Button, Variant, cover};
-use super::{Action, App, Page, icons, on, search};
+use super::{Action, App, Page, home, icons, on, search};
 
 pub const BAR_H: f32 = 64.0;
 
-pub fn bar(s: &App, cx: &mut Cx<App>) -> El {
+/// What opens from the bar goes into `layer`, over the page.
+pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let th = t();
     let gradient = cover().linear_gradient(PI, [(0.0, th.bg.alpha(0.92)), (1.0, th.bg.alpha(0.0))]);
     let frost = cover()
@@ -47,6 +48,7 @@ pub fn bar(s: &App, cx: &mut Cx<App>) -> El {
     bar.child(brand(s))
         .child(nav(s, cx))
         .child(spacer())
+        .children((s.nav.page == Page::Home).then(|| home::filters::button(s, layer)))
         .child({
             let field = TextInput::new(&s.search.edit)
                 .placeholder("Titles, people, genres")
