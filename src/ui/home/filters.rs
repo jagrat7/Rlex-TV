@@ -1,9 +1,10 @@
 //! Filters apply to the catalog rows. Personal shelves have no genre metadata.
-use rune::{El, col, row};
+use rune::{El, row};
+use rune_kit::{Placement, Select};
 
-use super::super::theme::space;
-use super::super::widgets::{Button, Size, Variant, muted};
-use super::{App, Load, Meta, icons};
+use super::super::theme::{space, t};
+use super::super::widgets::{Button, Variant};
+use super::{App, Load, Meta};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Category {
@@ -18,7 +19,7 @@ enum Category {
 pub(super) struct Filters {
     category: Category,
     genre: Option<String>,
-    expanded: bool,
+    open: bool,
 }
 
 impl Filters {
@@ -52,17 +53,32 @@ impl Filters {
     }
 }
 
-fn choice(label: &str, selected: bool) -> Button {
-    Button::new(label).variant(if selected {
-        Variant::Accent
-    } else {
-        Variant::Outline
-    })
+/// The genres the loaded shelves hold. The same for every category, so the
+/// list doesn't change under a category switch.
+fn genres(s: &App) -> Vec<&str> {
+    let mut genres: Vec<&str> = s
+        .home
+        .rows
+        .iter()
+        .filter_map(|shelf| match &shelf.items {
+            Load::Ready(items) => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .flat_map(Meta::genres)
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty())
+        .collect();
+    genres.sort_by_cached_key(|g| g.to_ascii_lowercase());
+    genres.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    genres
 }
 
-pub(super) fn controls(s: &App) -> El {
+/// One row: the categories, then the genre menu, which opens into `layer`.
+pub(super) fn controls(s: &App, layer: &mut Vec<El>) -> El {
+    const ANY: &str = "All genres";
     let filters = &s.home.filters;
-    let mut bar = row().w_full().gap(8.0).flex_wrap();
+    let mut categories = row().key("categories").gap(4.0);
     for (label, category) in [
         ("All", Category::All),
         ("Movies", Category::Movies),
@@ -70,79 +86,40 @@ pub(super) fn controls(s: &App) -> El {
         ("Anime", Category::Anime),
     ] {
         let selected = category == filters.category;
-        bar = bar.child(
-            choice(label, selected)
-                .on_press(move |s, _| {
-                    s.home.filters.category = category;
-                    s.home.filters.expanded = false;
-                })
-                .build()
-                .checked(selected),
-        );
+        let button = Button::new(label).on_press(move |s: &mut App, _| {
+            s.home.filters.category = category;
+        });
+        let button = if selected {
+            button.variant(Variant::Glass)
+        } else {
+            button.variant(Variant::Ghost).ink(t().muted)
+        };
+        categories = categories.child(button.build().checked(selected));
     }
-    let label = filters
-        .genre
-        .as_ref()
-        .map_or_else(|| "Genre".to_owned(), |g| format!("Genre · {g}"));
-    bar = bar.child(
-        choice(&label, filters.genre.is_some())
-            .key("genre-picker")
-            .with_icon(&icons::CHEVRON_DOWN)
-            .on_press(|s, _| s.home.filters.expanded = !s.home.filters.expanded)
-            .build(),
-    );
-    if filters.active() {
-        bar = bar.child(
-            Button::new("Reset")
-                .variant(Variant::Ghost)
-                .on_press(|s: &mut App, _| s.home.filters = Filters::default())
-                .build(),
-        );
-    }
-    let controls = col()
+
+    let mut options = vec![ANY];
+    options.extend(genres(s));
+    let genre = Select::new("genre", &options)
+        .label("Genre")
+        .current(Some(filters.genre.as_deref().unwrap_or(ANY)))
+        .placement(Placement::BottomStart)
+        .open(filters.open)
+        .on_toggle(|s: &mut App| s.home.filters.open = !s.home.filters.open)
+        .on_close(|s: &mut App| s.home.filters.open = false)
+        .on_choose(|s: &mut App, genre, _| {
+            s.home.filters.genre = (genre != ANY).then(|| genre.to_owned());
+            s.home.filters.open = false;
+        })
+        .disabled(options.len() == 1 && filters.genre.is_none())
+        .build(&t().kit, layer);
+
+    row()
         .key("filters")
         .w_full()
         .px(space::PAGE)
         .py(10.0)
-        .gap(12.0)
-        .child(bar);
-    if !filters.expanded {
-        return controls;
-    }
-
-    // Keep the choices stable across category changes, even for an empty intersection.
-    let mut genres = Vec::new();
-    for shelf in &s.home.rows {
-        if let Load::Ready(items) = &shelf.items {
-            genres.extend(
-                items
-                    .iter()
-                    .flat_map(Meta::genres)
-                    .map(|g| g.trim())
-                    .filter(|g| !g.is_empty()),
-            );
-        }
-    }
-    genres.sort_by_cached_key(|g| g.to_ascii_lowercase());
-    genres.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    if genres.is_empty() {
-        return controls.child(muted("No genres available yet."));
-    }
-    let mut options = row().key("genres").w_full().gap(8.0).flex_wrap();
-    for genre in std::iter::once(None).chain(genres.into_iter().map(Some)) {
-        let selected = filters.genre.as_deref() == genre;
-        let label = genre.unwrap_or("All genres");
-        let value = genre.map(str::to_owned);
-        options = options.child(
-            choice(label, selected)
-                .size(Size::Small)
-                .on_press(move |s, _| {
-                    s.home.filters.genre = value.clone();
-                    s.home.filters.expanded = false;
-                })
-                .build()
-                .checked(selected),
-        );
-    }
-    controls.child(options)
+        .gap(16.0)
+        .center_y()
+        .child(categories)
+        .child(genre)
 }

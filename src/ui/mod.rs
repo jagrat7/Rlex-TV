@@ -424,8 +424,9 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(computers::ask_dialog(s))
             .child(toast::stack(s));
     }
+    let mut layer = Vec::new();
     let page = match s.nav.page {
-        Page::Home => home::page(s, cx),
+        Page::Home => home::page(s, cx, &mut layer),
         Page::Library => library::page(s, cx),
         Page::Search => search::page(s, cx),
         Page::Settings => settings::page(s, cx),
@@ -444,7 +445,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         })
         .child(page)
-        .child(topbar::bar(s, cx));
+        .child(topbar::bar(s, cx))
+        .children(layer);
     if let Some(detail) = s.nav.details.last() {
         root = root.child(detail::sheet(s, detail, cx));
     }

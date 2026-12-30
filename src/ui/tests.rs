@@ -642,7 +642,7 @@ fn tracks_that_turn_up_late_are_followed_until_one_is_picked_by_hand() {
 }
 
 #[test]
-fn top_filters_intersect_and_reset_at_minimum_window_size() {
+fn top_filters_intersect_and_clear_at_minimum_window_size() {
     let mut rt = runtime();
     rt.set_viewport((960.0, 600.0), 1.0);
     rt.update(|s,_| {
@@ -660,7 +660,7 @@ fn top_filters_intersect_and_reset_at_minimum_window_size() {
     });
     settle(&mut rt);
     let mut edge = 0.0;
-    for name in ["All", "Movies", "TV Shows", "Anime", "genre-picker"] {
+    for name in ["All", "Movies", "TV Shows", "Anime", "genre-trigger"] {
         let ([x, y, w, h], _) = rt.presented(name).unwrap();
         assert!(
             x >= edge && x + w <= 960.0 && y >= super::topbar::BAR_H && y + h <= 140.0,
@@ -669,8 +669,15 @@ fn top_filters_intersect_and_reset_at_minimum_window_size() {
         edge = x + w;
     }
     press(&mut rt, "Movies");
-    press(&mut rt, "genre-picker");
-    press(&mut rt, "Drama");
+    let below = rt.presented("shelves").unwrap().0;
+    press(&mut rt, "genre-trigger");
+    // The menu floats: opening it moves nothing under it.
+    let now = rt.presented("shelves").unwrap().0;
+    assert!(
+        (now[1] - below[1]).abs() < 1.0,
+        "{below:?} moved to {now:?}"
+    );
+    press(&mut rt, "option5");
     let first = "filtered-0/scroll/#0/0/poster";
     let second = "filtered-0/scroll/#0/1/poster";
     assert!(rt.find(second).is_none());
@@ -683,18 +690,21 @@ fn top_filters_intersect_and_reset_at_minimum_window_size() {
     key(&mut rt, Key::Escape);
     press(&mut rt, "Anime");
     assert!(rt.find("filtered-0").is_none());
-    press(&mut rt, "genre-picker");
-    press(&mut rt, "Action");
+    press(&mut rt, "genre-trigger");
+    press(&mut rt, "option1");
     assert!(rt.find(second).is_none());
     press(&mut rt, first);
     assert_eq!(rt.state.nav.details[0].target.id, "a");
     key(&mut rt, Key::Escape);
-    press(&mut rt, "genre-picker");
-    press(&mut rt, "All genres");
+    press(&mut rt, "genre-trigger");
+    key(&mut rt, Key::Escape);
+    assert!(rt.find("genre-content").is_none());
+    assert!(rt.find(second).is_none());
+    press(&mut rt, "genre-trigger");
+    press(&mut rt, "option0");
     assert!(rt.find(second).is_some());
-    press(&mut rt, "Reset");
+    press(&mut rt, "All");
     assert!(rt.find("billboard").is_some());
-    assert!(rt.find("Reset").is_none());
 }
 
 #[test]

@@ -136,7 +136,8 @@ impl App {
     }
 }
 
-pub fn page(s: &App, cx: &mut Cx<App>) -> El {
+/// Home. What floats over it, the open genre menu, goes into `layer`.
+pub fn page(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let [w, h] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
     let scale = cx.env().scale;
     let filtered = s.home.filters.active();
@@ -181,9 +182,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
         shelves = shelves.child(shelf(&row.catalog.title, body));
     }
     if filtered && !shown {
-        shelves = shelves.child(
-            muted("No matching titles. Try another genre or reset the filters.").mx(space::PAGE),
-        );
+        shelves = shelves.child(muted("No matching titles. Try another genre.").mx(space::PAGE));
     }
     scroller(
         s,
@@ -192,7 +191,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
             .key("home")
             .w_full()
             .pt(BAR_H)
-            .child(filters::controls(s))
+            .child(filters::controls(s, layer))
             .children(billboard)
             .child(shelves),
     )
