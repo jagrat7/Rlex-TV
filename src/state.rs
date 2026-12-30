@@ -197,6 +197,9 @@ impl Core {
 
     /// Takes the result of a scan. Other computers' files stay as they are.
     pub fn set_library(&mut self, library: Library) {
+        if library.carry_progress(&self.library, &mut self.watch) {
+            self.save_watch();
+        }
         let shared = std::mem::take(&mut self.library.shared);
         self.library = Library { shared, ..library };
     }
