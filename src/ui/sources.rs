@@ -28,10 +28,22 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
     let runtime = meta.runtime.as_deref().and_then(runtime_minutes);
 
     let mut picker = row().key("seasons").gap(8.0).flex_wrap().role("tablist");
+    // Absolute numbering and extras need not have a corresponding catalog episode.
+    let library = &s.core.library;
+    let on_disk = library
+        .files
+        .iter()
+        .chain(&library.shared)
+        .any(|f| f.matched.as_ref().is_some_and(|m| m.id == d.target.id));
+    let local = on_disk && d.show_sources;
+    if on_disk {
+        picker = picker.child(season_pill(d.id, None, local));
+    }
     for &n in &seasons {
-        picker = picker.child(season_pill(d.id, n, season == Some(n)));
+        picker = picker.child(season_pill(d.id, Some(n), !local && season == Some(n)));
     }
     let list = match season {
+        _ if local => local_body(s, d),
         None => muted("No episodes listed yet."),
         Some(n) => col().key(format!("season-{n}")).w_full().gap(4.0).children(
             meta.episodes(n).into_iter().map(|video| {
@@ -62,12 +74,12 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
         .child(list)
 }
 
-fn season_pill(id: u64, n: u32, selected: bool) -> El {
+fn season_pill(id: u64, n: Option<u32>, selected: bool) -> El {
     let th = t();
-    let label = if n == 0 {
-        "Specials".to_string()
-    } else {
-        format!("Season {n}")
+    let label = match n {
+        None => "On disk".to_string(),
+        Some(0) => "Specials".to_string(),
+        Some(n) => format!("Season {n}"),
     };
     let (fill, ink) = if selected {
         (th.text, th.bg)
@@ -75,7 +87,7 @@ fn season_pill(id: u64, n: u32, selected: bool) -> El {
         (th.raised2, th.text)
     };
     row()
-        .key(format!("season-{n}"))
+        .key(n.map_or_else(|| "on-disk".into(), |n| format!("season-{n}")))
         .h(32.0)
         .px(14.0)
         .center()
@@ -91,7 +103,13 @@ fn season_pill(id: u64, n: u32, selected: bool) -> El {
         .checked(selected)
         .focusable(true)
         .motion(super::theme::motion::QUICK)
-        .on_press(move |s: &mut App| s.pick_season(id, n))
+        .on_press(move |s: &mut App| {
+            if let Some(n) = n {
+                s.pick_season(id, n);
+            } else if let Some(d) = s.detail_mut(id) {
+                d.show_sources = true;
+            }
+        })
         .child(text(label).font(ty::SMALL_STRONG).color(ink))
 }
 
@@ -337,10 +355,10 @@ pub fn local_body(s: &App, d: &Detail) -> El {
         .library_title(&d.target.id)
         .map(|title| title.videos())
         .unwrap_or_default();
-    let note = muted(
-        "This title didn't match anything online, so there are no details or streams. Its files are below.",
-    );
-    let mut out = col().key("local").w_full().gap(24.0).pt(12.0).child(note);
+    let mut out = col().key("local").w_full().gap(24.0).pt(12.0);
+    if d.target.is_local() {
+        out = out.child(muted("This title didn't match anything online, so there are no details or streams. Its files are below."));
+    }
     if videos.is_empty() {
         return out.child(muted("No files found for this title."));
     }

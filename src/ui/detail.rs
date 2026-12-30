@@ -203,6 +203,7 @@ impl App {
             .and_then(|m| m.videos.iter().find(|v| v.id == video_id))
             .and_then(|v| v.season)
         {
+            d.show_sources = false;
             d.season = Some(season);
         }
         if d.episode.as_deref() == Some(&video_id) {
@@ -216,6 +217,7 @@ impl App {
 
     pub fn pick_season(&mut self, id: u64, season: u32) {
         if let Some(d) = self.detail_mut(id) {
+            d.show_sources = false;
             d.season = Some(season);
             d.episode = None;
             d.streams = None;
