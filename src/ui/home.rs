@@ -26,6 +26,17 @@ const FEATURED_POOL: usize = 8;
 /// How far the shelves ride up over the bottom of the billboard.
 const OVERLAP: f32 = 72.0;
 
+/// Applies the mutually exclusive poster actions for a title card.
+/// Quick Play cards click to play and expose Details. Other cards click to
+/// open Details and expose Play.
+pub fn title_card_actions(s: &App, card: Card, kind: &str, play: Action, details: Action) -> Card {
+    if s.quick_play_enabled(kind) {
+        card.on_open(play).on_info(details)
+    } else {
+        card.on_open(details).on_play(play)
+    }
+}
+
 pub struct Home {
     pub rows: Vec<Shelf>,
     filters: filters::Filters,
@@ -211,14 +222,18 @@ pub fn meta_strip(s: &App, key: &str, items: &[Meta], scale: f32) -> El {
 
 pub fn meta_card(s: &App, i: usize, meta: &Meta, scale: f32) -> El {
     let target = DetailTarget::from_meta(meta);
-    Card::new(format!("{i}"), meta.name.clone())
-        .poster(meta.poster.as_deref())
-        .subtitle(meta.year_label().map(str::to_string))
-        .rating(meta.imdb_rating.as_deref())
-        .busy(s.is_starting(&meta.id))
-        .on_open(Action::Open(target.clone()))
-        .on_play(Action::PlayTitle(target))
-        .build(s, scale)
+    title_card_actions(
+        s,
+        Card::new(format!("{i}"), meta.name.clone())
+            .poster(meta.poster.as_deref())
+            .subtitle(meta.year_label().map(str::to_string))
+            .rating(meta.imdb_rating.as_deref())
+            .busy(s.is_starting(&meta.id)),
+        &meta.kind,
+        Action::PlayTitle(target.clone()),
+        Action::Open(target),
+    )
+    .build(s, scale)
 }
 
 fn continue_watching(s: &App, scale: f32) -> Option<El> {
@@ -229,17 +244,23 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
     let cards = strip(s, "home-continue", entries.len(), POSTER_H, |i| {
         let entry = &entries[i];
         let left = (entry.duration > 0.0).then(|| fmt_time_left(entry.position, entry.duration));
-        Card::new(format!("{i}"), entry.name.clone())
-            .poster(entry.poster.as_deref())
-            .subtitle(Some(dotted([
-                entry.episode_label.as_deref().map(short_episode),
-                left,
-            ])))
-            .progress(Some(entry.progress()))
-            .busy(s.is_starting(&entry.video_id))
-            .on_open(Action::PlayVideo(item_from_entry(entry)))
-            .on_info(Action::Open(DetailTarget::from_entry(entry)))
-            .build(s, scale)
+        let item = item_from_entry(entry);
+        let target = DetailTarget::from_entry(entry);
+        title_card_actions(
+            s,
+            Card::new(format!("{i}"), entry.name.clone())
+                .poster(entry.poster.as_deref())
+                .subtitle(Some(dotted([
+                    entry.episode_label.as_deref().map(short_episode),
+                    left,
+                ])))
+                .progress(Some(entry.progress()))
+                .busy(s.is_starting(&entry.video_id)),
+            &entry.kind,
+            Action::PlayVideo(item),
+            Action::Open(target),
+        )
+        .build(s, scale)
     });
     Some(shelf("Continue watching", cards))
 }
@@ -252,13 +273,17 @@ fn recently_added(s: &App, scale: f32) -> Option<El> {
     let cards = strip(s, "home-recent", titles.len(), POSTER_H, |i| {
         let title = &titles[i];
         let target = DetailTarget::from_title(title);
-        Card::new(format!("{i}"), title.name.clone())
-            .poster(title.poster.as_deref())
-            .subtitle(title.year.clone())
-            .busy(s.is_starting(&title.meta_id))
-            .on_open(Action::Open(target.clone()))
-            .on_play(Action::PlayTitle(target))
-            .build(s, scale)
+        title_card_actions(
+            s,
+            Card::new(format!("{i}"), title.name.clone())
+                .poster(title.poster.as_deref())
+                .subtitle(title.year.clone())
+                .busy(s.is_starting(&title.meta_id)),
+            &title.kind,
+            Action::PlayTitle(target.clone()),
+            Action::Open(target),
+        )
+        .build(s, scale)
     });
     Some(shelf("New in your library", cards))
 }

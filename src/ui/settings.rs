@@ -132,6 +132,7 @@ pub fn page(s: &App, _: &mut Cx<App>) -> El {
             .pb(64.0)
             .gap(space::SECTION)
             .child(page_title("Settings"))
+            .child(quick_play(s))
             .child(folders(s))
             .child(computers::settings(s))
             .child(sources(s))
@@ -160,6 +161,48 @@ pub fn page(s: &App, _: &mut Cx<App>) -> El {
                     .child(downloads::transfers(s).mt(8.0)),
             )),
     )
+}
+
+fn quick_play(s: &App) -> El {
+    section(
+        "Quick Play",
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(muted("Select a poster to start playback immediately. Explicit Play buttons are always available."))
+            .child(quick_play_row(
+                "Movies",
+                s.core.settings.quick_play_movies,
+                |s| s.core.settings.quick_play_movies = !s.core.settings.quick_play_movies,
+            ))
+            .child(quick_play_row(
+                "TV shows",
+                s.core.settings.quick_play_shows,
+                |s| s.core.settings.quick_play_shows = !s.core.settings.quick_play_shows,
+            )),
+    )
+}
+
+fn quick_play_row(label: &'static str, checked: bool, toggle: impl Fn(&mut App) + 'static) -> El {
+    row()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .center_y()
+        .gap(12.0)
+        .role("checkbox")
+        .label(label)
+        .checked(checked)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App| {
+            toggle(s);
+            if let Err(err) = s.core.save_settings() {
+                toggle(s); // Roll back the in-memory setting when disk save fails.
+                s.toast_error(format!("Couldn't save settings: {err:#}"));
+            }
+        })
+        .child(text(label).font(ty::BODY).color(t().text))
+        .child(muted(if checked { "On" } else { "Off" }))
 }
 
 /// A row in a settings panel.

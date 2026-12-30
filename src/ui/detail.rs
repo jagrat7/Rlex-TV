@@ -11,7 +11,7 @@ use rune::{Color, Cx, El, SurfaceFit, Transition, Tx, col, el, row, text};
 use super::format::{fmt_runtime, fmt_time_left, short_episode};
 use super::home::{backdrop_shade, meta_strip, shelf, title_art};
 use super::images::px;
-use super::play::{next_up, play_item, play_label};
+use super::play::{latest_relevant, next_up, play_item, play_label};
 use super::poster::skeleton_strip;
 use super::ratings::badges;
 use super::theme::{float_shadow, motion, space, t, ty};
@@ -88,8 +88,8 @@ impl App {
         if !local {
             self.bg.run(
                 self.core.meta(&target.kind, &target.id),
-                move |s, meta, _| match meta {
-                    Ok(meta) => s.meta_loaded(id, meta),
+                move |s, meta, tx| match meta {
+                    Ok(meta) => s.meta_loaded(id, meta, tx),
                     Err(err) => {
                         if let Some(d) = s.detail_mut(id) {
                             d.info = Info::Failed(format!("{err:#}"));
@@ -121,29 +121,42 @@ impl App {
             .find(|d| d.id == id)
     }
 
-    fn meta_loaded(&mut self, id: u64, meta: Meta) {
+    pub(super) fn meta_loaded(&mut self, id: u64, meta: Meta, tx: &mut Tx) {
         if self.detail_mut(id).is_none() {
             return;
         }
         let series = meta.kind == "series";
         // A series opens on the season you're watching.
-        let season = series
-            .then(|| {
-                next_up(&meta, &self.core.watch)
-                    .and_then(|v| v.season)
-                    .or_else(|| meta.seasons().first().copied())
-            })
+        let relevant = series
+            .then(|| latest_relevant(&meta, &self.core.watch))
             .flatten();
+        let season = relevant
+            .and_then(|v| v.season)
+            .or_else(|| series.then(|| meta.seasons().last().copied()).flatten());
         if !series {
             self.load_streams(id, meta.id.clone());
         }
         self.load_ratings(&meta.id);
         self.load_similar(id, &meta);
+        let relevant_id = relevant.map(|video| video.id.clone());
+        let active = self
+            .nav
+            .details
+            .last()
+            .is_some_and(|detail| detail.id == id);
         let Some(d) = self.detail_mut(id) else { return };
         d.target.name = meta.name.clone();
         d.target.poster = meta.poster.clone();
         d.season = season;
         d.info = Info::Ready(Box::new(meta));
+        if active {
+            if let Some(video_id) = relevant_id {
+                // Reveal the actual keyed row after async layout. This follows
+                // the selected season and any expanded sources row regardless
+                // of measured heights.
+                tx.scroll_into_view(format!("ep-{video_id}"));
+            }
+        }
         if let Some(video_id) = d.preselect.take() {
             self.select_episode(id, video_id);
         }

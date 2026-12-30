@@ -27,6 +27,10 @@ pub struct Settings {
     /// The user's own OMDb key, for Rotten Tomatoes and Metacritic scores.
     #[serde(default)]
     pub omdb_api_key: Option<String>,
+    #[serde(default)]
+    pub quick_play_movies: bool,
+    #[serde(default)]
+    pub quick_play_shows: bool,
 }
 
 impl Settings {

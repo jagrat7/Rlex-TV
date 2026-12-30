@@ -101,6 +101,109 @@ fn pressing_a_poster_opens_its_details() {
 }
 
 #[test]
+fn continue_watching_uses_independent_movie_and_show_preferences() {
+    fn target(kind: &str, id: &str) -> DetailTarget {
+        DetailTarget {
+            kind: kind.into(),
+            id: id.into(),
+            name: id.into(),
+            poster: None,
+        }
+    }
+
+    let mut movie_rt = runtime();
+    movie_rt.update(|s, _| {
+        s.core.watch.record(
+            &play::play_item(&target("movie", "movie"), None),
+            10.0,
+            100.0,
+        );
+        s.core.settings.quick_play_movies = true;
+        s.core.settings.quick_play_shows = false;
+    });
+    settle(&mut movie_rt);
+    press(&mut movie_rt, "home-continue/scroll/#0/0/poster");
+    assert!(movie_rt.state.nav.details.is_empty());
+    assert_eq!(movie_rt.state.starting.as_deref(), Some("movie"));
+
+    let mut show_rt = runtime();
+    show_rt.update(|s, _| {
+        let show = target("series", "show");
+        let video = crate::addons::Video {
+            id: "show:1:1".into(),
+            title: None,
+            name: None,
+            season: Some(1),
+            episode: Some(1),
+            number: None,
+            released: None,
+            thumbnail: None,
+            overview: None,
+            description: None,
+        };
+        s.core
+            .watch
+            .record(&play::play_item(&show, Some(&video)), 10.0, 100.0);
+        s.core.settings.quick_play_movies = true;
+        s.core.settings.quick_play_shows = false;
+    });
+    settle(&mut show_rt);
+    press(&mut show_rt, "home-continue/scroll/#0/0/poster");
+    assert_eq!(
+        show_rt
+            .state
+            .nav
+            .details
+            .last()
+            .map(|d| d.target.id.as_str()),
+        Some("show")
+    );
+}
+
+#[test]
+fn async_show_metadata_reveals_resumed_episode_in_selected_season() {
+    let mut rt = runtime();
+    let meta: Meta = serde_json::from_value(serde_json::json!({
+        "id": "show", "type": "series", "name": "Long show",
+        "videos": (1..=18)
+            .map(|episode| serde_json::json!({
+                "id": format!("show:2:{episode}"), "season": 2, "episode": episode
+            }))
+            .chain((1..=18).map(|episode| serde_json::json!({
+                "id": format!("show:1:{episode}"), "season": 1, "episode": episode
+            })))
+            .collect::<Vec<_>>()
+    }))
+    .unwrap();
+    rt.update(|s, tx| {
+        let target = DetailTarget {
+            kind: "series".into(),
+            id: "show".into(),
+            name: "Long show".into(),
+            poster: None,
+        };
+        s.open_detail(target);
+        let id = s.nav.details[0].id;
+        let item = play::play_item(&s.nav.details[0].target, Some(&meta.videos[0]));
+        s.core.watch.record(&item, 10.0, 100.0);
+        s.meta_loaded(id, meta, tx);
+    });
+    settle(&mut rt);
+    let elements = rt.elements();
+    let rect = |key: String| {
+        elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("{key} is built"))
+            .rect
+    };
+    let sheet = rect(format!("detail-{}", rt.state.nav.details[0].id));
+    let episode = rect("ep-show:2:1".into());
+    assert!(episode[1] >= sheet[1] && episode[1] + episode[3] <= sheet[1] + sheet[3]);
+    assert_eq!(rt.state.nav.details[0].season, Some(2));
+}
+
+#[test]
 fn every_page_builds_with_nothing_loaded() {
     let mut rt = runtime();
     for page in [Page::Library, Page::Settings, Page::Search, Page::Home] {

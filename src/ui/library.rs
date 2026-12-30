@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use rune::{Cx, El, FileDialogOptions, GrowthSpec, Tx, col, row};
 
+use super::home::title_card_actions;
 use super::poster::{CARD_W, Card};
 use super::theme::space;
 use super::topbar::BAR_H;
@@ -198,12 +199,16 @@ fn title_card(s: &App, i: usize, title: &LibraryTitle, width: f32, scale: f32) -
         _ => title.year.clone().unwrap_or_default(),
     };
     let target = DetailTarget::from_title(title);
-    Card::new(format!("{i}"), title.name.clone())
-        .poster(title.poster.as_deref())
-        .subtitle(Some(subtitle))
-        .width(width)
-        .busy(s.is_starting(&title.meta_id))
-        .on_open(Action::Open(target.clone()))
-        .on_play(Action::PlayTitle(target))
-        .build(s, scale)
+    title_card_actions(
+        s,
+        Card::new(format!("{i}"), title.name.clone())
+            .poster(title.poster.as_deref())
+            .subtitle(Some(subtitle))
+            .width(width)
+            .busy(s.is_starting(&title.meta_id)),
+        &title.kind,
+        Action::PlayTitle(target.clone()),
+        Action::Open(target),
+    )
+    .build(s, scale)
 }
