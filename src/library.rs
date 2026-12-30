@@ -672,6 +672,7 @@ pub async fn match_files(client: &addons::Client, library: &mut Library) -> usiz
         kind: &'static str,
         year: Option<u16>,
         titles: Vec<String>,
+        absolute: Option<u32>,
     }
     let mut wanted: HashMap<String, Lookup> = HashMap::new();
     for file in &library.files {
@@ -687,8 +688,12 @@ pub async fn match_files(client: &addons::Client, library: &mut Library) -> usiz
             kind: file.parsed.kind(),
             year: None,
             titles: Vec::new(),
+            absolute: None,
         });
         lookup.year = lookup.year.or(file.parsed.year);
+        if file.parsed.season.is_none() {
+            lookup.absolute = lookup.absolute.max(file.parsed.episode);
+        }
         for title in std::iter::once(&file.parsed.title).chain(&file.parsed.alt_title) {
             let key = normalize(title);
             if !key.is_empty() && !lookup.titles.iter().any(|t| normalize(t) == key) {
@@ -719,6 +724,8 @@ pub async fn match_files(client: &addons::Client, library: &mut Library) -> usiz
             let wanted = Parsed {
                 title: title.clone(),
                 year: lookup.year,
+                episode: lookup.absolute,
+                alt_title: lookup.titles.get(1).cloned(),
                 ..Default::default()
             };
             if let Some(meta) = best_match(&wanted, &results) {
@@ -778,9 +785,32 @@ fn best_match<'a>(parsed: &Parsed, results: &'a [Meta]) -> Option<&'a Meta> {
         !short.is_empty() && long.contains(short.as_str()) && short.len() * 5 >= long.len() * 3
     };
 
+    // A four-digit absolute episode is strong evidence for the long-running
+    // original when a recent adaptation has the exact same name.
+    if parsed.episode.is_some_and(|n| n >= 1000) && parsed.year.is_none() {
+        if let Some(original) = results
+            .iter()
+            .filter(|m| same_name(m) && year_of(m).is_some())
+            .min_by_key(|m| year_of(m))
+        {
+            return Some(original);
+        }
+    }
+    // "Demon Slayer: Kimetsu no Yaiba" needs both halves of the name.
+    // A shared English prefix alone could also match an unrelated spin-off.
+    let bilingual = |meta: &Meta| {
+        let Some((main, subtitle)) = meta.name.split_once(':') else {
+            return false;
+        };
+        let Some(alias) = &parsed.alt_title else {
+            return false;
+        };
+        let base = alias.split(" - ").next().unwrap_or(alias);
+        normalize(main) == wanted && !base.is_empty() && normalize(subtitle) == normalize(base)
+    };
     results
         .iter()
-        .find(|m| same_name(m) && year_fits(m) && parsed.year.is_some())
+        .find(|m| bilingual(m) && year_fits(m))
         .or_else(|| results.iter().find(|m| same_name(m) && year_fits(m)))
         .or_else(|| {
             results
@@ -883,10 +913,10 @@ fn parse_in_folder(path: &Path, use_alias: bool) -> Parsed {
             if parsed.title.is_empty() {
                 parsed.title = show.title;
                 parsed.year = parsed.year.or(show.year);
-            } else if use_alias
-                && parsed.season.is_none()
-                && normalize(&parsed.title) != normalize(&show.title)
-            {
+            } else if normalize(&parsed.title) == normalize(&show.title) {
+                parsed.season = parsed.season.or(show.season);
+                parsed.year = parsed.year.or(show.year);
+            } else if use_alias && parsed.season.is_none() {
                 let file_title = std::mem::replace(&mut parsed.title, show.title);
                 parsed.year = parsed.year.or(show.year);
                 parsed.alt_title = Some(file_title);
@@ -1468,6 +1498,29 @@ mod tests {
             "id": id, "type": "movie", "name": name, "releaseInfo": year
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn matches_anime_using_episode_and_folder_evidence() {
+        let results = [
+            meta("tt11737520", "One Piece", "2023"),
+            meta("tt0388629", "One Piece", "1999"),
+        ];
+        assert_eq!(
+            best_match(&parse_name("One Piece - 1122"), &results)
+                .unwrap()
+                .id,
+            "tt0388629"
+        );
+        let show = parse_path(Path::new(
+            "/tv/Demon Slayer/Kimetsu no Yaiba - Katanakaji no Sato-hen - 01.mkv",
+        ));
+        let results = [
+            meta("tt1", "Demon Slayer: Pillar Training", "2024"),
+            meta("tt9335498", "Demon Slayer: Kimetsu no Yaiba", "2019"),
+        ];
+        assert!(best_match(&show, &results[..1]).is_none());
+        assert_eq!(best_match(&show, &results).unwrap().id, "tt9335498");
     }
 
     #[test]
