@@ -14,8 +14,7 @@ use crate::app::ratings::badges;
 use crate::app::theme::{space, t, ty};
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{
-    Button, Size, Tone, Variant, busy, error_text, muted, page_title, ruled, section, setting_row,
-    tag,
+    Button, Size, Tone, Variant, busy, error_text, muted, ruled, section, setting_row, tag,
 };
 use crate::app::{App, Page, icons, scroller};
 use rlex_core::ratings::{KEY_URL, Ratings, built_in_key};
@@ -233,8 +232,6 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
                 .px(space::PAGE)
                 .pt(BAR_H + 28.0)
                 .pb(64.0)
-                .gap(28.0)
-                .child(page_title("Settings"))
                 .child(body),
         ),
     )
