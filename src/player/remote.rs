@@ -367,6 +367,7 @@ mod tests {
             title: Some("abc\n\u{202e}xyz".into()),
             lang: None,
             selected: true,
+            forced: false,
         };
         status.tracks = vec![track; 129];
         assert!(checked(status.clone()).is_err());

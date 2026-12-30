@@ -18,7 +18,8 @@ a GPU-rendered UI framework with its own layout, text and springs.
 - **Your other computers.** Watch what's on your Windows PC from your Linux laptop, or the other
   way round.
 - **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
-  subtitle tracks and full screen. Resume points, Continue watching and watched marks all work.
+  subtitle tracks and full screen. Your audio language and subtitle choice carry over to the next
+  video. Resume points, Continue watching and watched marks all work.
 
 Inspired by [Ventic](https://github.com/ventic/ventic).
 

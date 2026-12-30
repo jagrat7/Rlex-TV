@@ -17,6 +17,7 @@ mod sharing;
 mod state;
 mod store;
 mod torrent;
+mod tracks;
 mod ui;
 mod watch;
 #[cfg(windows)]

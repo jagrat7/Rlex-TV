@@ -48,6 +48,7 @@ RLEX_OMDB_KEY=your-key cargo build --release
 | `src/server.rs` | Sends this library to them |
 | `src/awake.rs` | Keeps the screen on while a video plays |
 | `src/window_icon.rs` | The window's icon on Windows |
+| `src/tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
 | `src/watch.rs` | Watch history, resume points, Continue watching |
 | `src/store.rs` | Data paths and atomic JSON files |
 | `src/runtime.rs` | The Tokio runtime |

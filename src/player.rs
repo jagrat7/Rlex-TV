@@ -86,6 +86,9 @@ pub struct Track {
     pub lang: Option<String>,
     #[serde(default)]
     pub selected: bool,
+    /// Subtitles for only the parts in another language.
+    #[serde(default)]
+    pub forced: bool,
 }
 
 /// For a file on another computer, which may not be what it says it is: mpv

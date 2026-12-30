@@ -20,6 +20,7 @@ use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
 use crate::sharing::{Computer, Sharing};
 use crate::store::{self, Settings};
 use crate::torrent::{Engine, TorrentInfo};
+use crate::tracks::TrackChoices;
 use crate::watch::WatchState;
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -79,6 +80,7 @@ pub struct Core {
     pub sharing: Sharing,
     pub library: Library,
     pub watch: WatchState,
+    pub tracks: TrackChoices,
     pub engine: EngineStatus,
     pub scanning: bool,
     pub client: addons::Client,
@@ -94,6 +96,7 @@ impl Core {
             sharing: store::load(Sharing::FILE),
             library: store::load(Library::FILE),
             watch: store::load(WatchState::FILE),
+            tracks: store::load(TrackChoices::FILE),
             engine: EngineStatus::Off,
             scanning: false,
             client: addons::Client::new(),
@@ -110,6 +113,7 @@ impl Core {
             sharing: Sharing::default(),
             library: Library::default(),
             watch: WatchState::default(),
+            tracks: TrackChoices::default(),
             engine: EngineStatus::Off,
             scanning: false,
             client: addons::Client::new(),
@@ -512,6 +516,12 @@ impl Core {
     pub fn save_watch(&self) {
         if let Err(err) = store::save(WatchState::FILE, &self.watch) {
             log::error!("saving watch history: {err:#}");
+        }
+    }
+
+    pub fn save_tracks(&self) {
+        if let Err(err) = store::save(TrackChoices::FILE, &self.tracks) {
+            log::error!("saving the chosen audio and subtitles: {err:#}");
         }
     }
 }

@@ -228,6 +228,7 @@ fn playing() -> Runtime<App> {
                     title: None,
                     lang: Some("eng".into()),
                     selected,
+                    forced: false,
                 })
                 .into(),
             ..Status::default()
@@ -442,6 +443,96 @@ fn a_long_track_list_scrolls_to_the_highlighted_one() {
     assert!(!inside(&rt, "track-Sub-None"));
     key(&mut rt, Key::Enter);
     assert_eq!(sent(&rt), ["set sid 18"]);
+}
+
+fn play_tracks(rt: &mut Runtime<App>, tracks: &[(TrackKind, i64, &str, bool)]) {
+    let tracks = tracks.iter().map(|&(kind, id, lang, selected)| Track {
+        id,
+        kind,
+        title: None,
+        lang: Some(lang.into()),
+        selected,
+        forced: false,
+    });
+    let status = Status {
+        duration: 600.0,
+        tracks: tracks.collect(),
+        ..Status::default()
+    };
+    rt.update(|s, tx| {
+        s.close_player(tx);
+        let item = play::play_item(&local("Two"), None);
+        s.show_player(Player::silent(status), item, tx);
+    });
+    settle(rt);
+}
+
+#[test]
+fn the_next_video_plays_with_the_audio_and_subtitles_chosen_before() {
+    use TrackKind::{Audio, Sub};
+    let raised = "set sub-pos 85";
+    let first = [
+        (Audio, 1, "jpn", true),
+        (Audio, 2, "eng", false),
+        (Sub, 1, "eng", true),
+    ];
+    let mut rt = runtime();
+    play_tracks(&mut rt, &first);
+    assert_eq!(sent(&rt), [raised]);
+    press(&mut rt, "Audio and subtitles (C)");
+    press(&mut rt, "track-Audio-Some(2)");
+    press(&mut rt, "track-Sub-None");
+    assert_eq!(sent(&rt), ["set aid 2", "set sid no"]);
+
+    // Neither language is here, and there's nothing to turn off.
+    play_tracks(&mut rt, &[(Audio, 1, "fre", true)]);
+    assert_eq!(sent(&rt), [raised]);
+
+    let reordered = [
+        (Audio, 1, "en", false),
+        (Audio, 2, "ja", true),
+        (Sub, 1, "ja", false),
+        (Sub, 2, "en", true),
+    ];
+    play_tracks(&mut rt, &reordered);
+    assert_eq!(sent(&rt), [raised, "set aid 1", "set sid no"]);
+    rt.update(|s, tx| s.player_changed(tx));
+    assert!(sent(&rt).is_empty());
+}
+
+#[test]
+fn tracks_that_turn_up_late_are_followed_until_one_is_picked_by_hand() {
+    use TrackKind::{Audio, Sub};
+    let mut rt = runtime();
+    let both = [
+        (Audio, 1, "eng", true),
+        (Sub, 1, "eng", false),
+        (Sub, 2, "fre", false),
+    ];
+    play_tracks(&mut rt, &both);
+    press(&mut rt, "Audio and subtitles (C)");
+    press(&mut rt, "track-Sub-Some(2)");
+
+    let add = |rt: &mut Runtime<App>, id: i64| {
+        rt.update(move |s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| {
+                let sub = status.tracks.last().unwrap().clone();
+                let lang = Some("fre".into());
+                status.tracks.push(Track { id, lang, ..sub });
+            });
+            s.player_changed(tx);
+        });
+    };
+    play_tracks(&mut rt, &both[..2]);
+    sent(&rt);
+    add(&mut rt, 2);
+    assert_eq!(sent(&rt), ["set sid 2"]);
+    press(&mut rt, "Audio and subtitles (C)");
+    press(&mut rt, "track-Sub-Some(1)");
+    assert_eq!(sent(&rt), ["set sid 1"]);
+    add(&mut rt, 3);
+    assert!(sent(&rt).is_empty());
 }
 
 #[test]
