@@ -301,15 +301,21 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
     let width = (window_w - 96.0).clamp(720.0, 1100.0);
     let scale = cx.env().scale;
 
-    let mut content = col().w_full().child(hero(s, d, scale)).child(
-        col()
-            .key("main")
-            .w_full()
-            .px(space::PAGE)
-            .pt(8.0)
-            .pb(8.0)
-            .child(body(s, d, scale)),
-    );
+    // Keyed, so it's one group to screen readers: AccessKit hides what a
+    // scroller holds directly once it's past the first screenful.
+    let mut content = col()
+        .key("content")
+        .w_full()
+        .child(hero(s, d, scale))
+        .child(
+            col()
+                .key("main")
+                .w_full()
+                .px(space::PAGE)
+                .pt(8.0)
+                .pb(8.0)
+                .child(body(s, d, scale)),
+        );
     // Under the episodes, so they stay where Play left off.
     if let Some(cast) = cast::section(s, d, scale) {
         content = content.child(col().key("cast").w_full().pt(space::SECTION).child(cast));
