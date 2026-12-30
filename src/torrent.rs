@@ -4,6 +4,8 @@
 //! player can open it like any URL. librqbit fetches the pieces the player
 //! reads first, so playback starts long before the download finishes.
 
+pub mod cache;
+
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -67,6 +69,11 @@ impl Engine {
         .await
         .context("couldn't start the torrent engine")?;
 
+        let (port, _) = Self::serve(&session)?;
+        Ok(Arc::new(Self { session, port }))
+    }
+
+    fn serve(session: &Arc<Session>) -> anyhow::Result<(u16, tokio::task::JoinHandle<()>)> {
         let listener = TcpListener::bind_tcp(
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             BindOpts {
@@ -84,14 +91,14 @@ impl Engine {
             }),
         )
         .make_http_api_and_run(listener, None);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             if let Err(err) = server.await {
                 log::error!("torrent streaming server stopped: {err:#}");
             }
         });
         log::info!("torrent streams served on 127.0.0.1:{port}");
 
-        Ok(Arc::new(Self { session, port }))
+        Ok((port, task))
     }
 
     /// Adds the torrent if needed, makes sure the wanted file is downloading,
@@ -161,11 +168,7 @@ impl Engine {
         file_name: Option<&str>,
         trackers: &[String],
     ) -> anyhow::Result<Arc<ManagedTorrent>> {
-        let mut magnet = format!("magnet:?xt=urn:btih:{info_hash}");
-        for tracker in trackers {
-            magnet.push_str("&tr=");
-            magnet.push_str(&urlencoding::encode(tracker));
-        }
+        let magnet = magnet(info_hash, trackers);
 
         // Without a file index, read the file list first so a season pack
         // downloads only the episode being played.
@@ -266,6 +269,16 @@ impl Engine {
             .get(TorrentIdOrHash::Id(id))
             .context("no such torrent")
     }
+}
+
+fn magnet(info_hash: &str, trackers: &[String]) -> String {
+    let mut magnet = format!("magnet:?xt=urn:btih:{info_hash}");
+    for tracker in trackers {
+        magnet.push_str("&tr=");
+        magnet.push_str(&urlencoding::encode(tracker));
+    }
+
+    magnet
 }
 
 fn session_dir() -> PathBuf {
