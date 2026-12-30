@@ -10,9 +10,6 @@ use rlex_core::state::Core;
 use rlex_player::{Player, Status, Track, TrackKind};
 
 pub(crate) fn runtime() -> Runtime<App> {
-    // `rlex_core` only holds back its own tests' writes: without this, ours
-    // would replace the history and library saved on this computer.
-    rlex_core::store::set_read_only();
     let mut rt = Runtime::new(
         App::with(Core::empty(), Bg::detached()),
         view,
