@@ -101,6 +101,66 @@ fn pressing_a_poster_opens_its_details() {
 }
 
 #[test]
+fn continue_watching_uses_independent_movie_and_show_preferences() {
+    fn target(kind: &str, id: &str) -> DetailTarget {
+        DetailTarget {
+            kind: kind.into(),
+            id: id.into(),
+            name: id.into(),
+            poster: None,
+        }
+    }
+
+    let mut movie_rt = runtime();
+    movie_rt.update(|s, _| {
+        s.core.watch.record(
+            &play::play_item(&target("movie", "movie"), None),
+            10.0,
+            100.0,
+        );
+        s.core.settings.quick_play_movies = true;
+        s.core.settings.quick_play_shows = false;
+    });
+    settle(&mut movie_rt);
+    press(&mut movie_rt, "home-continue/scroll/#0/0/poster");
+    assert!(movie_rt.state.nav.details.is_empty());
+    assert_eq!(movie_rt.state.starting.as_deref(), Some("movie"));
+
+    let mut show_rt = runtime();
+    show_rt.update(|s, _| {
+        let show = target("series", "show");
+        let video = crate::addons::Video {
+            id: "show:1:1".into(),
+            title: None,
+            name: None,
+            season: Some(1),
+            episode: Some(1),
+            number: None,
+            released: None,
+            thumbnail: None,
+            overview: None,
+            description: None,
+        };
+        s.core
+            .watch
+            .record(&play::play_item(&show, Some(&video)), 10.0, 100.0);
+        s.core.settings.quick_play_movies = true;
+        s.core.settings.quick_play_shows = false;
+    });
+    settle(&mut show_rt);
+    press(&mut show_rt, "home-continue/scroll/#0/0/poster");
+    assert_eq!(
+        show_rt
+            .state
+            .nav
+            .details
+            .last()
+            .map(|d| d.target.id.as_str()),
+        Some("show")
+    );
+}
+
+#[test]
 fn async_show_metadata_reveals_resumed_episode_in_selected_season() {
     let mut rt = runtime();
     let meta: Meta = serde_json::from_value(serde_json::json!({
