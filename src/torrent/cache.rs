@@ -326,6 +326,7 @@ impl TorrentStorage for Storage {
 pub struct Playback {
     session: Arc<librqbit::Session>,
     server: Option<tokio::task::JoinHandle<()>>,
+    maintenance: Option<tokio::task::JoinHandle<()>>,
     lease: Option<Lease>,
 }
 
@@ -333,6 +334,9 @@ impl Drop for Playback {
     fn drop(&mut self) {
         if let Some(server) = self.server.take() {
             server.abort();
+        }
+        if let Some(task) = self.maintenance.take() {
+            task.abort();
         }
         let session = self.session.clone();
         let lease = self.lease.take();
@@ -360,7 +364,7 @@ impl Cache {
         let session = Session::new_with_opts(
             self.root.clone(),
             SessionOptions {
-                dht: Some(DhtSessionConfig {
+                dht: (!cfg!(test)).then_some(DhtSessionConfig {
                     persistence: None,
                     ..Default::default()
                 }),
@@ -371,6 +375,7 @@ impl Cache {
         let mut playback = Playback {
             session: session.clone(),
             server: None,
+            maintenance: None,
             lease: None,
         };
         let source = match self.metadata(&hash) {
@@ -418,6 +423,16 @@ impl Cache {
         handle.wait_until_initialized().await?;
         let (port, server) = super::Engine::serve(&session)?;
         playback.server = Some(server);
+        // Retire older inactive entries as the current stream grows.
+        playback.maintenance = Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                let cache = self.clone();
+                if let Ok(Err(err)) = tokio::task::spawn_blocking(move || cache.trim()).await {
+                    log::warn!("Couldn't trim stream cache: {err:#}");
+                }
+            }
+        }));
         let leaf = files[index]
             .0
             .file_name()
@@ -431,5 +446,142 @@ impl Cache {
             ),
             playback,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn key(file: usize) -> String {
+        format!("{:040x}-{file}", 42)
+    }
+
+    fn stamp(path: &Path, seconds: u64) -> Result<()> {
+        File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))?;
+        Ok(())
+    }
+
+    fn entry(cache: &Arc<Cache>, file: usize, sizes: &[usize]) -> Result<Lease> {
+        let lease = cache.acquire(key(file), "episode", b"metadata")?;
+        let dir = cache.root.join(&lease.key);
+        for (i, &size) in sizes.iter().enumerate() {
+            let path = dir.join(format!("{i}.piece"));
+            fs::write(&path, vec![1; size])?;
+            stamp(&path, i as u64 + 1)?;
+        }
+        stamp(&dir.join("source.torrent"), file as u64 + 1)?;
+        Ok(lease)
+    }
+
+    #[test]
+    fn oversized_stream_keeps_newest_pieces_after_playback() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = Cache::new(tmp.path().join("cache"), 8);
+        let active = entry(&cache, 0, &[4, 4, 4, 4])?;
+        assert_eq!(cache.trim()?[0].bytes, 16);
+        drop(active);
+        assert_eq!(cache.trim()?[0].bytes, 8);
+        let dir = cache.root.join(key(0));
+        assert!(!dir.join("1.piece").exists());
+        assert!(dir.join("2.piece").exists() && dir.join("3.piece").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn restart_pins_resize_and_unpin_preserve_unrelated_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("cache");
+        let download = tmp.path().join("download.mp4");
+        fs::write(&download, b"explicit")?;
+        let cache = Cache::new(root.clone(), 20);
+        drop(entry(&cache, 0, &[8])?);
+        drop(entry(&cache, 1, &[8])?);
+        cache.pin(&key(0), true)?;
+        drop(cache);
+        let local = root.join(key(0)).join("local.mkv");
+        fs::write(&local, b"local")?;
+        let cache = Cache::new(root.clone(), 8);
+        let items = cache.trim()?;
+        assert_eq!(items.len(), 2);
+        assert!(items[1].pinned);
+        cache.pin(&key(0), false)?;
+        assert_eq!(cache.trim()?[0].key, key(1));
+        assert!(!root.join(key(0)).join("0.piece").exists());
+        cache.set_limit(4);
+        assert!(cache.trim()?.is_empty());
+        assert_eq!(fs::read(local)?, b"local");
+        assert_eq!(fs::read(download)?, b"explicit");
+        assert!(cache.pin("../downloads", true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn replay_promotes_the_older_episode() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = Cache::new(tmp.path().to_owned(), 16);
+        drop(entry(&cache, 0, &[8])?);
+        drop(entry(&cache, 1, &[8])?);
+        drop(cache.acquire(key(0), "replay", b"metadata")?);
+        cache.set_limit(8);
+        let items = cache.trim()?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key, key(0));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_restart_serves_retained_piece_after_a_hole() -> Result<()> {
+        use librqbit::{CreateTorrentOptions, create_torrent, spawn_utils::BlockingSpawner};
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("cache");
+        let source = tmp.path().join("episode.mkv");
+        const N: usize = 16384;
+        fs::write(&source, [vec![1; N], vec![2; N]].concat())?;
+        let torrent = create_torrent(
+            &source,
+            CreateTorrentOptions {
+                piece_length: Some(N as u32),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(2),
+        )
+        .await?;
+        let hash = torrent.info_hash().as_string();
+        let key = format!("{hash}-0");
+        let cache = Cache::new(root.clone(), N as u64);
+        let lease = cache.acquire(key.clone(), "episode.mkv", &torrent.as_bytes()?)?;
+        let storage = Storage {
+            dir: root.join(&key),
+            offsets: Arc::from([0]),
+            length: N as u64,
+            last: None,
+        };
+        storage.pwrite_all(0, 0, &vec![1; N])?;
+        stamp(&storage.dir.join("0.piece"), 1)?;
+        storage.pwrite_all(0, N as u64, &vec![2; N])?;
+        drop(lease);
+        drop(cache);
+        fs::remove_file(source)?;
+        assert!(!storage.dir.join("0.piece").exists());
+        let cache = Cache::new(root, N as u64);
+        let (url, _playback) = tokio::time::timeout(
+            Duration::from_secs(5),
+            cache.stream(&hash, Some(0), None, &[]),
+        )
+        .await??;
+        let response = reqwest::Client::new()
+            .get(url)
+            .header("Range", "bytes=16384-32767")
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 206);
+        assert_eq!(&response.bytes().await?[..], &vec![2; N]);
+        Ok(())
     }
 }
