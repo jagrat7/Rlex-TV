@@ -166,6 +166,8 @@ impl Card {
                 .border(2.0, th.accent)
                 .group_opacity(0.0, 1.0),
         );
+        // Inside the poster: a strip would clip a ring around the card.
+        frame = frame.child(cover().radius(RADIUS).focus_ring(3.0, -3.0, th.accent));
 
         let subtitle = self.subtitle.unwrap_or_default();
         let mut card = col()
@@ -195,7 +197,6 @@ impl Card {
             card = card
                 .cursor(Cursor::Pointer)
                 .focusable(true)
-                .focus_ring(2.0, 3.0, th.accent)
                 .press_scale(0.97)
                 .on_press_tx(move |s: &mut App, tx| s.act(action.clone(), tx));
         }
