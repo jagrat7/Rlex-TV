@@ -1,5 +1,5 @@
 //! The Rune interface: a top bar over one page at a time (Home, Library,
-//! Downloads, Search, Settings), a title's details in a sheet over the page,
+//! Search, Settings), a title's details in a sheet over the page,
 //! the player over all of it, and toasts.
 //!
 //! One [`App`] holds everything. Views read it and build elements;
@@ -105,7 +105,6 @@ pub fn run(instance: Option<Instance>) {
 pub enum Page {
     Home,
     Library,
-    Downloads,
     Search,
     Settings,
 }
@@ -113,13 +112,12 @@ pub enum Page {
 impl Page {
     /// The pages named in the bar; Search and Settings have their own
     /// controls.
-    pub const NAV: [Page; 3] = [Page::Home, Page::Library, Page::Downloads];
+    pub const NAV: [Page; 2] = [Page::Home, Page::Library];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Home => "Home",
             Page::Library => "My Library",
-            Page::Downloads => "Downloads",
             Page::Search => "Search",
             Page::Settings => "Settings",
         }
@@ -130,7 +128,6 @@ impl Page {
         match self {
             Page::Home => "page-home",
             Page::Library => "page-library",
-            Page::Downloads => "page-downloads",
             Page::Search => "page-search",
             Page::Settings => "page-settings",
         }
@@ -247,7 +244,7 @@ pub struct App {
     pub bar: Live<f32>,
     /// Each page's scrolling, by `Page as usize`, to come back to where
     /// it was left.
-    scrolled: Rc<[Cell<f32>; 5]>,
+    scrolled: Rc<[Cell<f32>; 4]>,
     next_id: u64,
     started: bool,
 }
@@ -414,7 +411,6 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     let page = match s.nav.page {
         Page::Home => home::page(s, cx),
         Page::Library => library::page(s, cx),
-        Page::Downloads => downloads::page(s, cx),
         Page::Search => search::page(s, cx),
         Page::Settings => settings::page(s, cx),
     };
@@ -476,7 +472,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('1') => go(s, Page::Home, tx),
         Key::Command('2') => go(s, Page::Library, tx),
-        Key::Command('3') => go(s, Page::Downloads, tx),
+        Key::Command('3') => {
+            s.go(Page::Settings, tx);
+            tx.scroll_into_view("Downloads");
+            true
+        }
         Key::Command(',') => go(s, Page::Settings, tx),
         // A focused field takes what's typed before this sees it, so a key
         // here was typed over the page (or a button): it starts a search.

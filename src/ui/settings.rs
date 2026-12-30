@@ -10,7 +10,7 @@ use super::topbar::BAR_H;
 use super::widgets::{
     Button, Size, Tone, Variant, busy, error_text, muted, page_title, ruled, section, tag,
 };
-use super::{App, Page, computers, icons, scroller};
+use super::{App, Page, computers, downloads, icons, scroller};
 use crate::ratings::{KEY_URL, Ratings, built_in_key};
 
 /// What's typed into Settings, and how the last try went.
@@ -151,8 +151,10 @@ pub fn page(s: &App, _: &mut Cx<App>) -> El {
                         )
                         .font(ty::MONO)
                         .color(t().text)
-                        .selectable(true),
-                    ),
+                        .selectable(true)
+                        .wrap(),
+                    )
+                    .child(downloads::transfers(s).mt(8.0)),
             )),
     )
 }

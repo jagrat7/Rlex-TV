@@ -103,13 +103,7 @@ fn pressing_a_poster_opens_its_details() {
 #[test]
 fn every_page_builds_with_nothing_loaded() {
     let mut rt = runtime();
-    for page in [
-        Page::Library,
-        Page::Downloads,
-        Page::Settings,
-        Page::Search,
-        Page::Home,
-    ] {
+    for page in [Page::Library, Page::Settings, Page::Search, Page::Home] {
         rt.update(move |s, tx| s.act(Action::Go(page), tx));
         settle(&mut rt);
         assert!(rt.find(page.key()).is_some(), "{page:?} shows");
