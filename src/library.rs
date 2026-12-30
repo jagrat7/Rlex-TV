@@ -193,6 +193,16 @@ impl LocalFile {
         if let Some(extra) = &self.parsed.extra {
             return format!("{}:0:{}", self.meta_id(), normalize(extra));
         }
+        // An arc title gives no reliable catalog season. Keep its episode
+        // separate from season one and from other arcs starting at E1.
+        if let (None, Some(episode), Some(alias)) = (
+            self.parsed.season,
+            self.parsed.episode,
+            &self.parsed.alt_title,
+        ) && let Some((_, arc)) = alias.split_once(" - ")
+        {
+            return format!("{}:arc:{}:{episode}", self.meta_id(), normalize(arc));
+        }
         match self.parsed.episode {
             Some(episode) => format!(
                 "{}:{}:{episode}",
@@ -539,6 +549,28 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
             });
         }
     }
+    // A collection subfolder can contain several unrelated anime releases.
+    // Trust its alias only when their base names agree across arcs.
+    let mut bases = HashMap::new();
+    let mut mixed = HashSet::new();
+    for file in &files {
+        if file.parsed.season.is_some() || file.parsed.episode.is_none() {
+            continue;
+        }
+        let name = file.parsed.alt_title.as_ref().unwrap_or(&file.parsed.title);
+        let base = normalize(name.split(" - ").next().unwrap_or(name));
+        let folder = file.path.parent().map(Path::to_path_buf);
+        if bases.entry(folder.clone()).or_insert_with(|| base.clone()) != &base {
+            mixed.insert(folder);
+        }
+    }
+    for file in &mut files {
+        if file.parsed.alt_title.is_some()
+            && mixed.contains(&file.path.parent().map(Path::to_path_buf))
+        {
+            file.parsed = parse_in_folder(&file.path, false);
+        }
+    }
     triage(&mut files);
     files
 }
@@ -843,11 +875,11 @@ static DASH_EPISODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s-\s(\d{1,5})(?:v\d)?(?:\s|$)").unwrap());
 /// Anime opening, ending, and other extras are season-zero episodes.
 static SPECIAL_EPISODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:ncop|nced|op|ed|ova|special|sp)\s*[-_. ]?\s*(\d{1,3})(?:[a-z])?\b")
+    Regex::new(r"(?i)\b(?:ncop|nced|op|ed|ova|oad|special|sp)\s*[-_. ]?\s*(\d{1,3})(?:[a-z])?\b")
         .unwrap()
 });
 static SPECIAL_MARKER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^| - )(?:ncop|nced|op|ed|ova|special|sp)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)(?:^| - )(?:ncop|nced|op|ed|ova|oad|special|sp)$").unwrap());
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(19\d{2}|20\d{2})\b").unwrap());
 static JUNK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -1422,6 +1454,32 @@ mod tests {
             parse_path(Path::new("/Mixed/Severance.S01E01.mkv")).title,
             "Severance"
         );
+    }
+
+    #[test]
+    fn mixed_subfolders_and_different_arcs_do_not_merge() {
+        let root = std::env::temp_dir().join(format!("rlex-mixed-{}", std::process::id()));
+        let folder = root.join("Weekend");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["One Piece - 1122.mkv", "Spy x Family - 01.mkv"] {
+            std::fs::write(folder.join(name), b"x").unwrap();
+        }
+        let files = scan(std::slice::from_ref(&root), &Library::default());
+        assert_ne!(files[0].cluster, files[1].cluster);
+        std::fs::remove_dir_all(root).unwrap();
+        let mut arcs = [
+            file(
+                "/tv/Demon Slayer/Kimetsu no Yaiba - Mugen Train - 01.mkv",
+                1,
+            ),
+            file(
+                "/tv/Demon Slayer/Kimetsu no Yaiba - Katanakaji no Sato-hen - 01.mkv",
+                1,
+            ),
+        ];
+        triage(&mut arcs);
+        assert_eq!(arcs[0].meta_id(), arcs[1].meta_id());
+        assert_ne!(arcs[0].video_id(), arcs[1].video_id());
     }
 
     #[test]
