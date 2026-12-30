@@ -32,6 +32,7 @@ const LARGE_ICON_INSET: f32 = 12.0;
 #[derive(Clone)]
 pub struct Screen {
     pub(super) player: Arc<Player>,
+    pub(super) cache_pin: Option<(String, bool)>,
     item: PlayItem,
     status: Status,
     controls: bool,
@@ -72,6 +73,7 @@ impl Screen {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
     Close,
+    Pin,
     Toggle,
     Skip(f64),
     DragSeek(Option<f32>),
@@ -167,6 +169,7 @@ impl App {
         self.player = Some(Screen {
             saved: status.position,
             player: Arc::new(player),
+            cache_pin: None,
             item,
             status,
             controls: true,
@@ -219,6 +222,12 @@ impl App {
         }
         match cmd {
             Cmd::Close => return self.close_player(tx),
+            Cmd::Pin => {
+                if let Some((key, pinned)) = screen.cache_pin.clone() {
+                    self.refresh_cache(Some((key, !pinned)));
+                }
+                return;
+            }
             Cmd::Moved if shown => return tx.live_only(),
             Cmd::Moved => {}
             Cmd::Toggle if screen.menu => screen.menu = false,
@@ -339,7 +348,7 @@ impl App {
         }
     }
 
-    fn sync_player(&mut self) {
+    pub(super) fn sync_player(&mut self) {
         let playing = self.player.as_ref().is_some_and(|s| !s.status.paused);
         if playing != self.awake.is_some() {
             self.awake = playing.then(Awake::new);
@@ -564,7 +573,19 @@ fn top<S: Host>(p: &Screen) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(control::<S>(&icons::ARROW_LEFT, "Back (Esc)", Cmd::Close))
-                .child(titles),
+                .child(titles.shrink())
+                .children(p.cache_pin.as_ref().map(|(_, pinned)| {
+                    Button::<S>::new(if *pinned {
+                        "Unpin stream"
+                    } else {
+                        "Pin stream"
+                    })
+                    .size(Size::Small)
+                    .ink(Color::WHITE)
+                    .on_press(|s, tx| s.act(Cmd::Pin, tx))
+                    .build()
+                    .focusable(false)
+                })),
         )
 }
 

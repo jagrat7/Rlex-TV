@@ -215,6 +215,7 @@ impl App {
         self.core.watch.started(&item);
         self.core.save_watch();
         let bg = self.bg.clone();
+        let pin = playback.as_ref().and_then(|p| p.pin_state());
         // The callback lives through decoder shutdown, including failed opens.
         let changed = move || {
             let _keep_alive = &playback;
@@ -226,6 +227,9 @@ impl App {
             Ok(player) => {
                 s.starting = None;
                 s.show_player(player, item, tx);
+                if let Some(screen) = &mut s.player {
+                    screen.cache_pin = pin;
+                }
             }
             Err(err) => s.play_failed(err),
         });

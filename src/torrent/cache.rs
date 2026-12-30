@@ -330,6 +330,14 @@ pub struct Playback {
     lease: Option<Lease>,
 }
 
+impl Playback {
+    pub fn pin_state(&self) -> Option<(String, bool)> {
+        let lease = self.lease.as_ref()?;
+        let marker = lease.cache.root.join(&lease.key).join("pinned");
+        Some((lease.key.clone(), marker.exists()))
+    }
+}
+
 impl Drop for Playback {
     fn drop(&mut self) {
         if let Some(server) = self.server.take() {

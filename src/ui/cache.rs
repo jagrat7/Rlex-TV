@@ -60,7 +60,7 @@ impl App {
         tx.wake_after(Duration::from_secs(3));
     }
 
-    fn refresh_cache(&mut self, pin: Option<(String, bool)>) {
+    pub(super) fn refresh_cache(&mut self, pin: Option<(String, bool)>) {
         let cache = self.settings.cache.store.clone();
         self.settings.cache.pending = true;
         let work = async move {
@@ -75,7 +75,16 @@ impl App {
         self.bg.run(work, |s, result, _| {
             s.settings.cache.pending = false;
             match result {
-                Ok(items) => s.settings.cache.items = items,
+                Ok(items) => {
+                    if let Some((key, pinned)) =
+                        s.player.as_mut().and_then(|p| p.cache_pin.as_mut())
+                        && let Some(item) = items.iter().find(|i| i.key == *key)
+                    {
+                        *pinned = item.pinned;
+                        s.sync_player();
+                    }
+                    s.settings.cache.items = items;
+                }
                 Err(err) => s.toast_error(format!("Couldn't update stream cache: {err:#}")),
             }
         });
@@ -104,17 +113,41 @@ impl App {
 pub fn settings(s: &App) -> El {
     let form = &s.settings.cache;
     let enabled = s.core.settings.stream_cache;
+    let controls = row()
+        .center_y()
+        .gap(8.)
+        .child(
+            Button::new(if enabled {
+                "Disable cache"
+            } else {
+                "Enable cache"
+            })
+            .variant(if enabled {
+                Variant::Ghost
+            } else {
+                Variant::Accent
+            })
+            .on_press(move |s: &mut App, _| s.save_cache(!enabled))
+            .build(),
+        )
+        .child(
+            TextInput::new(&form.size)
+                .label("Cache size in GB")
+                .width(Some(90.))
+                .height(34.)
+                .on_edit(|s: &mut App| &mut s.settings.cache.size)
+                .on_submit(|s: &mut App, _| s.save_cache(true))
+                .build(&t().kit),
+        )
+        .child(muted("GB"))
+        .children(enabled.then(|| {
+            Button::new("Apply size")
+                .on_press(|s: &mut App, _| s.save_cache(true))
+                .build()
+        }));
     let mut panel = col().w_full().gap(12.)
         .child(muted("Reuse built-in torrent streams across restarts. Oldest pieces go first. Active streams can exceed the limit until playback stops."))
-        .child(row().center_y().gap(8.)
-            .child(Button::new(if enabled {"Disable cache"} else {"Enable cache"})
-                .variant(if enabled {Variant::Ghost} else {Variant::Accent})
-                .on_press(move |s:&mut App,_|s.save_cache(!enabled)).build())
-            .child(TextInput::new(&form.size).label("Cache size in GB").width(Some(90.)).height(34.)
-                .on_edit(|s:&mut App| &mut s.settings.cache.size)
-                .on_submit(|s:&mut App,_| s.save_cache(true)).build(&t().kit))
-            .child(muted("GB"))
-            .children(enabled.then(|| Button::new("Apply size").on_press(|s:&mut App,_|s.save_cache(true)).build())));
+        .child(controls);
     if enabled {
         let rolling: u64 = form
             .items
