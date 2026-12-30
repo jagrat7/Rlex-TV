@@ -197,6 +197,7 @@ fn quick_play_row(label: &'static str, checked: bool, toggle: impl Fn(&mut App) 
         .on_press(move |s: &mut App| {
             toggle(s);
             if let Err(err) = s.core.save_settings() {
+                toggle(s); // Roll back the in-memory setting when disk save fails.
                 s.toast_error(format!("Couldn't save settings: {err:#}"));
             }
         })

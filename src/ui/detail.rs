@@ -20,7 +20,6 @@ use super::{Action, App, DetailTarget, Load, icons};
 use crate::addons::Meta;
 use crate::state::StreamResults;
 use crate::watch::PlayItem;
-use crate::watch::WatchState;
 
 /// Descriptions longer than this are cut in the hero, so they're shown in
 /// full under it too.
@@ -122,7 +121,7 @@ impl App {
             .find(|d| d.id == id)
     }
 
-    fn meta_loaded(&mut self, id: u64, meta: Meta, tx: &mut Tx) {
+    pub(super) fn meta_loaded(&mut self, id: u64, meta: Meta, tx: &mut Tx) {
         if self.detail_mut(id).is_none() {
             return;
         }
@@ -139,17 +138,24 @@ impl App {
         }
         self.load_ratings(&meta.id);
         self.load_similar(id, &meta);
-        let offset = episode_scroll_offset(&meta, &self.core.watch);
+        let relevant_id = relevant.map(|video| video.id.clone());
+        let active = self
+            .nav
+            .details
+            .last()
+            .is_some_and(|detail| detail.id == id);
         let Some(d) = self.detail_mut(id) else { return };
         d.target.name = meta.name.clone();
         d.target.poster = meta.poster.clone();
         d.season = season;
         d.info = Info::Ready(Box::new(meta));
-        if let Some(offset) = offset {
-            // Store this before the next render so async metadata cannot reset
-            // the user's intended position.
-            d.scrolled.set(offset);
-            tx.scroll_to_instant(d.scroll_key(), 0.0, offset);
+        if active {
+            if let Some(video_id) = relevant_id {
+                // Reveal the actual keyed row after async layout. This follows
+                // the selected season and any expanded sources row regardless
+                // of measured heights.
+                tx.scroll_into_view(format!("ep-{video_id}"));
+            }
         }
         if let Some(video_id) = d.preselect.take() {
             self.select_episode(id, video_id);
@@ -672,41 +678,4 @@ fn about(meta: &Meta) -> Option<El> {
             .children(people("Director", &meta.director))
             .children(people("Cast", &meta.cast)),
     )
-}
-
-fn episode_scroll_offset(meta: &Meta, watch: &WatchState) -> Option<f32> {
-    let relevant = latest_relevant(meta, watch)?;
-    let index = meta
-        .seasons()
-        .into_iter()
-        .flat_map(|season| meta.episodes(season))
-        .position(|video| video.id == relevant.id)?;
-    Some(400.0 + index as f32 * 120.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::episode_scroll_offset;
-    use crate::addons::Meta;
-    use crate::watch::WatchState;
-
-    fn show() -> Meta {
-        serde_json::from_value(serde_json::json!({
-            "id": "show", "type": "series", "name": "Show",
-            "videos": [
-                {"id": "show:1:1", "season": 1, "episode": 1},
-                {"id": "show:1:2", "season": 1, "episode": 2},
-                {"id": "show:2:1", "season": 2, "episode": 1}
-            ]
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn async_show_scroll_targets_latest_episode_after_metadata_arrives() {
-        assert_eq!(
-            episode_scroll_offset(&show(), &WatchState::default()),
-            Some(640.0)
-        );
-    }
 }

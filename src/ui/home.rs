@@ -222,7 +222,8 @@ pub fn meta_card(s: &App, i: usize, meta: &Meta, scale: f32) -> El {
         .rating(meta.imdb_rating.as_deref())
         .busy(s.is_starting(&meta.id))
         .on_open(selection)
-        .on_play(Action::PlayTitle(target))
+        .on_play(Action::PlayTitle(target.clone()))
+        .on_info(Action::Open(target))
         .build(s, scale)
 }
 
@@ -234,6 +235,13 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
     let cards = strip(s, "home-continue", entries.len(), POSTER_H, |i| {
         let entry = &entries[i];
         let left = (entry.duration > 0.0).then(|| fmt_time_left(entry.position, entry.duration));
+        let item = item_from_entry(entry);
+        let target = DetailTarget::from_entry(entry);
+        let selection = if s.quick_play_enabled(&entry.kind) {
+            Action::PlayVideo(item.clone())
+        } else {
+            Action::Open(target.clone())
+        };
         Card::new(format!("{i}"), entry.name.clone())
             .poster(entry.poster.as_deref())
             .subtitle(Some(dotted([
@@ -242,8 +250,9 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
             ])))
             .progress(Some(entry.progress()))
             .busy(s.is_starting(&entry.video_id))
-            .on_open(Action::PlayVideo(item_from_entry(entry)))
-            .on_info(Action::Open(DetailTarget::from_entry(entry)))
+            .on_open(selection)
+            .on_play(Action::PlayVideo(item))
+            .on_info(Action::Open(target))
             .build(s, scale)
     });
     Some(shelf("Continue watching", cards))
@@ -267,7 +276,8 @@ fn recently_added(s: &App, scale: f32) -> Option<El> {
             .subtitle(title.year.clone())
             .busy(s.is_starting(&title.meta_id))
             .on_open(selection)
-            .on_play(Action::PlayTitle(target))
+            .on_play(Action::PlayTitle(target.clone()))
+            .on_info(Action::Open(target))
             .build(s, scale)
     });
     Some(shelf("New in your library", cards))

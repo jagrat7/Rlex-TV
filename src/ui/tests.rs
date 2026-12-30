@@ -101,6 +101,49 @@ fn pressing_a_poster_opens_its_details() {
 }
 
 #[test]
+fn async_show_metadata_reveals_resumed_episode_in_selected_season() {
+    let mut rt = runtime();
+    let meta: Meta = serde_json::from_value(serde_json::json!({
+        "id": "show", "type": "series", "name": "Long show",
+        "videos": (1..=18)
+            .map(|episode| serde_json::json!({
+                "id": format!("show:2:{episode}"), "season": 2, "episode": episode
+            }))
+            .chain((1..=18).map(|episode| serde_json::json!({
+                "id": format!("show:1:{episode}"), "season": 1, "episode": episode
+            })))
+            .collect::<Vec<_>>()
+    }))
+    .unwrap();
+    rt.update(|s, tx| {
+        let target = DetailTarget {
+            kind: "series".into(),
+            id: "show".into(),
+            name: "Long show".into(),
+            poster: None,
+        };
+        s.open_detail(target);
+        let id = s.nav.details[0].id;
+        let item = play::play_item(&s.nav.details[0].target, Some(&meta.videos[0]));
+        s.core.watch.record(&item, 10.0, 100.0);
+        s.meta_loaded(id, meta, tx);
+    });
+    settle(&mut rt);
+    let elements = rt.elements();
+    let rect = |key: String| {
+        elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("{key} is built"))
+            .rect
+    };
+    let sheet = rect(format!("detail-{}", rt.state.nav.details[0].id));
+    let episode = rect("ep-show:2:1".into());
+    assert!(episode[1] >= sheet[1] && episode[1] + episode[3] <= sheet[1] + sheet[3]);
+    assert_eq!(rt.state.nav.details[0].season, Some(2));
+}
+
+#[test]
 fn every_page_builds_with_nothing_loaded() {
     let mut rt = runtime();
     for page in [Page::Library, Page::Settings, Page::Search, Page::Home] {

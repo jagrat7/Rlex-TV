@@ -209,6 +209,7 @@ fn title_card(s: &App, i: usize, title: &LibraryTitle, width: f32, scale: f32) -
         .width(width)
         .busy(s.is_starting(&title.meta_id))
         .on_open(selection)
-        .on_play(Action::PlayTitle(target))
+        .on_play(Action::PlayTitle(target.clone()))
+        .on_info(Action::Open(target))
         .build(s, scale)
 }
