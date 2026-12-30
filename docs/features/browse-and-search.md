@@ -6,7 +6,7 @@ a sheet over the page. Typing anywhere searches.
 ## Sub-features
 
 - `browse-home` shows the featured title and rows of popular and top rated titles.
-- `browse-filters` combines a category and genre across loaded Home catalogs.
+- `browse-filters` combines multiple categories and genres across loaded Home catalogs.
 - `browse-details` shows a title's scores, story, cast and similar titles.
 - `browse-cast` shows who plays whom, with portraits, and searches for a person when pressed.
 - `browse-episodes` lists a series by season and marks which episode is next.
@@ -18,8 +18,9 @@ a sheet over the page. Typing anywhere searches.
 
 - **Home** in the top bar, the Rlex logo, or Ctrl+1.
 - On Home, the filter button beside the search box opens categories and genres. The panel stays
-  open while you choose both; Escape or a click outside closes it. **All** and **All genres**
-  bring back the full Home.
+  open while you choose several of each. A title must match any selected category and any
+  selected genre. Click a choice again to remove it. **All** clears categories and **All genres**
+  clears genres. Escape or a click outside closes the panel.
 - A poster or **More info** opens details; **Close**, Escape or a click outside closes them.
 - The search box, Ctrl+F, Ctrl+K, `/`, or typing with nothing focused.
 
@@ -29,7 +30,9 @@ Preconditions: the baseline.
 
 - **Home.** `$R wait "Popular movies"`. `$R shot home` shows artwork, `Play` and `More info`.
 - **Filters.** `$R click Filter`, `$R click Movies`, `$R click Comedy`, `$R key Escape`. Home is headed
-  `Comedy movies` and the filter icon is orange. Choosing **All** and **All genres** restores Home.
+  `Comedy movies` and the filter icon is orange. Reopen the panel and add **TV Shows** and **Action**.
+  Check that all four choices stay checked and both movies and shows appear. Choosing **All**
+  and **All genres** restores Home.
 - **Details.** `$R click "More info"`, `$R wait "About"`. The sheet has the title's facts and
   cast. `$R key Escape` closes it.
 - **Search by typing.** `$R type "breaking bad"`, `$R wait "Results for “breaking bad”"`. The page
