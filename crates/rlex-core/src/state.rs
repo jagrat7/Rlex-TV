@@ -105,9 +105,12 @@ impl Core {
         }
     }
 
-    /// Nothing saved: no folders, sources, history or scores, for tests.
+    /// Nothing saved: no folders, sources, history or scores, for tests. Nothing gets
+    /// saved either, so a test never overwrites the user's own files.
     #[cfg(any(test, feature = "test-support"))]
     pub fn empty() -> Self {
+        // `store` can't tell from `cfg(test)` when another crate's tests are running.
+        store::set_read_only();
         Self {
             settings: Settings::default(),
             sharing: Sharing::default(),

@@ -723,3 +723,18 @@ fn downloads_shortcut_reveals_settings_transfers() {
     key(&mut rt, Key::Command(','));
     assert_eq!(rt.state.nav.page, Page::Settings);
 }
+
+/// The backend is another crate, built without `cfg(test)`, so nothing there
+/// knows it's under test unless the test backend says so.
+#[test]
+fn the_test_backend_never_saves() {
+    let _rt = runtime();
+    let name = "test-probe.json";
+    rlex_core::store::save(name, &1).unwrap();
+    let path = rlex_core::store::data_dir().join(name);
+    let written = path.exists();
+    if written {
+        std::fs::remove_file(&path).unwrap();
+    }
+    assert!(!written, "the test backend wrote {}", path.display());
+}
