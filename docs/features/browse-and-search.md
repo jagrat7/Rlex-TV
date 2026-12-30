@@ -50,7 +50,7 @@ Preconditions: the baseline.
 
 - Escape clears the search only while the box has the keyboard. If it doesn't, press Ctrl+F first.
 - The **Clear** button in the search box does nothing: it's drawn without a handler
-  (`src/ui/topbar.rs`). That's a bug in Rlex, not in the recipe. Use Escape.
+  (`apps/desktop/src/shell/topbar.rs`). That's a bug in Rlex, not in the recipe. Use Escape.
 - Anime includes explicit anime types and genres, Kitsu IDs and animation from Japan.
   A source that omits those details can leave titles out of this filter.
 - Titles and rankings come from Cinemeta and change daily. Check the rows and the layout, not

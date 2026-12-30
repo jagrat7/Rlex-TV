@@ -7312,8 +7312,3 @@ dependencies = [
  "syn 3.0.9",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "sctk-adwaita"
-version = "0.10.1"
-source = "git+https://github.com/anomalyco/rune?rev=d1bc8097ac0fc9231a1e20c6ba032f9107046232#d1bc8097ac0fc9231a1e20c6ba032f9107046232"

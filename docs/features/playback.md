@@ -64,7 +64,7 @@ Preconditions: the baseline.
   `$R point` first, or pause: they stay while paused.
 - Positions under 30 seconds aren't offered for resuming. Play for longer than that, or seek.
 - There's no sound device on the hidden desktop, so sound isn't proven, only the track choice.
-- Passing 90% also marks a video watched, and closes nothing. The unit tests in `src/watch.rs`
+- Passing 90% also marks a video watched, and closes nothing. The unit tests in `crates/rlex-core/src/watch.rs`
   cover that.
 - `Play` appears several times on most screens. Check `$R tree Play` and choose with `--nth`.
 

@@ -57,11 +57,10 @@ winresource = "0.1"
 tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 
 [patch.crates-io]
-# Rune's patched wgpu-hal, winit, sctk-adwaita, parley_engine and naga. Keep these on the
+# Rune's patched wgpu-hal, winit, parley_engine and naga. Keep these on the
 # same rev as `rune` above.
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 

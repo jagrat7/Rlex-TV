@@ -19,14 +19,11 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let gradient = cover().linear_gradient(PI, [(0.0, th.bg.alpha(0.92)), (1.0, th.bg.alpha(0.0))]);
     // A fill, not a backdrop blur: the bar is always up, and a blur would hold
     // its textures for as long as the window is.
-    let shade = cover()
-        .fill(th.bg.alpha(0.94))
-        .live_opacity(&s.bar)
-        .child(
-            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-                .h(1.0)
-                .fill(th.line),
-        );
+    let shade = cover().fill(th.bg.alpha(0.94)).live_opacity(&s.bar).child(
+        el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .h(1.0)
+            .fill(th.line),
+    );
 
     let mut bar = row()
         .key("topbar")

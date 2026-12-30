@@ -18,8 +18,8 @@ an address and a code do the same.
 - `share-remove` shuts a computer out (where the videos are) or forgets it (where they're watched).
 
 - `share-safe` takes nothing from the other computer but its list of videos and the one that plays,
-  even if a virus there answers in Rlex's place. The tests in `src/sharing.rs`, and
-  `cargo test player::live_tests -- --ignored`, play that part.
+  even if a virus there answers in Rlex's place. The tests in `crates/rlex-core/src/sharing.rs`, and
+  `cargo test -p rlex-player tests::live_tests -- --ignored`, play that part.
 
 ## How to get to it (user POV)
 
@@ -115,7 +115,7 @@ socket creation. Windows checks whether a connection can reach a loopback listen
 including the case where Windows denies Winsock initialization itself.
 
 ```sh
-cargo test player::linux::tests::decoder -- --ignored --nocapture  # Linux
-cargo test player::platform::decoder -- --ignored --nocapture      # Windows
-cargo test player::live_tests -- --ignored
+cargo test -p rlex-player linux::tests::decoder -- --ignored --nocapture    # Linux
+cargo test -p rlex-player windows::launch::decoder -- --ignored --nocapture  # Windows
+cargo test -p rlex-player tests::live_tests -- --ignored
 ```

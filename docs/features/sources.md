@@ -41,4 +41,4 @@ Preconditions: the baseline, and `URL` set to the source address `up` printed.
 - A rejected address stays in the field, so new text is added to the end of it.
 - `Added Verify Source` is a toast and goes after a few seconds. The saved file is the lasting proof.
 - The fixture offers a direct stream only. Torrent streams need real peers; the live test in
-  `src/torrent.rs` covers them (`cargo test -- --ignored`).
+  `crates/rlex-core/src/torrent/` covers them (`cargo test -p rlex-core -- --ignored`).

@@ -349,7 +349,7 @@ mod tests {
 }
 
 /// Streams Big Buck Bunny (Blender Foundation, CC BY 3.0; the WebTorrent
-/// sample torrent) through the engine: `cargo test -- --ignored live_stream`.
+/// sample torrent) through the engine: `cargo test -p rlex-core -- --ignored live_stream`.
 #[cfg(test)]
 mod live_tests {
     use super::*;

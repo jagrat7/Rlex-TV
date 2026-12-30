@@ -580,7 +580,7 @@ mod tests {
     }
 }
 
-/// Talks to the real Cinemeta: `cargo test -- --ignored live_cinemeta`.
+/// Talks to the real Cinemeta: `cargo test -p rlex-core -- --ignored live_cinemeta`.
 #[cfg(test)]
 mod live_tests {
     use super::*;

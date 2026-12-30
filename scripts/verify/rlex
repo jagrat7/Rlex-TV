@@ -323,7 +323,9 @@ def doctor(_):
         sys.exit(failed)
     st = state()
     check(alive(st["app"]), f"Rlex running (pid {st['app']})")
-    sources = [REPO / "Cargo.toml", REPO / "Cargo.lock", *(REPO / "src").rglob("*.rs")]
+    sources = [REPO / "Cargo.toml", REPO / "Cargo.lock"]
+    for folder in ("apps", "crates"):
+        sources += [p for p in (REPO / folder).rglob("*") if p.suffix in (".rs", ".wgsl", ".toml")]
     newest = max(p.stat().st_mtime_ns for p in sources)
     built = BIN.stat().st_mtime_ns if BIN.exists() else 0
     check(built == st["built"] and newest <= built, "runs the current source (if not: `down`, then `up`)")

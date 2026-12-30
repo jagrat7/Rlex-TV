@@ -26,5 +26,5 @@ Preconditions: the baseline.
 
 - `downloads-list`, `downloads-pause` and the outcome of `downloads-remove` can't be driven yet:
   the fixtures have no torrent, and one needs real peers. Report them as not verified.
-  `cargo test -- --ignored` streams a CC-licensed torrent through the engine, without the UI.
+  `cargo test -p rlex-core -- --ignored` streams a CC-licensed torrent through the engine, without the UI.
 - The remove scene names a download that doesn't exist, so its buttons prove nothing.
