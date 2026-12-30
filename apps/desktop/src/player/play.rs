@@ -70,11 +70,6 @@ impl App {
         }
     }
 
-    pub fn set_watched(&mut self, item: &PlayItem, watched: bool) {
-        self.core.watch.set_watched(item, watched);
-        self.core.save_watch();
-    }
-
     /// Whether `key` is starting, for spinners on what was pressed.
     pub fn is_starting(&self, key: &str) -> bool {
         self.starting.as_deref() == Some(key)
@@ -83,7 +78,7 @@ impl App {
     /// Marks `key` as starting, unless another player still is.
     fn claim(&mut self, key: &str) -> bool {
         if self.starting.is_some() {
-            self.toast_info("Still starting the last one. Torrents can take a few seconds.");
+            self.toast_info("Still starting the last one. P2P streams can take a few seconds.");
             return false;
         }
         self.starting = Some(key.to_string());
@@ -155,7 +150,7 @@ impl App {
         let url = async move {
             let engine = engine
                 .await
-                .map_err(|err| anyhow!("The torrent engine isn't running: {err}"))?;
+                .map_err(|err| anyhow!("The P2P engine isn't running: {err}"))?;
             let file = stream.file_idx.map(|i| i as usize);
             engine
                 .stream(
@@ -179,7 +174,7 @@ impl App {
             self.bg.run(start.clone(), |s, result, _| {
                 if let Err(err) = &result {
                     log::error!("torrent engine: {err}");
-                    s.toast_error(format!("Torrent engine didn't start: {err}"));
+                    s.toast_error(format!("P2P engine didn't start: {err}"));
                 }
                 s.core.engine_started(&result);
             });
@@ -335,34 +330,14 @@ pub fn next_up<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Video> {
         .copied()
 }
 
-/// The episode a details sheet should bring into view. Resume or next-up
-/// progress wins. With no history, show the latest episode available.
+/// The episode a details sheet should bring into view: the next one up, once
+/// any episode has been played. `None` for a show that's never been watched,
+/// which opens at the top.
 pub fn latest_relevant<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Video> {
-    let episodes: Vec<&Video> = meta
-        .seasons()
-        .into_iter()
-        .flat_map(|s| meta.episodes(s))
-        .collect();
-    if episodes.is_empty() {
+    if !meta.videos.iter().any(|v| watch.get(&v.id).is_some()) {
         return None;
     }
-    let has_progress = episodes.iter().any(|v| {
-        watch
-            .get(&v.id)
-            .is_some_and(|entry| !entry.watched && entry.position > 0.0)
-    });
-    if has_progress || episodes.iter().any(|v| watch.get(&v.id).is_some()) {
-        next_up(meta, watch)
-    } else {
-        let season = meta
-            .seasons()
-            .into_iter()
-            .rfind(|season| *season != 0)
-            .or_else(|| meta.seasons().into_iter().next_back());
-        season
-            .and_then(|season| meta.episodes(season).into_iter().last())
-            .or_else(|| episodes.last().copied())
-    }
+    next_up(meta, watch)
 }
 
 /// What a Play button for `video_id` says: Resume at a position, or Play.
@@ -435,12 +410,13 @@ mod tests {
     }
 
     #[test]
-    fn latest_relevant_uses_last_episode_without_history() {
+    fn latest_relevant_returns_none_without_history() {
         let meta = show();
-        assert_eq!(
-            latest_relevant(&meta, &WatchState::default()).unwrap().id,
-            "tt1:2:1"
-        );
+        let mut watch = WatchState::default();
+        assert!(latest_relevant(&meta, &watch).is_none());
+        // Another show's history doesn't count.
+        watch.started(&item("tt2:1:1"));
+        assert!(latest_relevant(&meta, &watch).is_none());
     }
 
     #[test]

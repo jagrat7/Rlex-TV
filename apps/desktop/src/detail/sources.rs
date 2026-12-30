@@ -241,7 +241,6 @@ fn episode_row(
     let no_source = files.is_empty() && s.core.sources().is_empty();
     let play = item.clone();
     let video_id = video.id.clone();
-    let toggle = item.clone();
     let row_el = row()
         .key(format!("ep-{}", video.id))
         .w_full()
@@ -278,40 +277,18 @@ fn episode_row(
         .child(thumb)
         .child(details)
         .child(
-            row()
-                .gap(4.0)
-                .child(
-                    Button::icon(
-                        if watched {
-                            &icons::CIRCLE_CHECK
-                        } else {
-                            &icons::CIRCLE
-                        },
-                        if watched {
-                            "Watched. Click to unmark"
-                        } else {
-                            "Mark watched"
-                        },
-                    )
-                    .variant(Variant::Ghost)
-                    .ink(if watched { th.success } else { th.muted })
-                    .on_press(move |s: &mut App, _| s.set_watched(&toggle, !watched))
-                    .build(),
-                )
-                .child(
-                    Button::icon(
-                        if expanded {
-                            &icons::CHEVRON_DOWN
-                        } else {
-                            &icons::CHEVRON_RIGHT
-                        },
-                        "Choose a source",
-                    )
-                    .variant(Variant::Ghost)
-                    .ink(th.muted)
-                    .on_press(move |s: &mut App, _| s.select_episode(id, video_id.clone()))
-                    .build(),
-                ),
+            Button::icon(
+                if expanded {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                "Choose a source",
+            )
+            .variant(Variant::Ghost)
+            .ink(th.muted)
+            .on_press(move |s: &mut App, _| s.select_episode(id, video_id.clone()))
+            .build(),
         );
     if !expanded {
         return row_el;
@@ -402,12 +379,13 @@ pub fn local_body(s: &App, d: &Detail) -> El {
     out
 }
 
-/// Play (the best local copy, resuming where the history says) and the
-/// watched toggle.
+/// Play: the best local copy, resuming where the history says.
 fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
-    let entry = s.core.watch.get(&item.video_id);
-    let watched = entry.is_some_and(|e| e.watched);
-    let resume = entry.and_then(|e| e.resume_position());
+    let resume = s
+        .core
+        .watch
+        .get(&item.video_id)
+        .and_then(|e| e.resume_position());
     let mut out = row().gap(10.0).center_y();
     if let Some(best) = files.first().cloned() {
         let key = best.target();
@@ -417,27 +395,17 @@ fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
             (false, Some(position)) => format!("Resume from {}", fmt_clock(position)),
             (false, None) => "Play".to_string(),
         };
-        let play = item.clone();
         out = out.child(
             Button::new(label)
                 .with_icon(&icons::PLAY)
                 .variant(Variant::Accent)
                 .busy(starting)
                 .disabled(s.starting.is_some() && !starting)
-                .on_press(move |s: &mut App, _| s.play_file(best.clone(), play.clone()))
+                .on_press(move |s: &mut App, _| s.play_file(best.clone(), item.clone()))
                 .build(),
         );
     }
-    out.child(
-        Button::new(if watched { "Watched" } else { "Mark watched" })
-            .with_icon(if watched {
-                &icons::CIRCLE_CHECK
-            } else {
-                &icons::CIRCLE
-            })
-            .on_press(move |s: &mut App, _| s.set_watched(&item, !watched))
-            .build(),
-    )
+    out
 }
 
 /// Everything that can play one video: copies on the user's computers, then addon
@@ -461,7 +429,7 @@ fn sources_section(
             .map(|(_, r)| r);
         list = list.child(match results {
             None | Some(Load::Loading) => {
-                busy("Looking for streams… torrents can take a few seconds.")
+                busy("Looking for streams… P2P streams can take a few seconds.")
             }
             Some(Load::Failed(err)) => error_text(format!("Couldn't look for streams: {err}")),
             Some(Load::Ready(results)) => stream_list(s, results, files.is_empty(), &item),
@@ -564,7 +532,7 @@ fn stream_row(s: &App, i: usize, found: &FoundStream, item: &PlayItem) -> El {
         title = title.child(tag(quality, Tone::Neutral));
     }
     title = title.child(if found.stream.is_torrent() {
-        tag("Torrent", Tone::Warning)
+        tag("P2P", Tone::Warning)
     } else {
         tag("Direct", Tone::Success)
     });

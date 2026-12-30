@@ -134,13 +134,13 @@ impl App {
             return;
         }
         let series = meta.kind == "series";
-        // A series opens on the season you're watching.
+        // A series opens on the season you're watching, else its first.
         let relevant = series
             .then(|| latest_relevant(&meta, &self.core.watch))
             .flatten();
         let season = relevant
             .and_then(|v| v.season)
-            .or_else(|| series.then(|| meta.seasons().last().copied()).flatten());
+            .or_else(|| series.then(|| meta.seasons().first().copied()).flatten());
         if !series {
             self.load_streams(id, meta.id.clone());
         }
@@ -526,8 +526,7 @@ fn resume_line(s: &App, d: &Detail) -> Option<El> {
     )
 }
 
-/// Play (the best source, resuming), then for a movie the watched toggle
-/// and the source list.
+/// Play (the best source, resuming), then for a movie the source list.
 fn actions(s: &App, d: &Detail) -> El {
     let id = d.id;
     let primary = s.primary(d);
@@ -562,35 +561,8 @@ fn actions(s: &App, d: &Detail) -> El {
         None if matches!(d.info, Info::Loading) => out = out.child(skeleton(Some(150.0), 46.0)),
         None => {}
     }
-    let movie = d.target.kind != "series";
-    if !movie || matches!(d.info, Info::Loading | Info::Failed(_)) {
-        return out;
-    }
-    let item = match &d.info {
-        Info::Local => s.core.library_title(&d.target.id).and_then(|t| {
-            t.videos()
-                .first()
-                .map(|v| crate::app::play::local_item(&d.target, v))
-        }),
-        _ => Some(play_item(&d.target, None)),
-    };
-    if let Some(item) = item {
-        let watched = s.core.watch.get(&item.video_id).is_some_and(|e| e.watched);
-        out = out.child(
-            Button::new(if watched { "Watched" } else { "Mark watched" })
-                .with_icon(if watched {
-                    &icons::CIRCLE_CHECK
-                } else {
-                    &icons::CIRCLE
-                })
-                .variant(Variant::Glass)
-                .size(Size::Large)
-                .key("watched")
-                .on_press(move |s: &mut App, _| s.set_watched(&item, !watched))
-                .build(),
-        );
-    }
-    if !d.target.is_local() && !matches!(primary, Some((Primary::NoSource, _))) {
+    let movie = d.target.kind != "series" && matches!(d.info, Info::Ready(_));
+    if movie && !matches!(primary, Some((Primary::NoSource, _))) {
         let found = match &d.streams {
             Some((_, Load::Ready(results))) => results.playable().count(),
             _ => 0,
