@@ -1,0 +1,39 @@
+[package]
+name = "rlex-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rlex's isolated libmpv playback, software-frame compositor and stream worker."
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+libloading.workspace = true
+log.workspace = true
+rlex-core.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+reqwest.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+libc.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rand.workspace = true
+tempfile.workspace = true
+windows-sys.workspace = true
+
+[dev-dependencies]
+tear-pbt.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

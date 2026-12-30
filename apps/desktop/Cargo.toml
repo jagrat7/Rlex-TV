@@ -1,0 +1,57 @@
+[package]
+name = "rlex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+publish = false
+
+[lib]
+name = "rlex_desktop"
+path = "src/lib.rs"
+test = true
+doctest = false
+
+[[bin]]
+name = "rlex"
+path = "src/main.rs"
+test = true
+
+[dependencies]
+anyhow.workspace = true
+env_logger.workspace = true
+futures.workspace = true
+image.workspace = true
+log.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rlex-core.workspace = true
+rlex-player.workspace = true
+rune-kit.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+# Native desktop dependencies and Rune's agent tooling (`--snap`, `--tree`, `--script`) in
+# release builds too: the verification scripts drive those builds.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "native-file-dialog", "png", "svg", "tooling", "x11"] }
+
+# Keeps the screen on while a video plays.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+zbus.workspace = true
+
+# Keeps the screen on while a video plays and gives the window its icon.
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[dev-dependencies]
+rlex-core = { workspace = true, features = ["test-support"] }
+rlex-player = { workspace = true, features = ["test-support"] }
+tear-pbt.workspace = true
+
+[lints]
+workspace = true

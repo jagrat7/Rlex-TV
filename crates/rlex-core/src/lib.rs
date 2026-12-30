@@ -1,0 +1,17 @@
+//! Rlex's headless backend: settings, library scanning and matching, sources,
+//! ratings, watch state, sharing, serving and torrent streaming.
+
+#![forbid(unsafe_code)]
+
+pub mod addons;
+pub mod cast;
+pub mod library;
+pub mod ratings;
+pub mod runtime;
+pub mod server;
+pub mod sharing;
+pub mod state;
+pub mod store;
+pub mod torrent;
+pub mod tracks;
+pub mod watch;

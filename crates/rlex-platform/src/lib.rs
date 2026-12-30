@@ -1,0 +1,27 @@
+//! Small OS-specific helpers that need platform FFI.
+
+/// A file's volume and full 128-bit file ID, the same for every hard link to it. The older
+/// 64-bit file index isn't unique on ReFS (Dev Drives), where it could merge two videos.
+#[cfg(windows)]
+pub fn windows_file_id(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    // No access rights are needed to read a file's ID.
+    let file = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+    // SAFETY: FILE_ID_INFO is plain data, and the call writes at most its size.
+    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    (ok != 0).then(|| {
+        let id = u128::from_le_bytes(info.FileId.Identifier);
+        format!("{}:{id:x}", info.VolumeSerialNumber)
+    })
+}
