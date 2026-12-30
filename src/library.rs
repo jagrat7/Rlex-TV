@@ -34,9 +34,29 @@ pub struct Parsed {
     /// title came from the show folder, or the other way round). Looked up
     /// when `title` finds nothing.
     pub alt_title: Option<String>,
+    /// Derived on receipt before dropping the peer's alternate title.
+    #[serde(skip)]
+    shared_arc: Option<String>,
 }
 
 impl Parsed {
+    fn arc_key(&self) -> Option<String> {
+        if self.season.is_some() || self.episode.is_none() {
+            return None;
+        }
+        if let Some(key) = &self.shared_arc {
+            return Some(key.clone());
+        }
+        let (_, arc) = self.alt_title.as_ref()?.split_once(" - ")?;
+        let key: String = arc
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .take(128)
+            .collect();
+        (!key.is_empty()).then_some(key)
+    }
+
     pub fn kind(&self) -> &'static str {
         if self.season.is_some() || self.episode.is_some() {
             "series"
@@ -195,13 +215,8 @@ impl LocalFile {
         }
         // An arc title gives no reliable catalog season. Keep its episode
         // separate from season one and from other arcs starting at E1.
-        if let (None, Some(episode), Some(alias)) = (
-            self.parsed.season,
-            self.parsed.episode,
-            &self.parsed.alt_title,
-        ) && let Some((_, arc)) = alias.split_once(" - ")
-        {
-            return format!("{}:arc:{}:{episode}", self.meta_id(), normalize(arc));
+        if let (Some(episode), Some(arc)) = (self.parsed.episode, self.parsed.arc_key()) {
+            return format!("{}:arc:{arc}:{episode}", self.meta_id());
         }
         match self.parsed.episode {
             Some(episode) => format!(
@@ -209,7 +224,10 @@ impl LocalFile {
                 self.meta_id(),
                 self.parsed.season.unwrap_or(1)
             ),
-            None => self.meta_id(),
+            None => match self.parsed.season {
+                Some(season) => format!("{}:season:{season}", self.meta_id()),
+                None => self.meta_id(),
+            },
         }
     }
 
@@ -269,6 +287,7 @@ impl LocalFile {
         self.modified = self.modified.min(crate::store::now());
         self.cluster = plain(&self.cluster, 200);
         self.parsed.title = plain(&self.parsed.title, 200);
+        self.parsed.shared_arc = self.parsed.arc_key();
         self.parsed.alt_title = None;
         self.parsed.extra = self.parsed.extra.map(|label| plain(&label, 32));
         self.matched = self.matched.filter(Match::is_on_cinemeta).map(|m| {
@@ -1110,6 +1129,7 @@ fn split_name(name: &str) -> (Parsed, Quality) {
         episode,
         extra,
         alt_title: None,
+        shared_arc: None,
     };
     (parsed, quality)
 }
@@ -1189,6 +1209,7 @@ mod tests {
             episode,
             extra: None,
             alt_title: None,
+            shared_arc: None,
         }
     }
 
@@ -1480,6 +1501,59 @@ mod tests {
         triage(&mut arcs);
         assert_eq!(arcs[0].meta_id(), arcs[1].meta_id());
         assert_ne!(arcs[0].video_id(), arcs[1].video_id());
+        let shared = arcs.each_ref().map(receive);
+        assert_ne!(shared[0].video_id(), shared[1].video_id());
+        for (local, peer) in arcs.iter().zip(&shared) {
+            assert_eq!(local.video_id(), peer.video_id());
+            assert!(peer.parsed.alt_title.is_none());
+        }
+    }
+
+    fn receive(file: &LocalFile) -> LocalFile {
+        serde_json::from_slice::<LocalFile>(&serde_json::to_vec(file).unwrap())
+            .unwrap()
+            .distrusted()
+            .unwrap()
+    }
+
+    #[test]
+    fn shared_arc_is_bounded_and_sanitized() {
+        let mut local = file("/tv/Show/Other - Arc - 01.mkv", 1);
+        local.parsed.alt_title = Some(format!("Other - A:\u{202e}\n/{}", "B".repeat(500)));
+        let peer = receive(&local);
+        assert_eq!(peer.video_id(), local.video_id());
+        assert_eq!(
+            peer.parsed.shared_arc.unwrap(),
+            format!("a{}", "b".repeat(127))
+        );
+        assert!(peer.parsed.alt_title.is_none());
+    }
+
+    #[test]
+    fn season_only_copies_group_by_season_across_peers() {
+        let mut files = vec![
+            file("/tv/Show S2.mkv", 1),
+            file("/tv/Show Season 2 1080p.mkv", 2),
+            file("/tv/Show S3.mkv", 1),
+        ];
+        triage(&mut files);
+        let shared = files.iter().map(receive).collect::<Vec<_>>();
+        for (local, peer) in files.iter().zip(&shared) {
+            assert_eq!(local.video_id(), peer.video_id());
+        }
+        let library = Library {
+            files,
+            shared,
+            ..Default::default()
+        };
+        let titles = library.titles();
+        assert_eq!(titles.len(), 1);
+        let videos = titles[0].videos();
+        assert_eq!(videos.len(), 2);
+        assert_eq!(videos[0].season, Some(2));
+        assert_eq!(videos[0].versions.len(), 4);
+        assert_eq!(videos[1].season, Some(3));
+        assert_eq!(videos[1].versions.len(), 2);
     }
 
     #[test]
