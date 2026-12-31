@@ -16,6 +16,7 @@ fn p(title: &str, year: Option<u16>, season: Option<u32>, episode: Option<u32>) 
         episode,
         extra: None,
         alt_title: None,
+        folder_hint: None,
         shared_arc: None,
     }
 }
@@ -230,6 +231,73 @@ fn copies_of_a_video_are_versions_best_first() {
     assert_eq!(episodes[0].versions[0].quality.resolution, 1080);
     let best = library.files_for(&show.meta_id, Some(&episodes[0].video_id));
     assert_eq!(best[0].quality.resolution, 1080);
+}
+
+
+#[test]
+fn release_folder_quality_reaches_extras_without_replacing_the_file_name() {
+    let root = std::env::temp_dir().join(format!("rlex-quality-{}", std::process::id()));
+    std::fs::remove_dir_all(&root).ok();
+    let release = root.join(
+        "That Time I Got Reincarnated as a Slime/[Judas] That Time I Got Reincarnated as a Slime (Season 1 + OADs) [BD 1080p][HEVC x265 10bit]",
+    );
+    let extras = release.join("Extras");
+    std::fs::create_dir_all(&extras).unwrap();
+    std::fs::write(
+        extras.join("[Judas] Tensei Shitara Slime Datta Ken - OAD 01.mkv"),
+        b"x",
+    )
+    .unwrap();
+
+    let files = scan(std::slice::from_ref(&root), &Library::default());
+    assert_eq!(files.len(), 1);
+    let file = &files[0];
+    assert_eq!(file.quality.label(), "1080p · BluRay · HEVC");
+    assert_eq!(file.parsed.season, Some(0));
+    assert_eq!(file.parsed.episode, Some(1));
+    assert_eq!(file.parsed.title, "Tensei Shitara Slime Datta Ken");
+    assert_eq!(
+        file.parsed.folder_hint.as_deref(),
+        Some("That Time I Got Reincarnated as a Slime")
+    );
+
+    let mut extra = file.clone();
+    extra.matched = Some(Match {
+        id: "tt9054364".into(),
+        kind: "series".into(),
+        name: "That Time I Got Reincarnated as a Slime".into(),
+        poster: None,
+        background: None,
+        year: None,
+    });
+    let library = Library {
+        files: vec![extra],
+        ..Default::default()
+    };
+    assert!(library.files_for("tt9054364", None).is_empty());
+    assert_eq!(library.title("tt9054364").unwrap().videos().len(), 1);
+    std::fs::remove_dir_all(root).ok();
+}
+
+
+#[test]
+fn unnumbered_extras_are_series_or_movie_by_library_context() {
+    let root = std::env::temp_dir().join(format!("rlex-extras-{}", std::process::id()));
+    std::fs::remove_dir_all(&root).ok();
+    for path in [
+        root.join("Shows/Show/Extras/Behind the scenes.mkv"),
+        root.join("Movies/Inception/Extras/Making of.mkv"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+    let shows = scan(&[root.join("Shows")], &Library::default());
+    let movies = scan(&[root.join("Movies")], &Library::default());
+    assert_eq!(shows[0].parsed.extra.as_deref(), Some("Behind the scenes"));
+    assert_eq!(shows[0].parsed.season, Some(0));
+    assert_eq!(movies[0].parsed.extra.as_deref(), Some("Making of"));
+    assert_eq!(movies[0].parsed.season, None);
+    std::fs::remove_dir_all(root).ok();
 }
 
 #[test]
@@ -488,6 +556,30 @@ fn matches_conservatively() {
     )];
     let shield = p("Agents of SHIELD", Some(2013), None, None);
     assert_eq!(best_match(&shield, &prefixed).unwrap().id, "tt2364582");
+}
+
+
+#[test]
+fn older_cluster_matches_are_reresolved_with_matcher_v2() {
+    let mut old = file("/tv/Show/Spinoff - 01.mkv", 1);
+    old.matched = Some(Match {
+        id: "tt-main".into(),
+        kind: "series".into(),
+        name: "Main Show".into(),
+        poster: None,
+        background: None,
+        year: None,
+    });
+    let mut library = Library {
+        files: vec![old],
+        matcher: 1,
+        ..Default::default()
+    };
+    library.misses.insert("series:spinoff".into());
+    library.upgrade_matcher();
+    assert_eq!(library.matcher, MATCHER_VERSION);
+    assert!(library.misses.is_empty());
+    assert!(library.files[0].matched.is_none());
 }
 
 #[test]

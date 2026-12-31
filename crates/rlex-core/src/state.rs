@@ -15,7 +15,7 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared, join_all};
 
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
-use crate::library::{Library, LibraryTitle, LocalFile};
+use crate::library::{Library, LibraryTitle, LocalFile, MATCHES_FILE};
 use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
 use crate::sharing::{Computer, Sharing};
 use crate::store::{self, Settings};
@@ -91,10 +91,13 @@ pub struct Core {
 impl Core {
     /// Everything saved last time.
     pub fn load() -> Self {
+        let mut library: Library = store::load(Library::FILE);
+        library.upgrade_matcher();
+        library.rules = store::load(MATCHES_FILE);
         Self {
             settings: store::load(SETTINGS_FILE),
             sharing: store::load(Sharing::FILE),
-            library: store::load(Library::FILE),
+            library,
             watch: store::load(WatchState::FILE),
             tracks: store::load(TrackChoices::FILE),
             engine: EngineStatus::Off,
@@ -200,7 +203,12 @@ impl Core {
     }
 
     /// Takes the result of a scan. Other computers' files stay as they are.
-    pub fn set_library(&mut self, library: Library) {
+    pub fn set_library(&mut self, mut library: Library) {
+        if library.rules.is_empty() {
+            library.rules = self.library.rules.clone();
+        }
+        let rules = library.rules.clone();
+        crate::library::apply_rules(&mut library, &rules);
         if library.carry_progress(&self.library, &mut self.watch) {
             self.save_watch();
         }

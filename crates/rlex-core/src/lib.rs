@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod server;
 pub mod sharing;
 pub mod state;
+mod state_match;
 pub mod store;
 pub mod torrent;
 pub mod tracks;

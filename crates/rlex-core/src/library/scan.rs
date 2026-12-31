@@ -4,10 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use super::context::{context, folder_has_release_evidence, own_base_title};
 use super::matching::{normalize, triage};
-use super::parse::parse_in_folder;
-use super::quality::quality_of_path;
-use super::{Library, LocalFile, is_video};
+use super::parse::{parse_in_folder, split_name};
+use super::quality::quality_of_path_in;
+use super::{Library, LocalFile, MATCHER_VERSION, is_video};
 
 /// Files named like a sample and smaller than this are skipped.
 const SAMPLE_MAX_BYTES: u64 = 300 * 1024 * 1024;
@@ -16,12 +17,21 @@ const SAMPLE_MAX_BYTES: u64 = 300 * 1024 * 1024;
 /// (overlapping folders, symlinks, hardlinks) is listed once. A match from
 /// `previous` survives regrouping when it still describes the same kind of title.
 pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
+    let mut upgraded;
+    let previous = if previous.matcher < MATCHER_VERSION {
+        upgraded = previous.clone();
+        upgraded.upgrade_matcher();
+        &upgraded
+    } else {
+        previous
+    };
     let known: HashMap<&Path, &LocalFile> = previous
         .files
         .iter()
         .map(|f| (f.path.as_path(), f))
         .collect();
     let mut files = Vec::new();
+    let mut show_folders = Vec::new();
     let mut seen = HashSet::new();
     for folder in folders {
         let walker = walkdir::WalkDir::new(folder)
@@ -50,27 +60,88 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
             // The scan root may hold unrelated shows, even if it has a custom name.
-            let parsed = parse_in_folder(
+            let mut parsed = parse_in_folder(
                 path,
                 !folders.iter().any(|root| path.parent() == Some(root)),
             );
+            let context = context(path, folder);
+            parsed.season = parsed.season.or(context.season);
+            if context.extras && parsed.extra.is_none() && parsed.episode.is_none() {
+                let stem = path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                parsed.extra = Some(stem);
+                let series = context.series_hint
+                    || context.season.is_some()
+                    || context.show.as_ref().is_some_and(|show| show.season.is_some())
+                    || !context.movie_hint;
+                if series {
+                    parsed.season = Some(0);
+                }
+            }
+            if let Some(show) = &context.show {
+                parsed.year = parsed.year.or(show.year);
+                let folder_name = context
+                    .folder
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let (_, show_quality) = split_name(&folder_name);
+                if !show.title.is_empty()
+                    && folder_has_release_evidence(
+                        &folder_name,
+                        show,
+                        &show_quality,
+                    )
+                {
+                    parsed.folder_hint = Some(show.title.clone());
+                }
+            }
             let matched = known
                 .get(path)
                 .filter(|f| f.size == size)
                 .and_then(|f| f.matched.clone())
                 .filter(|m| m.kind == parsed.kind());
+            show_folders.push(context.folder.clone());
             files.push(LocalFile {
                 path: path.to_path_buf(),
                 size,
                 modified,
                 parsed,
-                quality: quality_of_path(path),
+                quality: quality_of_path_in(path, folder),
                 cluster: String::new(),
                 matched,
                 remote: None,
             });
         }
     }
+    // A release folder is a title hint only when the files in it broadly agree
+    // on their own base title. One spin-off among another show's episodes must
+    // not inherit the folder's match through the hint.
+    let mut bases: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    for (file, show_folder) in files.iter().zip(&show_folders) {
+        if file.parsed.folder_hint.is_none() {
+            continue;
+        }
+        let Some(folder) = show_folder else { continue };
+        let base = own_base_title(&file.path);
+        if !base.is_empty() {
+            bases.entry(folder.clone()).or_default().insert(base);
+        }
+    }
+    let disagreed: HashSet<PathBuf> = bases
+        .into_iter()
+        .filter(|(_, titles)| titles.len() > 1)
+        .map(|(folder, _)| folder)
+        .collect();
+    for (file, show_folder) in files.iter_mut().zip(&show_folders) {
+        if show_folder.as_ref().is_some_and(|folder| disagreed.contains(folder)) {
+            file.parsed.folder_hint = None;
+        }
+    }
+
     // A collection subfolder can contain several unrelated anime releases.
     // Trust its alias only when their base names agree across arcs.
     let mut bases = HashMap::new();
@@ -94,7 +165,16 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
         }
     }
     triage(&mut files);
-    files
+    if !previous.rules.is_empty() {
+        let mut library = Library {
+            files,
+            ..Default::default()
+        };
+        super::apply_rules(&mut library, &previous.rules);
+        library.files
+    } else {
+        files
+    }
 }
 
 /// The same file however it's reached, hard links included: its inode on Unix, its volume
