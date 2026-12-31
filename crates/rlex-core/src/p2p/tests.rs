@@ -1,11 +1,11 @@
-//! The engine with a real session, and what it takes from a torrent.
+//! The engine with a real session, and what it takes from a transfer.
 
 use std::path::Path;
 
 use super::*;
 
-fn file(path: &str, len: u64) -> TorrentFile {
-    TorrentFile::from_path(PathBuf::from(path), len, false)
+fn file(path: &str, len: u64) -> P2pFile {
+    P2pFile::from_path(PathBuf::from(path), len, false)
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn an_explicit_non_video_or_unsafe_path_is_rejected_without_fallback() {
 }
 
 #[test]
-fn symlink_entries_reject_the_torrent() {
+fn symlink_entries_reject_the_transfer() {
     let mut files = vec![file("Show/S01E01.mkv", 900)];
     files[0].symlink = true;
     assert_eq!(pick_file(&files, None, None), Err(Rejected::Symlink));
@@ -49,7 +49,7 @@ const CLIP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/test/clip.
 const SMALL: Option<u32> = Some(16384);
 
 /// Shares `folder` from this computer alone. Without `complete`, its peer knows
-/// what's in the torrent but has none of it.
+/// what's in the transfer but has none of it.
 async fn seed(folder: &Path, complete: bool, piece_length: Option<u32>) -> (Arc<Session>, Vec<u8>) {
     use librqbit::spawn_utils::BlockingSpawner;
     use librqbit::{CreateTorrentOptions, ListenerOptions, create_torrent};
@@ -133,9 +133,9 @@ pub(super) async fn tracker(peers: &[SocketAddr]) -> String {
     format!("http://{address}/announce")
 }
 
-fn hash_of(torrent: &[u8]) -> String {
-    let torrent = librqbit::torrent_from_bytes(torrent).unwrap();
-    torrent.info_hash.as_string()
+fn hash_of(metadata: &[u8]) -> String {
+    let metadata = librqbit::torrent_from_bytes(metadata).unwrap();
+    metadata.info_hash.as_string()
 }
 
 fn pack(folder: &Path) -> Vec<u8> {
@@ -211,7 +211,7 @@ async fn a_download_is_kept_and_goes_on_after_a_restart() {
             .unwrap();
         assert_eq!(fetched(&url).await, clip);
 
-        let listed = engine.torrents();
+        let listed = engine.transfers();
         assert_eq!(listed.len(), 1);
         engine.remove(listed[0].id, true).await.unwrap();
         assert!(!downloads.join("Show").exists());
@@ -245,7 +245,7 @@ async fn a_stream_nobody_shares_gives_up() {
     assert_eq!(err.to_string(), start::NO_PEERS);
 
     assert!(began.elapsed() < 3 * start::FIND_PEERS);
-    assert!(engine.torrents().is_empty());
+    assert!(engine.transfers().is_empty());
     assert!(!is_hash_rejected(NOBODY), "it can be tried again");
 }
 
@@ -255,8 +255,8 @@ async fn a_magnet_link_plays_with_and_without_the_cache() {
     let (downloads, session) = (tmp.path().join("downloads"), tmp.path().join("session"));
     let show = tmp.path().join("Show");
     let clip = pack(&show);
-    let (seeder, torrent) = seed(&show, true, SMALL).await;
-    let hash = hash_of(&torrent);
+    let (seeder, metadata) = seed(&show, true, SMALL).await;
+    let hash = hash_of(&metadata);
     let trackers = [tracker(&[seeder.listen_addr().unwrap()]).await];
 
     let engine = Engine::start_in(downloads.clone(), session, false)
@@ -266,7 +266,7 @@ async fn a_magnet_link_plays_with_and_without_the_cache() {
         .stream(&hash, None, Some("2.mkv"), &trackers)
         .await
         .unwrap();
-    assert_eq!(engine.torrents().len(), 1, "it's in Downloads");
+    assert_eq!(engine.transfers().len(), 1, "it's in Downloads");
     assert_eq!(fetched(&url).await, clip);
 
     let cache = cache::Cache::new(tmp.path().join("cache"), cache::GB);
@@ -285,8 +285,8 @@ async fn giving_up_on_a_stream_leaves_nothing_behind() {
     let (downloads, session) = (tmp.path().join("downloads"), tmp.path().join("session"));
     let show = tmp.path().join("Show");
     let clip = pack(&show);
-    let (empty, torrent) = seed(&show, false, SMALL).await;
-    let hash = hash_of(&torrent);
+    let (empty, metadata) = seed(&show, false, SMALL).await;
+    let hash = hash_of(&metadata);
     let stuck = [tracker(&[empty.listen_addr().unwrap()]).await];
     let engine = Engine::start_in(downloads.clone(), session.clone(), false)
         .await
@@ -298,11 +298,11 @@ async fn giving_up_on_a_stream_leaves_nothing_behind() {
     };
     let given_up = start("1.mkv");
     until("the transfer to show in Downloads", || {
-        !engine.torrents().is_empty()
+        !engine.transfers().is_empty()
     })
     .await;
     given_up.abort();
-    until("the transfer to go", || engine.torrents().is_empty()).await;
+    until("the transfer to go", || engine.transfers().is_empty()).await;
     until("its files to go", || !downloads.join("Show").exists()).await;
     until("it to be forgotten", || {
         !session.join(format!("{hash}.torrent")).exists()
@@ -327,7 +327,7 @@ async fn giving_up_on_a_stream_leaves_nothing_behind() {
     given_up.abort();
     until("the episode to go", || selected() == before).await;
     assert_eq!(std::fs::read(downloads.join("Show/1.mkv")).unwrap(), clip);
-    assert_eq!(engine.torrents().len(), 1);
+    assert_eq!(engine.transfers().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -335,8 +335,8 @@ async fn giving_up_on_a_cached_stream_frees_it() {
     let tmp = tempfile::tempdir().unwrap();
     let show = tmp.path().join("Show");
     let clip = pack(&show);
-    let (empty, torrent) = seed(&show, false, SMALL).await;
-    let hash = hash_of(&torrent);
+    let (empty, metadata) = seed(&show, false, SMALL).await;
+    let hash = hash_of(&metadata);
     let cache = cache::Cache::new(tmp.path().join("cache"), cache::GB);
     let stuck = [tracker(&[empty.listen_addr().unwrap()]).await];
 
@@ -383,8 +383,8 @@ async fn a_transfer_saved_without_its_metadata_doesnt_hold_up_the_engine() {
     let start = || Engine::start_in(downloads.clone(), session.clone(), false);
     let show = tmp.path().join("Show");
     pack(&show);
-    let (seeder, torrent) = seed(&show, true, SMALL).await;
-    let hash = hash_of(&torrent);
+    let (seeder, metadata) = seed(&show, true, SMALL).await;
+    let hash = hash_of(&metadata);
     let trackers = [tracker(&[seeder.listen_addr().unwrap()]).await];
     let play = |engine: Arc<Engine>| {
         let (hash, trackers) = (hash.clone(), trackers.clone());
@@ -396,7 +396,7 @@ async fn a_transfer_saved_without_its_metadata_doesnt_hold_up_the_engine() {
     engine.session.stop().await;
     drop(engine);
     let engine = start().await.unwrap();
-    assert_eq!(engine.torrents().len(), 1, "one with its metadata resumes");
+    assert_eq!(engine.transfers().len(), 1, "one with its metadata resumes");
     engine.session.stop().await;
     drop(engine);
 
@@ -406,17 +406,91 @@ async fn a_transfer_saved_without_its_metadata_doesnt_hold_up_the_engine() {
         .await
         .expect("the engine doesn't wait for peers")
         .unwrap();
-    assert!(engine.torrents().is_empty());
+    assert!(engine.transfers().is_empty());
     assert!(downloads.join("Show/1.mkv").exists(), "what's there stays");
 }
 
-/// Streams Big Buck Bunny (Blender Foundation, CC BY 3.0; the WebTorrent
-/// sample torrent) through the engine: `cargo test -p rlex-core -- --ignored live_stream`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_from_before_the_rename_moves_and_resumes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (data, downloads) = (tmp.path().join("data"), tmp.path().join("downloads"));
+    let (old, new) = (data.join("torrents"), data.join("p2p"));
+    let show = tmp.path().join("Show");
+    let clip = pack(&show);
+    let (seeder, metadata) = seed(&show, true, SMALL).await;
+    let hash = hash_of(&metadata);
+    let trackers = [tracker(&[seeder.listen_addr().unwrap()]).await];
+    let engine = Engine::start_in(downloads.clone(), old.clone(), false)
+        .await
+        .unwrap();
+    let url = engine
+        .stream(&hash, None, Some("1.mkv"), &trackers)
+        .await
+        .unwrap();
+    assert_eq!(fetched(&url).await, clip);
+    engine.session.stop().await;
+    seeder.stop().await;
+    drop(engine);
+
+    assert!(has_transfers_in(&session_dir(&data)), "before it moves");
+    assert_eq!(migrated_session_dir(&data), new);
+    assert!(!old.exists());
+    assert!(has_transfers_in(&session_dir(&data)), "after it moved");
+    assert_eq!(
+        migrated_session_dir(&data),
+        new,
+        "there's nothing left to do"
+    );
+
+    let engine = Engine::start_in(downloads, new, false).await.unwrap();
+    assert_eq!(engine.transfers().len(), 1);
+    // Nobody shares it any more, so it has to be what's already there.
+    let url = engine
+        .stream(&hash, None, Some("1.mkv"), &[])
+        .await
+        .unwrap();
+    assert_eq!(fetched(&url).await, clip);
+}
+
+#[test]
+fn a_new_session_is_never_replaced_by_an_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (old, new) = (tmp.path().join("torrents"), tmp.path().join("p2p"));
+    assert_eq!(migrated_session_dir(tmp.path()), new, "a first launch");
+    assert!(!has_transfers_in(&new));
+    for dir in [&old, &new] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("whose"), dir.to_str().unwrap()).unwrap();
+    }
+    assert_eq!(migrated_session_dir(tmp.path()), new);
+    for dir in [&old, &new] {
+        let whose = std::fs::read_to_string(dir.join("whose")).unwrap();
+        assert_eq!(whose, dir.to_str().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_that_cant_be_moved_is_used_where_it_is() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("torrents");
+    std::fs::create_dir(&old).unwrap();
+    let saved = r#"{"torrents":{"0":{}}}"#;
+    std::fs::write(old.join("session.json"), saved).unwrap();
+    // A dead link is in the way: nothing exists there, but a folder can't replace it.
+    symlink(tmp.path().join("gone"), tmp.path().join("p2p")).unwrap();
+    assert_eq!(migrated_session_dir(tmp.path()), old);
+    assert!(has_transfers_in(&session_dir(tmp.path())));
+}
+
+/// Streams Big Buck Bunny (Blender Foundation, CC BY 3.0)
+/// through the engine: `cargo test -p rlex-core -- --ignored live_stream`.
 mod live_tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "joins a public BitTorrent swarm"]
+    #[ignore = "joins a public P2P swarm"]
     async fn live_stream() {
         let dir = std::env::temp_dir().join(format!("rlex-live-{}", std::process::id()));
         let engine = Engine::start_in(dir.join("downloads"), dir.join("session"), true)
@@ -447,7 +521,7 @@ mod live_tests {
         assert_eq!(bytes.len(), 65536);
         assert_eq!(&bytes[4..8], b"ftyp", "an MP4 starts with an ftyp box");
 
-        let listed = engine.torrents();
+        let listed = engine.transfers();
         assert_eq!(listed.len(), 1);
         engine.remove(listed[0].id, true).await.unwrap();
         std::fs::remove_dir_all(dir).ok();

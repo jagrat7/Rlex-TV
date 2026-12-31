@@ -1,6 +1,6 @@
-//! The in-process BitTorrent engine (librqbit) and its local streaming server.
+//! The in-process P2P engine (librqbit) and its local streaming server.
 //!
-//! A torrent stream is served over HTTP on localhost, so the system's video
+//! A P2P stream is served over HTTP on localhost, so the system's video
 //! player can open it like any URL. librqbit fetches the pieces the player
 //! reads first, so playback starts long before the download finishes.
 
@@ -13,7 +13,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 #[cfg(test)]
 use std::time::Duration;
@@ -72,14 +72,14 @@ async fn unless_rejected<T>(
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct TorrentFile {
+pub(super) struct P2pFile {
     pub path: PathBuf,
     pub len: u64,
     pub symlink: bool,
     pub unsafe_components: bool,
 }
 
-impl TorrentFile {
+impl P2pFile {
     pub fn from_path(path: PathBuf, len: u64, symlink: bool) -> Self {
         Self {
             path,
@@ -98,14 +98,14 @@ impl TorrentFile {
             path,
             len,
             symlink,
-            unsafe_components: media_verify::validate_torrent_components(parts).is_err(),
+            unsafe_components: media_verify::validate_p2p_components(parts).is_err(),
         }
     }
 
     pub fn valid_video(&self) -> bool {
         !self.symlink
             && !self.unsafe_components
-            && media_verify::validate_torrent_path(&self.path).is_ok()
+            && media_verify::validate_p2p_path(&self.path).is_ok()
     }
 }
 
@@ -119,9 +119,9 @@ pub struct Engine {
     starts: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// A torrent's state, for the downloads page.
+/// A transfer's state, for the downloads page.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TorrentInfo {
+pub struct TransferInfo {
     pub id: usize,
     pub name: String,
     /// `initializing`, `live`, `paused` or `error`.
@@ -140,13 +140,13 @@ pub struct TorrentInfo {
 }
 
 impl Engine {
-    /// Starts the session (resuming torrents from last time) and the local
+    /// Starts the session (resuming transfers from last time) and the local
     /// streaming server. Must run on the Tokio runtime.
     pub async fn start(download_dir: PathBuf) -> anyhow::Result<Arc<Self>> {
-        Self::start_in(download_dir, session_dir(), true).await
+        Self::start_in(download_dir, migrated_session_dir(&store::data_dir()), true).await
     }
 
-    /// `online` finds peers; without it, only those a torrent or its own
+    /// `online` finds peers; without it, only those a transfer or its own
     /// trackers come with.
     async fn start_in(
         download_dir: PathBuf,
@@ -199,7 +199,7 @@ impl Engine {
             },
         )?;
         let port = listener.bind_addr().port();
-        // Read-only: other local programs can read streams, but not add or delete torrents.
+        // Read-only: other local programs can read streams, but not add or delete transfers.
         let server = HttpApi::new(
             Api::new(session.clone(), None, None),
             Some(HttpApiOptions {
@@ -210,15 +210,15 @@ impl Engine {
         .make_http_api_and_run(listener, None);
         let task = tokio::spawn(async move {
             if let Err(err) = server.await {
-                log::error!("torrent streaming server stopped: {err:#}");
+                log::error!("P2P streaming server stopped: {err:#}");
             }
         });
-        log::info!("torrent streams served on 127.0.0.1:{port}");
+        log::info!("P2P streams served on 127.0.0.1:{port}");
 
         Ok((port, task))
     }
 
-    /// Adds the torrent if needed, makes sure the wanted file is downloading,
+    /// Adds the transfer if needed, makes sure the wanted file is downloading,
     /// verifies its first bytes as a video container, and returns a URL a
     /// player can stream it from. A new transfer or file goes again if any of
     /// that fails, or if this is dropped before it's done.
@@ -265,9 +265,7 @@ impl Engine {
         let files = handle.with_metadata(|m| {
             m.file_infos
                 .iter()
-                .map(|f| {
-                    TorrentFile::from_path(f.relative_filename.clone(), f.len, f.attrs.symlink)
-                })
+                .map(|f| P2pFile::from_path(f.relative_filename.clone(), f.len, f.attrs.symlink))
                 .collect::<Vec<_>>()
         })?;
         let index = pick_file(&files, file_idx, file_name)?;
@@ -304,7 +302,7 @@ impl Engine {
     }
 
     /// Selects one more file. `only_files == None` is treated as no selection,
-    /// never as every file: a legacy torrent must not start downloading its
+    /// never as every file: a legacy transfer must not start downloading its
     /// whole contents merely because one stream was requested.
     async fn select(&self, handle: &Arc<ManagedTorrent>, index: usize) -> anyhow::Result<()> {
         let mut files = selected(handle);
@@ -333,8 +331,8 @@ impl Engine {
     }
 
     fn find(&self, info_hash: &str) -> Option<Arc<ManagedTorrent>> {
-        self.session.with_torrents(|torrents| {
-            torrents
+        self.session.with_torrents(|transfers| {
+            transfers
                 .map(|(_, handle)| handle)
                 .find(|handle| handle.info_hash().as_string() == info_hash)
                 .cloned()
@@ -351,11 +349,11 @@ impl Engine {
         file_name: Option<&str>,
         trackers: &[String],
     ) -> anyhow::Result<Arc<ManagedTorrent>> {
-        let files: Vec<TorrentFile> = listed
+        let files: Vec<P2pFile> = listed
             .info
             .iter_file_details()
             .map(|f| {
-                TorrentFile::from_components(
+                P2pFile::from_components(
                     f.filename.to_pathbuf(),
                     f.filename.iter_components(),
                     f.len,
@@ -365,10 +363,10 @@ impl Engine {
             .collect();
         let index = pick_file(&files, file_idx, file_name)?;
         let hash = listed.info_hash.as_string();
-        let torrent_name = listed.info.name().map(|name| name.into_owned());
+        let transfer_name = listed.info.name().map(|name| name.into_owned());
         let layout = self
             .layouts
-            .plan(&hash, torrent_name.as_deref(), &files, index);
+            .plan(&hash, transfer_name.as_deref(), &files, index);
 
         let response = self
             .session
@@ -392,13 +390,13 @@ impl Engine {
             .context("the engine didn't start the P2P transfer")
     }
 
-    pub fn torrents(&self) -> Vec<TorrentInfo> {
-        let mut list: Vec<TorrentInfo> = self.session.with_torrents(|torrents| {
-            torrents
+    pub fn transfers(&self) -> Vec<TransferInfo> {
+        let mut list: Vec<TransferInfo> = self.session.with_torrents(|transfers| {
+            transfers
                 .map(|(id, handle)| {
                     let stats = handle.stats();
                     let live = stats.live.as_ref();
-                    TorrentInfo {
+                    TransferInfo {
                         id,
                         name: handle
                             .name()
@@ -457,7 +455,7 @@ impl Engine {
 async fn verify_head(
     handle: &Arc<ManagedTorrent>,
     index: usize,
-    file: &TorrentFile,
+    file: &P2pFile,
 ) -> anyhow::Result<()> {
     let ext = file
         .path
@@ -494,14 +492,45 @@ fn selected(handle: &ManagedTorrent) -> HashSet<usize> {
     handle.only_files().into_iter().flatten().collect()
 }
 
-fn session_dir() -> PathBuf {
-    store::data_dir().join("torrents")
+/// Where the session is under `data_dir`: `p2p`, unless there's only the
+/// `torrents` that versions up to v0.0.17 kept it in.
+fn session_dir(data_dir: &Path) -> PathBuf {
+    let (new, old) = (data_dir.join("p2p"), data_dir.join("torrents"));
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
 }
 
-/// Whether the last session left torrents to resume, so the engine should
-/// start with the app rather than on the first torrent played.
-pub fn has_saved_torrents() -> bool {
-    std::fs::read(session_dir().join("session.json"))
+/// Moves a session from `torrents` to `p2p` first. If it can't be moved, it's
+/// used where it is, and the next start tries again.
+fn migrated_session_dir(data_dir: &Path) -> PathBuf {
+    let (dir, new) = (session_dir(data_dir), data_dir.join("p2p"));
+    if dir == new {
+        return new;
+    }
+    match std::fs::rename(&dir, &new) {
+        Ok(()) => new,
+        Err(err) => {
+            log::warn!(
+                "couldn't move {} to {}: {err}",
+                dir.display(),
+                new.display()
+            );
+            dir
+        }
+    }
+}
+
+/// Whether the last session left transfers to resume, so the engine should
+/// start with the app rather than on the first P2P stream played.
+pub fn has_saved_transfers() -> bool {
+    has_transfers_in(&session_dir(&store::data_dir()))
+}
+
+fn has_transfers_in(session_dir: &Path) -> bool {
+    std::fs::read(session_dir.join("session.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|session| Some(!session.get("torrents")?.as_object()?.is_empty()))
@@ -512,7 +541,7 @@ pub fn has_saved_torrents() -> bool {
 /// `file_name`, else the largest valid video. An explicit bad video path is a
 /// rejection, never a cue to fall back to another file.
 pub(super) fn pick_file(
-    files: &[TorrentFile],
+    files: &[P2pFile],
     file_idx: Option<usize>,
     file_name: Option<&str>,
 ) -> Result<usize, Rejected> {
@@ -523,7 +552,7 @@ pub(super) fn pick_file(
         if files[index].unsafe_components {
             return Err(Rejected::UnsafePath);
         }
-        return media_verify::validate_torrent_path(&files[index].path).map(|()| index);
+        return media_verify::validate_p2p_path(&files[index].path).map(|()| index);
     }
     if let Some(wanted) = file_name {
         let wanted = wanted.to_lowercase();

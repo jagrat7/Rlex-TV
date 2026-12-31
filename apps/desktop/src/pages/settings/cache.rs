@@ -9,7 +9,7 @@ use crate::app::settings::{SettingsTab, panel_row, switch};
 use crate::app::theme::{t, ty};
 use crate::app::widgets::{Button, Size, muted, ruled, setting_row};
 use crate::app::{App, Page};
-use rlex_core::torrent::cache::{Cache, GB, Item};
+use rlex_core::p2p::cache::{Cache, GB, Item};
 
 pub struct Form {
     pub store: Arc<Cache>,

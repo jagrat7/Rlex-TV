@@ -1,4 +1,4 @@
-//! Keeps what a torrent names inside the folder it was given.
+//! Keeps what a transfer names inside the folder it was given.
 
 use std::fs;
 use std::io::ErrorKind;

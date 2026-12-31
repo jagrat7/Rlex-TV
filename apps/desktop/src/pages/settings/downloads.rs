@@ -14,12 +14,12 @@ use crate::app::widgets::{
     Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, section, tag,
 };
 use crate::app::{App, Page, icons};
+use rlex_core::p2p::TransferInfo;
 use rlex_core::state::EngineStatus;
-use rlex_core::torrent::TorrentInfo;
 
 #[derive(Default)]
 pub struct Downloads {
-    list: Vec<TorrentInfo>,
+    list: Vec<TransferInfo>,
     /// When to read the engine again, on the poll clock.
     next: f64,
     /// A download waiting on "delete it?".
@@ -41,7 +41,7 @@ impl App {
         }
         self.downloads.next = clock + 1.0;
         tx.wake_after(Duration::from_secs(1));
-        let list = self.core.torrents();
+        let list = self.core.transfers();
         let changed = list != self.downloads.list;
         self.downloads.list = list;
         changed
@@ -53,7 +53,7 @@ impl App {
             && self.nav.details.is_empty()
     }
 
-    fn torrent_command(&mut self, id: usize, command: Command) {
+    fn transfer_command(&mut self, id: usize, command: Command) {
         let engine = match self.core.ready_engine() {
             Ok(engine) => engine,
             // The only way this fails, said without the core's wording.
@@ -140,32 +140,32 @@ fn transfers(s: &App) -> El {
             col()
                 .w_full()
                 .gap(12.0)
-                .children(s.downloads.list.iter().map(torrent_card)),
+                .children(s.downloads.list.iter().map(transfer_card)),
         )
     }
 }
 
-fn torrent_card(torrent: &TorrentInfo) -> El {
+fn transfer_card(transfer: &TransferInfo) -> El {
     let th = t();
-    let state = match (&torrent.error, torrent.paused, torrent.finished) {
+    let state = match (&transfer.error, transfer.paused, transfer.finished) {
         (Some(_), ..) => tag("Error", Tone::Danger),
         (None, true, _) => tag("Paused", Tone::Neutral),
         (None, false, true) => tag("Finished", Tone::Success),
-        (None, false, false) => tag(torrent.state.clone(), Tone::Info),
+        (None, false, false) => tag(transfer.state.clone(), Tone::Info),
     };
     let stats = [
         format!(
             "{} of {}",
-            fmt_bytes(torrent.downloaded_bytes),
-            fmt_bytes(torrent.total_bytes)
+            fmt_bytes(transfer.downloaded_bytes),
+            fmt_bytes(transfer.total_bytes)
         ),
-        format!("↓ {}", fmt_speed(torrent.down_speed)),
-        format!("↑ {}", fmt_speed(torrent.up_speed)),
-        format!("{} peers", torrent.peers),
+        format!("↓ {}", fmt_speed(transfer.down_speed)),
+        format!("↑ {}", fmt_speed(transfer.up_speed)),
+        format!("{} peers", transfer.peers),
     ];
-    let (id, paused, name) = (torrent.id, torrent.paused, torrent.name.clone());
+    let (id, paused, name) = (transfer.id, transfer.paused, transfer.name.clone());
     panel()
-        .key(format!("torrent-{id}"))
+        .key(format!("p2p-{id}"))
         .padding(18.0)
         .gap(12.0)
         .child(
@@ -173,7 +173,7 @@ fn torrent_card(torrent: &TorrentInfo) -> El {
                 .gap(12.0)
                 .center_y()
                 .child(
-                    text(torrent.name.clone())
+                    text(transfer.name.clone())
                         .font(ty::LABEL)
                         .color(th.text)
                         .truncate()
@@ -183,10 +183,10 @@ fn torrent_card(torrent: &TorrentInfo) -> El {
                 .child(state),
         )
         .child(progress(
-            torrent.progress,
+            transfer.progress,
             6.0,
             th.raised2,
-            if torrent.finished {
+            if transfer.finished {
                 th.success
             } else {
                 th.accent
@@ -212,7 +212,7 @@ fn torrent_card(torrent: &TorrentInfo) -> El {
                                 .with_icon(if paused { &icons::PLAY } else { &icons::PAUSE })
                                 .size(Size::Small)
                                 .on_press(move |s: &mut App, _| {
-                                    s.torrent_command(
+                                    s.transfer_command(
                                         id,
                                         if paused {
                                             Command::Resume
@@ -235,7 +235,7 @@ fn torrent_card(torrent: &TorrentInfo) -> El {
                         ),
                 ),
         )
-        .children(torrent.error.clone().map(error_text))
+        .children(transfer.error.clone().map(error_text))
 }
 
 /// "Remove this download?", while one waits on the answer.
@@ -244,7 +244,7 @@ pub fn confirm_dialog(s: &App) -> Option<El> {
     let th = t();
     let delete = move |s: &mut App, _: &mut Tx| {
         s.downloads.confirm = None;
-        s.torrent_command(id, Command::Remove { delete_files: true });
+        s.transfer_command(id, Command::Remove { delete_files: true });
     };
     let dialog = col()
         .key("confirm-remove")
@@ -301,8 +301,8 @@ pub fn confirm_dialog(s: &App) -> Option<El> {
 }
 
 #[cfg(test)]
-fn fixture() -> TorrentInfo {
-    TorrentInfo {
+fn fixture() -> TransferInfo {
+    TransferInfo {
         id: 7,
         name: "A long title ".repeat(12),
         state: "live".into(),

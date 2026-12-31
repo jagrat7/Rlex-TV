@@ -2,7 +2,7 @@
 //! chosen file or stream, in Rlex's own player.
 //!
 //! The pick is the best copy on this computer or the user's others, then the first direct (URL)
-//! stream a source offers, then the first torrent. A series without a chosen
+//! stream a source offers, then the first P2P one. A series without a chosen
 //! episode plays its next-up episode: the one in progress, the one after the
 //! last finished, or the first.
 
@@ -14,8 +14,8 @@ use futures::FutureExt as _;
 use crate::app::{App, DetailTarget};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::{LocalFile, LocalVideo};
+use rlex_core::p2p::is_hash_rejected;
 use rlex_core::state::{EngineStart, FoundStream, StreamResults};
-use rlex_core::torrent::is_hash_rejected;
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
 use rlex_player::{Launch, Player};
 
@@ -193,7 +193,7 @@ impl App {
         target: String,
         token: Option<String>,
         item: PlayItem,
-        playback: Option<rlex_core::torrent::cache::Playback>,
+        playback: Option<rlex_core::p2p::cache::Playback>,
     ) {
         let (volume, muted) = self.sound;
         let launch = Launch {
@@ -278,12 +278,12 @@ impl App {
 }
 
 /// The first stream worth playing without asking: direct links start
-/// faster than torrents, so they win. A P2P one that turned out not to be a
+/// faster than P2P, so they win. A P2P one that turned out not to be a
 /// video earlier isn't tried again.
 pub fn pick_stream(results: &StreamResults) -> Option<&FoundStream> {
     let worth_trying = || results.playable().filter(|f| !is_rejected(f));
     worth_trying()
-        .find(|f| !f.stream.is_torrent())
+        .find(|f| !f.stream.is_p2p())
         .or_else(|| worth_trying().next())
 }
 
@@ -468,7 +468,7 @@ mod tests {
         };
         let picked = |r: &StreamResults| pick_stream(r).and_then(|f| f.stream.info_hash.clone());
         assert_eq!(picked(&results).as_ref(), Some(&bad));
-        rlex_core::torrent::reject_hash(&bad.to_lowercase());
+        rlex_core::p2p::reject_hash(&bad.to_lowercase());
         assert_eq!(picked(&results).as_ref(), Some(&good));
 
         results.streams.pop();

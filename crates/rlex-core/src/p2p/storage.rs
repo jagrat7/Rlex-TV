@@ -1,18 +1,18 @@
 //! Filesystem storage that materializes only selected, safe video files.
 //!
-//! librqbit's storage callback does not expose the torrent's selected files,
+//! librqbit's storage callback does not expose the transfer's selected files,
 //! and its `output_folder` is crate-private. Rlex therefore plans the same
-//! output folder itself before adding a torrent and remembers it in the
-//! session folder, with the files it made there. Restored torrents use that
-//! plan; a legacy torrent without one falls back to treating every valid video
-//! as selected and as its own, but never uses a non-video or unsafe torrent
+//! output folder itself before adding a transfer and remembers it in the
+//! session folder, with the files it made there. Restored transfers use that
+//! plan; a legacy transfer without one falls back to treating every valid video
+//! as selected and as its own, but never uses a non-video or unsafe transfer
 //! path on disk.
 //!
 //! A file Rlex didn't make is somebody's: it's never written to or removed.
 //!
 //! Bytes belonging to unselected or non-video files are still needed to hash
 //! boundary pieces. They go into sparse per-file fragments under the data
-//! directory instead of being materialized under torrent-supplied names.
+//! directory instead of being materialized under peer-supplied names.
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
@@ -27,7 +27,7 @@ use librqbit::storage::{BoxStorageFactory, StorageFactory, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 use serde::{Deserialize, Serialize};
 
-use super::TorrentFile;
+use super::P2pFile;
 use super::contain::{resolve, resolve_with_parents};
 use crate::media_verify;
 
@@ -42,7 +42,7 @@ struct StoredLayout {
 pub(super) struct LayoutEntry {
     pub sub_folder: String,
     pub selected: RwLock<HashSet<usize>>,
-    /// The files this torrent made, which are its to write to and remove.
+    /// The files this transfer made, which are its to write to and remove.
     ours: RwLock<HashSet<usize>>,
 }
 
@@ -52,7 +52,7 @@ impl LayoutEntry {
     }
 }
 
-/// Torrent output-folder and selection plans, shared with storage instances.
+/// P2P output-folder and selection plans, shared with storage instances.
 pub(super) struct Layouts {
     root: PathBuf,
     fragments: PathBuf,
@@ -96,13 +96,13 @@ impl Layouts {
         self.entries.lock().unwrap().get(hash).cloned()
     }
 
-    /// Plans where a new torrent goes. When its video's place is taken, or is
+    /// Plans where a new transfer goes. When its video's place is taken, or is
     /// somewhere a link leads, it gets a hash-qualified folder instead.
     pub fn plan(
         &self,
         hash: &str,
-        torrent_name: Option<&str>,
-        files: &[TorrentFile],
+        transfer_name: Option<&str>,
+        files: &[P2pFile],
         index: usize,
     ) -> Arc<LayoutEntry> {
         if let Some(entry) = self.get(hash) {
@@ -111,7 +111,7 @@ impl Layouts {
             self.save();
             return entry;
         }
-        let folder = folder_name(torrent_name, files);
+        let folder = folder_name(transfer_name, files);
         let normal_sub = if files.len() < 2 {
             String::new()
         } else {
@@ -140,18 +140,18 @@ impl Layouts {
         entry
     }
 
-    /// The layout used when librqbit opens storage. New torrents already have
-    /// one from [`Self::plan`]; legacy torrents get a conservative inference.
+    /// The layout used when librqbit opens storage. New transfers already have
+    /// one from [`Self::plan`]; legacy transfers get a conservative inference.
     fn entry_for(
         &self,
         hash: &str,
-        torrent_name: Option<&str>,
-        files: &[TorrentFile],
+        transfer_name: Option<&str>,
+        files: &[P2pFile],
     ) -> Arc<LayoutEntry> {
         if let Some(entry) = self.entries.lock().unwrap().get(hash) {
             return entry.clone();
         }
-        let folder = folder_name(torrent_name, files);
+        let folder = folder_name(transfer_name, files);
         let sub_folder = if files.len() < 2 {
             String::new()
         } else {
@@ -184,7 +184,7 @@ impl Layouts {
         }
     }
 
-    /// Forgets a removed torrent, so adding it again plans it afresh.
+    /// Forgets a removed transfer, so adding it again plans it afresh.
     fn forget(&self, hash: &str) {
         self.entries.lock().unwrap().remove(hash);
         self.save();
@@ -232,12 +232,12 @@ impl Layouts {
             Ok(())
         })();
         if let Err(err) = result {
-            log::warn!("couldn't save torrent output folders: {err:#}");
+            log::warn!("couldn't save P2P output folders: {err:#}");
         }
     }
 }
 
-/// One filesystem-safe component for a torrent output folder.
+/// One filesystem-safe component for a transfer output folder.
 fn safe_component(name: &str) -> String {
     let mut clean: String = name
         .chars()
@@ -262,7 +262,7 @@ fn safe_component(name: &str) -> String {
     clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     clean = clean.trim_end_matches(['.', ' ']).to_string();
     if clean.is_empty() {
-        clean = "torrent".into();
+        clean = "p2p".into();
     }
     if media_verify::is_windows_device(&clean) {
         clean.insert(0, '_');
@@ -270,14 +270,14 @@ fn safe_component(name: &str) -> String {
     clean
 }
 
-fn folder_name(torrent_name: Option<&str>, files: &[TorrentFile]) -> String {
+fn folder_name(transfer_name: Option<&str>, files: &[P2pFile]) -> String {
     let fallback = files
         .iter()
         .max_by_key(|file| file.len)
         .and_then(|file| file.path.file_stem())
         .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "torrent".into());
-    safe_component(torrent_name.unwrap_or(&fallback))
+        .unwrap_or_else(|| "p2p".into());
+    safe_component(transfer_name.unwrap_or(&fallback))
 }
 
 type OpenEntries = Vec<Arc<Mutex<OpenEntry>>>;
@@ -305,9 +305,9 @@ impl VideoOnly {
             .context("file is not open in P2P storage")
     }
 
-    /// Closes and removes one torrent file and its boundary fragment. This is
+    /// Closes and removes one transfer file and its boundary fragment. This is
     /// used after first-byte verification rejects a file in an existing
-    /// torrent; deleting through the open entries matters on Windows.
+    /// transfer; deleting through the open entries matters on Windows.
     pub fn remove_file(&self, hash: &str, index: usize) -> Result<()> {
         let (layout, open) = self.entry(hash, index)?;
         open.lock().unwrap().remove(index, &layout, &self.layouts)
@@ -395,13 +395,13 @@ impl StorageFactory for VideoOnly {
             .file_infos
             .iter()
             .map(|info| {
-                TorrentFile::from_path(info.relative_filename.clone(), info.len, info.attrs.symlink)
+                P2pFile::from_path(info.relative_filename.clone(), info.len, info.attrs.symlink)
             })
             .collect::<Vec<_>>();
-        let torrent_name = metadata.info.name().as_deref().map(str::to_string);
+        let transfer_name = metadata.info.name().as_deref().map(str::to_string);
         let layout = self
             .layouts
-            .entry_for(&hash, torrent_name.as_deref(), &files);
+            .entry_for(&hash, transfer_name.as_deref(), &files);
         let output = PathBuf::from(&layout.sub_folder);
         let entries = files
             .iter()
@@ -430,7 +430,7 @@ impl StorageFactory for VideoOnly {
         }))
     }
 
-    /// The engine only remembers torrents kept in its own plain-file storage,
+    /// The engine only remembers transfers kept in its own plain-file storage,
     /// since it opens them with the session's default the next time. That is
     /// this one, and what it needs to know is in [`Layouts`].
     fn is_type_id(&self, id: TypeId) -> bool {
@@ -528,7 +528,7 @@ impl OpenEntry {
 
 pub(super) struct Storage {
     open: RwLock<bool>,
-    /// The torrent's own folder under the download folder, if it has one.
+    /// The transfer's own folder under the download folder, if it has one.
     output: PathBuf,
     entries: Arc<Vec<Arc<Mutex<OpenEntry>>>>,
     layout: Arc<LayoutEntry>,

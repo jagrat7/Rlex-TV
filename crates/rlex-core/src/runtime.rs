@@ -1,4 +1,4 @@
-//! One Tokio runtime for networking, the torrent engine and image decoding.
+//! One Tokio runtime for networking, the P2P engine and image decoding.
 //!
 //! Rune owns the main thread. Work is spawned here, and its result comes back
 //! to the UI through [`crate::ui::Bg`].
