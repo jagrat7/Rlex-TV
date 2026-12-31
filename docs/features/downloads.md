@@ -7,6 +7,8 @@ with its files.
 ## Sub-features
 
 - `downloads-empty` says nothing is downloading.
+- `downloads-connecting` names the P2P stream that's looking for peers, with Cancel. It isn't a
+  transfer until a peer answers. See [Sources](./sources.md) for the recipe.
 - `downloads-list` shows each P2P transfer's progress.
 - `downloads-pause` pauses and resumes a transfer, or stops a finished one seeding.
 - `downloads-remove` asks before deleting a transfer and its files.

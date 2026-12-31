@@ -10,6 +10,8 @@ then appear on Home and its streams in a title's details.
 - `source-reject` explains what's wrong with a bad address.
 - `source-catalog` adds the source's rows to Home.
 - `source-stream` lists and plays the source's streams.
+- `source-p2p-give-up` stops looking for a P2P stream's peers: on Cancel, when something else is
+  played, or after 30 seconds.
 - `source-remove` forgets the source.
 
 ## How to get to it (user POV)
@@ -31,6 +33,12 @@ Preconditions: the baseline, and `URL` set to the source address `up` printed.
   stream is listed as `Verify Source`, tagged `Direct`.
 - **Play a stream.** `$R click Play --nth 1`, `$R wait "Pause"`. The time counts up:
   `$R tree ":"`. `$R key Escape`, `$R click Close`.
+- **Give up on a P2P stream.** `$R click "My Library"`, `$R click Inception`, `$R click "Sources (3)"`.
+  Nobody shares the `P2P` one, the fourth `Play`: `$R click Play --nth 4`. It says `Starting…`, and
+  `$R wait "Finding peers for"` finds the note in the corner. `$R click Play --nth 2`, a file above it:
+  `$R wait Pause`, and the note is gone. `$R key Escape` and start the stream again. `$R key ctrl+3`:
+  the note is under `Transfers`. `$R click Cancel`, or leave it and
+  `$R wait "Timed out finding peers" --timeout 40`.
 - **Remove.** `$R click Settings`, `$R click Sources`, `$R click Remove`, `$R wait "No sources added"`. `addons` in
   `$R data settings.json` is empty.
 
@@ -40,5 +48,7 @@ Preconditions: the baseline, and `URL` set to the source address `up` printed.
   `Source address` again before typing.
 - A rejected address stays in the field, so new text is added to the end of it.
 - `Added Verify Source` is a toast and goes after a few seconds. The saved file is the lasting proof.
-- The fixture offers a direct stream only. P2P streams need real peers; the live test in
+- While the corner note's spinner turns, `tree` can put its `Cancel` up to 35 points too low. Cancel
+  from Downloads instead.
+- The fixture's P2P stream never plays. One that does needs real peers; the live test in
   `crates/rlex-core/src/torrent/` covers them (`cargo test -p rlex-core -- --ignored`).

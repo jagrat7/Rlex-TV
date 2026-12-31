@@ -151,6 +151,10 @@ def fixtures(port):
         "catalog/movie/picks.json": {"metas": [film]},
         "stream/movie/tt1254207.json": {"streams": [
             {"name": "Verify 180p", "title": "Fixture clip", "url": f"http://127.0.0.1:{port}/clip.mkv"}]},
+        # Nobody shares this one, so it looks for peers until it's cancelled or gives up.
+        "stream/movie/tt1375666.json": {"streams": [
+            {"name": "Verify P2P", "title": "Nobody shares this",
+             "infoHash": "0123456789abcdef0123456789abcdef01234567"}]},
     }
     for name, body in files.items():
         path = addon / name
