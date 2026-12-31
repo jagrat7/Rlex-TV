@@ -210,29 +210,47 @@ fn is_mpeg_ts(head: &[u8]) -> bool {
 /// portable input, and a component that is harmless here can be a device name,
 /// separator or trailing-dot alias on Windows.
 pub fn validate_torrent_path(path: &Path) -> Result<(), Rejected> {
-    let mut count = 0usize;
+    let mut parts = Vec::new();
     for component in path.components() {
         let Component::Normal(part) = component else {
             return Err(Rejected::UnsafePath);
         };
-        count += 1;
         let Some(part) = part.to_str() else {
             return Err(Rejected::UnsafePath);
         };
+        parts.push(part);
+    }
+    validate_torrent_components(parts)
+}
+
+/// Validates raw bencoded torrent path components before `PathBuf` joins them.
+///
+/// On Windows, `Path` splits on `\`, so checking raw components catches a
+/// single torrent path element containing an embedded `\` or `/`.
+pub fn validate_torrent_components<I, S>(parts: I) -> Result<(), Rejected>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut last: Option<String> = None;
+    for part in parts {
+        let part = part.as_ref();
         if part.is_empty()
+            || matches!(part, "." | "..")
             || part.ends_with('.')
             || part.ends_with(' ')
-            || part.contains([':', '\\'])
+            || part.contains([':', '/', '\\'])
             || part.chars().any(is_disguising_char)
             || is_windows_device(part)
         {
             return Err(Rejected::UnsafePath);
         }
+        last = Some(part.to_owned());
     }
-    if count == 0 {
+    let Some(file_name) = last else {
         return Err(Rejected::UnsafePath);
-    }
-    let valid_video = path
+    };
+    let valid_video = Path::new(&file_name)
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
@@ -421,12 +439,24 @@ mod tests {
             "COM¹.mkv",
             "lpt³/movie.mkv",
             "bad:name.mkv",
+            #[cfg(not(windows))]
             "bad\\name.mkv",
             "trailing./movie.mkv",
             "trailing /movie.mkv",
             "bad\u{202e}.mkv",
         ] {
             assert!(validate_torrent_path(Path::new(bad)).is_err(), "{bad}");
+        }
+        for bad_parts in [
+            vec!["bad\\name.mkv"],
+            vec!["Show", "bad\\name.mkv"],
+            vec!["bad/name.mkv"],
+            vec!["..", "movie.mkv"],
+        ] {
+            assert!(
+                validate_torrent_components(&bad_parts).is_err(),
+                "{bad_parts:?}"
+            );
         }
     }
 

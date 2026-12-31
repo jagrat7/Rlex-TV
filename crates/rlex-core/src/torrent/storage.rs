@@ -394,10 +394,8 @@ impl StorageFactory for VideoOnly {
         let files = metadata
             .file_infos
             .iter()
-            .map(|info| TorrentFile {
-                path: info.relative_filename.clone(),
-                len: info.len,
-                symlink: info.attrs.symlink,
+            .map(|info| {
+                TorrentFile::from_path(info.relative_filename.clone(), info.len, info.attrs.symlink)
             })
             .collect::<Vec<_>>();
         let torrent_name = metadata.info.name().as_deref().map(str::to_string);

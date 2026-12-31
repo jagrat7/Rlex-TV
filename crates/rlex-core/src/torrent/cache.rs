@@ -477,10 +477,13 @@ impl Cache {
         let files = list
             .info
             .iter_file_details()
-            .map(|f| super::TorrentFile {
-                path: f.filename.to_pathbuf(),
-                len: f.len,
-                symlink: f.attrs().symlink,
+            .map(|f| {
+                super::TorrentFile::from_components(
+                    f.filename.to_pathbuf(),
+                    f.filename.iter_components(),
+                    f.len,
+                    f.attrs().symlink,
+                )
             })
             .collect::<Vec<_>>();
         let index = super::pick_file(&files, file, filename)?;

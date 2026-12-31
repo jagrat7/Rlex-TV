@@ -74,11 +74,36 @@ pub(super) struct TorrentFile {
     pub path: PathBuf,
     pub len: u64,
     pub symlink: bool,
+    pub unsafe_components: bool,
 }
 
 impl TorrentFile {
+    pub fn from_path(path: PathBuf, len: u64, symlink: bool) -> Self {
+        Self {
+            path,
+            len,
+            symlink,
+            unsafe_components: false,
+        }
+    }
+
+    pub fn from_components<I, S>(path: PathBuf, parts: I, len: u64, symlink: bool) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self {
+            path,
+            len,
+            symlink,
+            unsafe_components: media_verify::validate_torrent_components(parts).is_err(),
+        }
+    }
+
     pub fn valid_video(&self) -> bool {
-        !self.symlink && media_verify::validate_torrent_path(&self.path).is_ok()
+        !self.symlink
+            && !self.unsafe_components
+            && media_verify::validate_torrent_path(&self.path).is_ok()
     }
 }
 
@@ -219,10 +244,8 @@ impl Engine {
         let files = handle.with_metadata(|m| {
             m.file_infos
                 .iter()
-                .map(|f| TorrentFile {
-                    path: f.relative_filename.clone(),
-                    len: f.len,
-                    symlink: f.attrs.symlink,
+                .map(|f| {
+                    TorrentFile::from_path(f.relative_filename.clone(), f.len, f.attrs.symlink)
                 })
                 .collect::<Vec<_>>()
         })?;
@@ -334,10 +357,13 @@ impl Engine {
         let files: Vec<TorrentFile> = listed
             .info
             .iter_file_details()
-            .map(|f| TorrentFile {
-                path: f.filename.to_pathbuf(),
-                len: f.len,
-                symlink: f.attrs().symlink,
+            .map(|f| {
+                TorrentFile::from_components(
+                    f.filename.to_pathbuf(),
+                    f.filename.iter_components(),
+                    f.len,
+                    f.attrs().symlink,
+                )
             })
             .collect();
         let index = pick_file(&files, file_idx, file_name)?;
@@ -503,6 +529,9 @@ pub(super) fn pick_file(
         return Err(Rejected::Symlink);
     }
     if let Some(index) = file_idx.filter(|&i| i < files.len()) {
+        if files[index].unsafe_components {
+            return Err(Rejected::UnsafePath);
+        }
         return media_verify::validate_torrent_path(&files[index].path).map(|()| index);
     }
     if let Some(wanted) = file_name {

@@ -5,11 +5,7 @@ use std::path::Path;
 use super::*;
 
 fn file(path: &str, len: u64) -> TorrentFile {
-    TorrentFile {
-        path: PathBuf::from(path),
-        len,
-        symlink: false,
-    }
+    TorrentFile::from_path(PathBuf::from(path), len, false)
 }
 
 #[test]

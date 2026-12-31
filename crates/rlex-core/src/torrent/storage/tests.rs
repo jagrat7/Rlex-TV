@@ -23,11 +23,7 @@ fn open(dir: &Path, paths: &[&str]) -> Torrent {
     let layouts = Layouts::load(downloads.clone(), &dir.join("session"));
     let files: Vec<TorrentFile> = paths
         .iter()
-        .map(|path| TorrentFile {
-            path: path.into(),
-            len: 10,
-            symlink: false,
-        })
+        .map(|path| TorrentFile::from_path(path.into(), 10, false))
         .collect();
     let layout = layouts.plan(HASH, Some("show"), &files, 0);
     let entries: OpenEntries = files
@@ -188,11 +184,7 @@ fn colliding_plans_get_a_hash_suffix() {
     let tmp = tempfile::tempdir().unwrap();
     let session = tmp.path().join("session");
     let layouts = Layouts::load(tmp.path().join("downloads"), &session);
-    let files = vec![TorrentFile {
-        path: PathBuf::from("film.mkv"),
-        len: 10,
-        symlink: false,
-    }];
+    let files = vec![TorrentFile::from_path(PathBuf::from("film.mkv"), 10, false)];
     fs::create_dir_all(tmp.path().join("downloads")).unwrap();
     fs::write(tmp.path().join("downloads/film.mkv"), b"mine").unwrap();
     let entry = layouts.plan(
