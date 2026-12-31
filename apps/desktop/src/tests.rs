@@ -28,7 +28,7 @@ pub(crate) fn settle(rt: &mut Runtime<App>) {
     }
 }
 
-fn key(rt: &mut Runtime<App>, key: Key) {
+pub(crate) fn key(rt: &mut Runtime<App>, key: Key) {
     rt.key(KeyEvent {
         key,
         mods: Mods::default(),
@@ -319,7 +319,7 @@ fn every_page_builds_with_nothing_loaded() {
     }
 }
 
-fn playing() -> Runtime<App> {
+pub(crate) fn playing() -> Runtime<App> {
     let mut rt = runtime();
     rt.update(|s, tx| {
         s.open_detail(local("One"));
@@ -346,7 +346,7 @@ fn playing() -> Runtime<App> {
     rt
 }
 
-fn sent(rt: &Runtime<App>) -> Vec<String> {
+pub(crate) fn sent(rt: &Runtime<App>) -> Vec<String> {
     rt.state.player.as_ref().unwrap().player.sent()
 }
 

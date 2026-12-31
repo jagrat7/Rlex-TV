@@ -5,6 +5,7 @@ use rune::{
     text,
 };
 
+use crate::app::App;
 use crate::app::format::fmt_clock;
 use crate::app::icons;
 use crate::app::theme::{space, t, ty};
@@ -13,14 +14,11 @@ use rlex_player::picture::picture;
 use rlex_player::{Status, Track, TrackKind};
 
 use super::{
-    Cmd, Host, LARGE_ICON_INSET, SKIP_SECS, Screen, choice_key, choice_name, choices, has_choices,
+    Cmd, LARGE_ICON_INSET, SKIP_SECS, Screen, choice_key, choice_name, choices, has_choices,
 };
 
-pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
+pub fn view(p: &Screen, full: bool, cx: &mut Cx<App>) -> El {
     let root = el().key("player").w_full().h_full();
-    if p.full != S::FULL {
-        return root.fill(Color::BLACK);
-    }
     let scale = cx.env().scale;
     let player = p.player.clone();
     let mut root = root
@@ -29,21 +27,21 @@ pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
         } else {
             Cursor::Hidden
         })
-        .on_layout_tx(move |_: &mut S, [_, _, w, h], tx| {
+        .on_layout_tx(move |_: &mut App, [_, _, w, h], tx| {
             player
                 .pictures()
                 .resize([w, h].map(|v| (v * scale).round() as u32));
             tx.live_only();
         })
-        .on_pointer_move_local(|s: &mut S, _, tx| s.act(Cmd::Moved, tx))
+        .on_pointer_move_local(|s: &mut App, _, tx| s.play_cmd(Cmd::Moved, tx))
         .child(
             picture(cover().key("video"), p.player.pictures())
                 .pointer_buttons([PointerButton::Primary, PointerButton::Back])
-                .on_press(|s: &mut S, tx: &mut Tx| {
+                .on_press(|s: &mut App, tx: &mut Tx| {
                     let back = tx.button() == PointerButton::Back;
-                    s.act(if back { Cmd::Close } else { Cmd::Toggle }, tx);
+                    s.play_cmd(if back { Cmd::Close } else { Cmd::Toggle }, tx);
                 })
-                .on_double_press(|s: &mut S, tx: &mut Tx| s.act(Cmd::FullScreen, tx)),
+                .on_double_press(|s: &mut App, tx: &mut Tx| s.play_cmd(Cmd::FullScreen, tx)),
         );
     if p.show_loading {
         root = root.child(
@@ -55,10 +53,10 @@ pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
         );
     }
     if p.controls {
-        root = root.child(top::<S>(p)).child(bottom::<S>(p));
+        root = root.child(top(p)).child(bottom(p, full));
     }
     if p.controls && p.menu {
-        root = root.child(menu::<S>(&p.status.tracks, p.highlighted()));
+        root = root.child(menu(&p.status.tracks, p.highlighted()));
     }
     root
 }
@@ -77,7 +75,7 @@ fn strip(key: &'static str, angle: f32) -> El {
         .transition(Transition::opacity())
 }
 
-fn top<S: Host>(p: &Screen) -> El {
+fn top(p: &Screen) -> El {
     let mut titles = col().child(
         text(p.item.name.clone())
             .font(ty::HEADING)
@@ -99,24 +97,24 @@ fn top<S: Host>(p: &Screen) -> El {
                 .ml(-LARGE_ICON_INSET)
                 .gap(8.0)
                 .center_y()
-                .child(control::<S>(&icons::ARROW_LEFT, "Back (Esc)", Cmd::Close))
+                .child(control(&icons::ARROW_LEFT, "Back (Esc)", Cmd::Close))
                 .child(titles.shrink())
                 .children(p.cache_pin.as_ref().map(|(_, pinned)| {
-                    Button::<S>::new(if *pinned {
+                    Button::<App>::new(if *pinned {
                         "Unpin stream"
                     } else {
                         "Pin stream"
                     })
                     .size(Size::Small)
                     .ink(Color::WHITE)
-                    .on_press(|s, tx| s.act(Cmd::Pin, tx))
+                    .on_press(|s, tx| s.play_cmd(Cmd::Pin, tx))
                     .build()
                     .focusable(false)
                 })),
         )
 }
 
-fn bottom<S: Host>(p: &Screen) -> El {
+fn bottom(p: &Screen, full: bool) -> El {
     let st = &p.status;
     let (glyph, label) = if st.paused {
         (&icons::PLAY, "Play (Space)")
@@ -137,20 +135,20 @@ fn bottom<S: Host>(p: &Screen) -> El {
         .mx(-LARGE_ICON_INSET)
         .gap(4.0)
         .center_y()
-        .child(control::<S>(glyph, label, Cmd::Toggle))
-        .child(control::<S>(
+        .child(control(glyph, label, Cmd::Toggle))
+        .child(control(
             &icons::BACK_10,
             "Back 10 seconds (←)",
             Cmd::Skip(-SKIP_SECS),
         ))
-        .child(control::<S>(
+        .child(control(
             &icons::FORWARD_10,
             "Forward 10 seconds (→)",
             Cmd::Skip(SKIP_SECS),
         ))
-        .child(control::<S>(speaker, mute, Cmd::Mute))
+        .child(control(speaker, mute, Cmd::Mute))
         .child(
-            slider::<S>("volume", "Volume", level, |drag| match drag {
+            slider("volume", "Volume", level, |drag| match drag {
                 SliderDrag::Over(at) | SliderDrag::Dropped(at) | SliderDrag::Cancelled(at) => {
                     Cmd::Volume(f64::from(at) * 100.0)
                 }
@@ -159,13 +157,13 @@ fn bottom<S: Host>(p: &Screen) -> El {
         )
         .child(spacer());
     if has_choices(&st.tracks) {
-        buttons = buttons.child(control::<S>(
+        buttons = buttons.child(control(
             &icons::CAPTIONS,
             "Audio and subtitles (C)",
             Cmd::Menu,
         ));
     }
-    let (glyph, label) = if p.full {
+    let (glyph, label) = if full {
         (&icons::SHRINK, "Leave full screen (F)")
     } else {
         (&icons::EXPAND, "Full screen (F)")
@@ -175,11 +173,11 @@ fn bottom<S: Host>(p: &Screen) -> El {
         .pt(48.0)
         .pb(16.0)
         .gap(8.0)
-        .child(seek_bar::<S>(p))
-        .child(buttons.child(control::<S>(glyph, label, Cmd::FullScreen)))
+        .child(seek_bar(p))
+        .child(buttons.child(control(glyph, label, Cmd::FullScreen)))
 }
 
-fn seek_bar<S: Host>(p: &Screen) -> El {
+fn seek_bar(p: &Screen) -> El {
     let clock = |seconds: f64| {
         text(fmt_clock(seconds))
             .font(ty::SMALL_STRONG)
@@ -195,7 +193,7 @@ fn seek_bar<S: Host>(p: &Screen) -> El {
     let at = p.seek_fraction();
     bar.child(clock(f64::from(at) * duration))
         .child(
-            slider::<S>("seek", "Seek", at, |drag| match drag {
+            slider("seek", "Seek", at, |drag| match drag {
                 SliderDrag::Over(at) => Cmd::DragSeek(Some(at)),
                 SliderDrag::Dropped(at) => Cmd::SeekTo(at),
                 SliderDrag::Cancelled(_) => Cmd::DragSeek(None),
@@ -211,7 +209,7 @@ enum SliderDrag {
     Cancelled(f32),
 }
 
-fn slider<S: Host>(
+fn slider(
     key: &'static str,
     label: &'static str,
     value: f32,
@@ -224,14 +222,14 @@ fn slider<S: Host>(
         .cursor(Cursor::Pointer)
         .role("slider")
         .label(label)
-        .on_drag(move |s: &mut S, drag, tx| {
+        .on_drag(move |s: &mut App, drag, tx| {
             let at = (drag.x / drag.w.max(1.0)).clamp(0.0, 1.0);
             let drag = match drag.phase {
                 _ if drag.cancelled() => SliderDrag::Cancelled(at),
                 Phase::Up => SliderDrag::Dropped(at),
                 _ => SliderDrag::Over(at),
             };
-            s.act(to(drag), tx);
+            s.play_cmd(to(drag), tx);
         })
         .child(line(Color::WHITE.alpha(0.3)).pin(Some(0.0), Some(8.0), Some(0.0), None))
         .child(
@@ -250,18 +248,18 @@ fn slider<S: Host>(
 
 /// Rune presses the focused control on Space, which has to stay play and
 /// pause, so none of these takes focus.
-fn control<S: Host>(glyph: &'static Icon, help: &str, cmd: Cmd) -> El {
-    Button::<S>::icon(glyph, help)
+fn control(glyph: &'static Icon, help: &str, cmd: Cmd) -> El {
+    Button::<App>::icon(glyph, help)
         .variant(Variant::Ghost)
         .size(Size::Large)
         .round()
         .ink(Color::WHITE)
-        .on_press(move |s, tx| s.act(cmd, tx))
+        .on_press(move |s, tx| s.play_cmd(cmd, tx))
         .build()
         .focusable(false)
 }
 
-fn menu<S: Host>(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>) -> El {
+fn menu(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>) -> El {
     const MAX_H: f32 = 360.0;
     const PADDING: f32 = 14.0;
     let list = |title: &'static str, kind: TrackKind| {
@@ -269,7 +267,7 @@ fn menu<S: Host>(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>
         let on = of_kind.find(|t| t.selected).map(|t| t.id);
         let ids = choices(tracks).into_iter().filter(|(k, _)| *k == kind);
         let rows = ids.map(|(_, id)| {
-            choice::<S>(
+            choice(
                 choice_name(tracks, kind, id),
                 id == on,
                 highlighted == Some((kind, id)),
@@ -318,13 +316,7 @@ fn menu<S: Host>(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>
     panel
 }
 
-fn choice<S: Host>(
-    name: String,
-    selected: bool,
-    highlighted: bool,
-    kind: TrackKind,
-    id: Option<i64>,
-) -> El {
+fn choice(name: String, selected: bool, highlighted: bool, kind: TrackKind, id: Option<i64>) -> El {
     let th = t();
     let tick = icon(&icons::CHECK, 16.0).color(if selected {
         th.accent_hover
@@ -349,7 +341,7 @@ fn choice<S: Host>(
         .role("menuitemradio")
         .label(name.clone())
         .checked(selected)
-        .on_press(move |s: &mut S, tx: &mut Tx| s.act(Cmd::Select(kind, id), tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.play_cmd(Cmd::Select(kind, id), tx))
         .child(tick)
         .child(
             text(name)
