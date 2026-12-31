@@ -10,7 +10,7 @@ use std::path::{Component, Path};
 
 use crate::library::VIDEO_EXTENSIONS;
 
-const INSPECT: usize = 4096;
+pub(crate) const INSPECT_LEN: usize = 4096;
 const ASF_GUID: [u8; 16] = [
     0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c,
 ];
@@ -73,7 +73,7 @@ impl std::error::Error for Rejected {}
 /// mislabelled extension does not. The old atom-only QuickTime form is the one
 /// exception: it is too weak a signal unless the file is named `.mov`.
 pub fn container(head: &[u8], ext: Option<&str>) -> Result<Container, Rejected> {
-    let head = &head[..head.len().min(INSPECT)];
+    let head = &head[..head.len().min(INSPECT_LEN)];
     denylisted(head)?;
 
     if head.starts_with(b"\x1a\x45\xdf\xa3") {

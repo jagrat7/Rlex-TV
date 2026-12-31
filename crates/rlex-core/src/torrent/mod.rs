@@ -5,29 +5,68 @@
 //! reads first, so playback starts long before the download finishes.
 
 pub mod cache;
+mod storage;
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 #[cfg(test)]
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::http_api::{HttpApi, HttpApiOptions};
+use librqbit::storage::StorageFactoryExt as _;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session,
     SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 use librqbit_dualstack_sockets::{BindOpts, TcpListener};
+use tokio::io::AsyncReadExt as _;
 
-use crate::library::is_video;
+use crate::media_verify::{self, Rejected};
 use crate::store;
+
+use storage::{Layouts, VideoOnly};
+
+/// Info-hashes rejected during this process. Quick Play and later manual
+/// attempts both consult the same in-memory session set.
+static REJECTED_HASHES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub fn is_hash_rejected(hash: &str) -> bool {
+    REJECTED_HASHES
+        .lock()
+        .unwrap()
+        .contains(&hash.to_ascii_lowercase())
+}
+
+pub fn reject_hash(hash: &str) {
+    REJECTED_HASHES
+        .lock()
+        .unwrap()
+        .insert(hash.to_ascii_lowercase());
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TorrentFile {
+    pub path: PathBuf,
+    pub len: u64,
+    pub symlink: bool,
+}
+
+impl TorrentFile {
+    pub fn valid_video(&self) -> bool {
+        !self.symlink && media_verify::validate_torrent_path(&self.path).is_ok()
+    }
+}
 
 pub struct Engine {
     session: Arc<Session>,
     port: u16,
+    layouts: Arc<Layouts>,
+    storage: VideoOnly,
 }
 
 /// A torrent's state, for the downloads page.
@@ -60,6 +99,8 @@ impl Engine {
     async fn start_in(download_dir: PathBuf, session_dir: PathBuf) -> anyhow::Result<Arc<Self>> {
         std::fs::create_dir_all(&download_dir)
             .with_context(|| format!("can't create {}", download_dir.display()))?;
+        let layouts = Layouts::load(download_dir.clone(), &session_dir);
+        let storage = VideoOnly::new(layouts.clone());
         let session = Session::new_with_opts(
             download_dir,
             SessionOptions {
@@ -67,6 +108,7 @@ impl Engine {
                 persistence: Some(SessionPersistenceConfig::Json {
                     folder: Some(session_dir),
                 }),
+                default_storage_factory: Some(storage.clone().boxed()),
                 ..Default::default()
             },
         )
@@ -74,10 +116,15 @@ impl Engine {
         .context("couldn't start the torrent engine")?;
 
         let (port, _) = Self::serve(&session)?;
-        Ok(Arc::new(Self { session, port }))
+        Ok(Arc::new(Self {
+            session,
+            port,
+            layouts,
+            storage,
+        }))
     }
 
-    fn serve(session: &Arc<Session>) -> anyhow::Result<(u16, tokio::task::JoinHandle<()>)> {
+    pub(super) fn serve(session: &Arc<Session>) -> anyhow::Result<(u16, tokio::task::JoinHandle<()>)> {
         let listener = TcpListener::bind_tcp(
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             BindOpts {
@@ -106,10 +153,8 @@ impl Engine {
     }
 
     /// Adds the torrent if needed, makes sure the wanted file is downloading,
-    /// and returns a URL a player can stream it from.
-    ///
-    /// The file is `file_idx` when the source named one, else the one called
-    /// `file_name`, else the largest video.
+    /// verifies its first bytes as a video container, and returns a URL a
+    /// player can stream it from.
     pub async fn stream(
         &self,
         info_hash: &str,
@@ -118,33 +163,41 @@ impl Engine {
         trackers: &[String],
     ) -> anyhow::Result<String> {
         let info_hash = info_hash.to_lowercase();
-        let handle = match self.find(&info_hash) {
-            Some(handle) => handle,
-            None => self.add(&info_hash, file_idx, file_name, trackers).await?,
+        if is_hash_rejected(&info_hash) {
+            bail!("This torrent was rejected as unsafe earlier in this session");
+        }
+        let (handle, added) = match self.find(&info_hash) {
+            Some(handle) => (handle, false),
+            None => (self.add(&info_hash, file_idx, file_name, trackers).await?, true),
         };
         handle.wait_until_initialized().await?;
 
         let files = handle.with_metadata(|m| {
             m.file_infos
                 .iter()
-                .map(|f| (f.relative_filename.clone(), f.len))
+                .map(|f| TorrentFile {
+                    path: f.relative_filename.clone(),
+                    len: f.len,
+                    symlink: f.attrs.symlink,
+                })
                 .collect::<Vec<_>>()
         })?;
-        let index = pick_file(&files, file_idx, file_name).context("the torrent has no files")?;
-
-        let mut selected: HashSet<usize> = handle
-            .only_files()
-            .map(|only| only.into_iter().collect())
-            .unwrap_or_else(|| (0..files.len()).collect());
-        if selected.insert(index) {
-            self.session.update_only_files(&handle, &selected).await?;
-        }
+        let index = pick_file(&files, file_idx, file_name)?;
+        self.select(&handle, &files, index).await?;
         if handle.is_paused() {
             self.session.unpause(&handle).await?;
         }
 
+        if let Err(err) = verify_head(&handle, index, &files[index].path).await {
+            if err.downcast_ref::<Rejected>().is_some() {
+                reject_hash(&info_hash);
+            }
+            self.cleanup_failed_file(&handle, index, added).await;
+            return Err(err);
+        }
+
         let file_name = files[index]
-            .0
+            .path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("file-{index}"));
@@ -156,6 +209,78 @@ impl Engine {
         ))
     }
 
+    /// Selects one more file. `only_files == None` is treated as no selection,
+    /// never as every file: a legacy torrent must not start downloading its
+    /// whole contents merely because one stream was requested.
+    async fn select(
+        &self,
+        handle: &Arc<ManagedTorrent>,
+        files: &[TorrentFile],
+        index: usize,
+    ) -> anyhow::Result<()> {
+        let mut selected: HashSet<usize> = handle
+            .only_files()
+            .map(|only| only.into_iter().collect())
+            .unwrap_or_default();
+        if !selected.insert(index) {
+            return Ok(());
+        }
+        self.migrate_fragment(handle, files, index);
+        self.session.update_only_files(handle, &selected).await?;
+        self.layouts
+            .set_selected(handle.info_hash().as_string().as_str(), selected);
+        Ok(())
+    }
+
+    /// Boundary pieces may already have part of a newly selected video in its
+    /// fragment. Move that sparse file into place when the real name is free.
+    fn migrate_fragment(&self, handle: &Arc<ManagedTorrent>, files: &[TorrentFile], index: usize) {
+        let hash = handle.info_hash().as_string();
+        let Some(entry) = self.layouts.get(&hash) else { return };
+        let real = self.layouts.output(&entry).join(&files[index].path);
+        let fragment = self.layouts.fragment(&hash, index);
+        if !fragment.symlink_metadata().is_ok() || real.symlink_metadata().is_ok() {
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            if let Some(parent) = real.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&fragment, &real)?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            log::warn!("couldn't move torrent fragment into place: {err:#}");
+        }
+    }
+
+    async fn cleanup_failed_file(
+        &self,
+        handle: &Arc<ManagedTorrent>,
+        index: usize,
+        added: bool,
+    ) {
+        let hash = handle.info_hash().as_string();
+        if added {
+            if let Err(err) = self.session.delete(TorrentIdOrHash::Id(handle.id()), true).await {
+                log::warn!("couldn't delete rejected torrent: {err:#}");
+            }
+            return;
+        }
+        let mut selected: HashSet<usize> = handle
+            .only_files()
+            .map(|only| only.into_iter().collect())
+            .unwrap_or_default();
+        selected.remove(&index);
+        if let Err(err) = self.session.update_only_files(handle, &selected).await {
+            log::warn!("couldn't deselect rejected torrent file: {err:#}");
+        }
+        self.layouts.set_selected(&hash, selected);
+        if let Err(err) = self.storage.remove_file(&hash, index) {
+            log::warn!("couldn't delete rejected torrent file: {err:#}");
+        }
+    }
+
     fn find(&self, info_hash: &str) -> Option<Arc<ManagedTorrent>> {
         self.session.with_torrents(|torrents| {
             torrents
@@ -165,6 +290,9 @@ impl Engine {
         })
     }
 
+    /// Lists first even when the source supplied a file index. Paths and
+    /// attributes are validated before any download state or file is created;
+    /// the second add reuses the bytes and peers the listing already found.
     async fn add(
         &self,
         info_hash: &str,
@@ -173,43 +301,43 @@ impl Engine {
         trackers: &[String],
     ) -> anyhow::Result<Arc<ManagedTorrent>> {
         let magnet = magnet(info_hash, trackers);
-
-        // Without a file index, read the file list first so a season pack
-        // downloads only the episode being played.
-        let (add, only_files) = match file_idx {
-            Some(index) => (AddTorrent::from_url(magnet), vec![index]),
-            None => {
-                let listed = self
-                    .session
-                    .add_torrent(
-                        AddTorrent::from_url(magnet),
-                        Some(AddTorrentOptions {
-                            list_only: true,
-                            ..Default::default()
-                        }),
-                    )
-                    .await?;
-                let AddTorrentResponse::ListOnly(listed) = listed else {
-                    bail!("the engine didn't list the torrent's files");
-                };
-                let files: Vec<(PathBuf, u64)> = listed
-                    .info
-                    .iter_file_details()
-                    .map(|f| (f.filename.to_pathbuf(), f.len))
-                    .collect();
-                let index =
-                    pick_file(&files, None, file_name).context("the torrent has no files")?;
-                (AddTorrent::from_bytes(listed.torrent_bytes), vec![index])
-            }
+        let listed = self
+            .session
+            .add_torrent(
+                AddTorrent::from_url(magnet),
+                Some(AddTorrentOptions {
+                    list_only: true,
+                    ..Default::default()
+                }),
+            )
+            .await?;
+        let AddTorrentResponse::ListOnly(listed) = listed else {
+            bail!("the engine didn't list the torrent's files");
         };
+        let files: Vec<TorrentFile> = listed
+            .info
+            .iter_file_details()
+            .map(|f| TorrentFile {
+                path: f.filename.to_pathbuf(),
+                len: f.len,
+                symlink: f.attrs().symlink,
+            })
+            .collect();
+        let index = pick_file(&files, file_idx, file_name)?;
+        let hash = listed.info_hash.as_string();
+        let torrent_name = listed.info.name().map(|name| name.into_owned());
+        let layout = self.layouts.plan(&hash, torrent_name.as_deref(), &files, index);
 
         let response = self
             .session
             .add_torrent(
-                add,
+                AddTorrent::from_bytes(listed.torrent_bytes),
                 Some(AddTorrentOptions {
-                    only_files: Some(only_files),
+                    only_files: Some(vec![index]),
                     overwrite: true,
+                    sub_folder: Some(layout.sub_folder.clone()),
+                    initial_peers: Some(listed.seen_peers),
+                    trackers: Some(trackers.to_vec()),
                     ..Default::default()
                 }),
             )
@@ -275,6 +403,38 @@ impl Engine {
     }
 }
 
+/// Reads and verifies up to the first 4096 bytes. Waiting longer than 45
+/// seconds means the swarm is not supplying piece zero right now.
+async fn verify_head(
+    handle: &Arc<ManagedTorrent>,
+    index: usize,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    let read = async {
+        let mut stream = handle.clone().stream(index).await?;
+        let mut head = vec![0; media_verify::INSPECT_LEN];
+        let mut filled = 0;
+        while filled < head.len() {
+            let n = stream.read(&mut head[filled..]).await?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        head.truncate(filled);
+        anyhow::Ok(head)
+    };
+    let head = tokio::time::timeout(std::time::Duration::from_secs(45), read)
+        .await
+        .map_err(|_| anyhow!("No one is sharing this right now"))??;
+    media_verify::container(&head, ext.as_deref())?;
+    Ok(())
+}
+
 fn magnet(info_hash: &str, trackers: &[String]) -> String {
     let mut magnet = format!("magnet:?xt=urn:btih:{info_hash}");
     for tracker in trackers {
@@ -299,52 +459,83 @@ pub fn has_saved_torrents() -> bool {
         .unwrap_or(false)
 }
 
-/// `file_idx` if it exists, else the file called `file_name`, else the largest video.
-fn pick_file(
-    files: &[(PathBuf, u64)],
+/// `file_idx` only when it names a valid video, else a valid file called
+/// `file_name`, else the largest valid video. An explicit bad video path is a
+/// rejection, never a cue to fall back to another file.
+pub(super) fn pick_file(
+    files: &[TorrentFile],
     file_idx: Option<usize>,
     file_name: Option<&str>,
-) -> Option<usize> {
+) -> Result<usize, Rejected> {
+    if files.iter().any(|file| file.symlink) {
+        return Err(Rejected::Symlink);
+    }
     if let Some(index) = file_idx.filter(|&i| i < files.len()) {
-        return Some(index);
+        return media_verify::validate_torrent_path(&files[index].path).map(|()| index);
     }
     if let Some(wanted) = file_name {
         let wanted = wanted.to_lowercase();
-        let named = files.iter().position(|(path, _)| {
-            path.file_name()
-                .is_some_and(|n| n.to_string_lossy().to_lowercase() == wanted)
+        let named = files.iter().position(|file| {
+            file.valid_video()
+                && file
+                    .path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase() == wanted)
         });
-        if named.is_some() {
-            return named;
+        if let Some(named) = named {
+            return Ok(named);
         }
     }
-    let largest = |videos_only: bool| {
-        files
-            .iter()
-            .enumerate()
-            .filter(|(_, (path, _))| !videos_only || is_video(path))
-            .max_by_key(|(_, (_, len))| *len)
-            .map(|(i, _)| i)
-    };
-    largest(true).or_else(|| largest(false))
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.valid_video())
+        .max_by_key(|(_, file)| file.len)
+        .map(|(index, _)| index)
+        .ok_or(Rejected::NoVideo)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn file(path: &str, len: u64) -> TorrentFile {
+        TorrentFile {
+            path: PathBuf::from(path),
+            len,
+            symlink: false,
+        }
+    }
+
     #[test]
-    fn picks_the_right_file() {
+    fn picks_only_valid_video_files() {
         let files = vec![
-            (PathBuf::from("Show/S01E01.mkv"), 900),
-            (PathBuf::from("Show/S01E02.mkv"), 1000),
-            (PathBuf::from("Show/extras.iso"), 5000),
-            (PathBuf::from("Show/readme.nfo"), 1),
+            file("Show/S01E01.mkv", 900),
+            file("Show/S01E02.mkv", 1000),
+            file("Show/extras.iso", 5000),
+            file("Show/readme.nfo", 1),
         ];
-        assert_eq!(pick_file(&files, Some(0), None), Some(0));
-        assert_eq!(pick_file(&files, Some(9), Some("s01e01.mkv")), Some(0));
-        assert_eq!(pick_file(&files, None, None), Some(1));
-        assert_eq!(pick_file(&[], None, None), None);
+        assert_eq!(pick_file(&files, Some(0), None), Ok(0));
+        assert_eq!(pick_file(&files, Some(9), Some("s01e01.mkv")), Ok(0));
+        assert_eq!(pick_file(&files, None, None), Ok(1));
+        assert_eq!(pick_file(&[], None, None), Err(Rejected::NoVideo));
+    }
+
+    #[test]
+    fn an_explicit_non_video_or_unsafe_path_is_rejected_without_fallback() {
+        let files = vec![file("Show/S01E01.mkv", 900), file("Show/setup.exe", 5000)];
+        assert_eq!(pick_file(&files, Some(1), None), Err(Rejected::UnsafePath));
+        assert_eq!(
+            pick_file(&[file("../S01E01.mkv", 900), file("good.mkv", 1)], Some(0), None),
+            Err(Rejected::UnsafePath)
+        );
+    }
+
+    #[test]
+    fn symlink_entries_reject_the_torrent() {
+        let mut files = vec![file("Show/S01E01.mkv", 900)];
+        files[0].symlink = true;
+        assert_eq!(pick_file(&files, None, None), Err(Rejected::Symlink));
     }
 }
 

@@ -179,6 +179,7 @@ impl Cache {
                     let dir = self.root.join(&item.key);
                     fs::remove_file(dir.join("source.torrent"))?;
                     fs::remove_file(dir.join("name")).ok();
+                    fs::remove_file(dir.join("verified")).ok();
                     fs::remove_dir(dir).ok();
                     continue;
                 }
@@ -206,6 +207,39 @@ pub(super) struct Lease {
 impl Lease {
     pub(super) fn factory(&self) -> BoxStorageFactory {
         Pieces(self.cache.root.join(&self.key)).boxed()
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.cache.root.join(&self.key)
+    }
+
+    fn verified(&self) -> bool {
+        self.dir().join("verified").is_file()
+    }
+
+    fn mark_verified(&self) -> Result<()> {
+        fs::write(self.dir().join("verified"), b"")?;
+        Ok(())
+    }
+
+    /// Removes only cache-owned files after failed verification. User files
+    /// that somehow ended up in the directory are still not touched.
+    fn discard_unverified(&self) {
+        let dir = self.dir();
+        if let Ok(files) = fs::read_dir(&dir) {
+            for file in files.flatten() {
+                let path = file.path();
+                let owned = is_piece(&path)
+                    || matches!(
+                        path.file_name().and_then(|name| name.to_str()),
+                        Some("source.torrent" | "name" | "verified" | "pinned")
+                    );
+                if owned {
+                    fs::remove_file(&path).ok();
+                }
+            }
+        }
+        fs::remove_dir(dir).ok();
     }
 }
 
@@ -393,6 +427,9 @@ impl Cache {
         };
 
         let hash = hash.to_ascii_lowercase();
+        if super::is_hash_rejected(&hash) {
+            anyhow::bail!("This torrent was rejected as unsafe earlier in this session")
+        }
         let session = Session::new_with_opts(
             self.root.clone(),
             SessionOptions {
@@ -429,10 +466,14 @@ impl Cache {
         let files = list
             .info
             .iter_file_details()
-            .map(|f| (f.filename.to_pathbuf(), f.len))
+            .map(|f| super::TorrentFile {
+                path: f.filename.to_pathbuf(),
+                len: f.len,
+                symlink: f.attrs().symlink,
+            })
             .collect::<Vec<_>>();
-        let index = super::pick_file(&files, file, filename).context("The torrent has no files")?;
-        let name = files[index].0.to_string_lossy();
+        let index = super::pick_file(&files, file, filename)?;
+        let name = files[index].path.to_string_lossy();
         let key = format!("{}-{index}", list.info_hash.as_string());
         let lease = self.acquire(key, &name, &list.torrent_bytes)?;
         let factory = lease.factory();
@@ -453,6 +494,22 @@ impl Cache {
             .into_handle()
             .context("Couldn't open cached torrent")?;
         handle.wait_until_initialized().await?;
+        if !playback.lease.as_ref().is_some_and(Lease::verified) {
+            let verified = super::verify_head(&handle, index, &files[index].path).await;
+            if let Err(err) = verified {
+                if err.downcast_ref::<crate::media_verify::Rejected>().is_some() {
+                    super::reject_hash(&hash);
+                }
+                if let Some(lease) = playback.lease.take() {
+                    lease.discard_unverified();
+                    drop(lease);
+                }
+                return Err(err);
+            }
+            if let Some(lease) = &playback.lease {
+                lease.mark_verified()?;
+            }
+        }
         let (port, server) = super::Engine::serve(&session)?;
         playback.server = Some(server);
         // Retire older inactive entries as the current stream grows.
@@ -466,7 +523,7 @@ impl Cache {
             }
         }));
         let leaf = files[index]
-            .0
+            .path
             .file_name()
             .context("Missing torrent filename")?
             .to_string_lossy();
@@ -600,6 +657,7 @@ mod tests {
         drop(cache);
         fs::remove_file(source)?;
         assert!(!storage.dir.join("0.piece").exists());
+        fs::write(root.join(&key).join("verified"), b"")?;
         let cache = Cache::new(root, N as u64);
         let (url, _playback) = tokio::time::timeout(
             Duration::from_secs(5),

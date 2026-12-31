@@ -472,7 +472,11 @@ impl Core {
                 match result {
                     Ok(streams) => {
                         for stream in streams {
-                            if seen.insert(stream.dedupe_key()) {
+                            let rejected = stream
+                                .info_hash
+                                .as_deref()
+                                .is_some_and(crate::torrent::is_hash_rejected);
+                            if !rejected && seen.insert(stream.dedupe_key()) {
                                 out.streams.push(FoundStream {
                                     source: addon.name().to_string(),
                                     stream,
