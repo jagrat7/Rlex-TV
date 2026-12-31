@@ -29,6 +29,9 @@ use rlex_player::{Player, Status, Track, TrackKind};
 const CONTROLS_LINGER_SECS: f64 = 3.0;
 const SAVE_EVERY_SECS: f64 = 5.0;
 const SKIP_SECS: f64 = 10.0;
+const DRAG_SEEK_EVERY_SECS: f64 = 0.1;
+const DRAG_SEEK_STEP: f32 = 0.005;
+const SPINNER_DELAY_SECS: f64 = 0.2;
 const LARGE_ICON_INSET: f32 = 12.0;
 
 #[derive(Clone)]
@@ -36,6 +39,7 @@ pub struct Screen {
     pub(crate) player: Arc<Player>,
     pub(crate) cache_pin: Option<(String, bool)>,
     item: PlayItem,
+    is_local: bool,
     status: Status,
     /// The tracks last matched against what the user chose before.
     matched: Vec<Track>,
@@ -44,7 +48,11 @@ pub struct Screen {
     menu: bool,
     menu_at: Option<usize>,
     drag_seek: Option<f32>,
+    drag_from: Option<f32>,
+    drag_sent: Option<(f32, f64)>,
     landing: Option<Landing>,
+    loading_since: Option<f64>,
+    show_loading: bool,
     full: bool,
     opening: Option<Opening>,
     focused: bool,
@@ -57,6 +65,7 @@ pub struct Screen {
 #[derive(Clone, Copy)]
 struct Landing {
     at: f32,
+    serial: u64,
     until: Option<f64>,
 }
 
@@ -72,6 +81,23 @@ struct Opening {
 impl Screen {
     fn highlighted(&self) -> Option<(TrackKind, Option<i64>)> {
         choices(&self.status.tracks).get(self.menu_at?).copied()
+    }
+
+    fn seek_fraction(&self) -> f32 {
+        let played = if self.status.duration > 0.0 {
+            (self.status.position / self.status.duration) as f32
+        } else {
+            0.0
+        };
+        self.drag_seek
+            .or(self.landing.map(|landing| landing.at))
+            .unwrap_or(played)
+            .clamp(0.0, 1.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn landing_serial(&self) -> Option<u64> {
+        self.landing.map(|landing| landing.serial)
     }
 
     /// Switches to the tracks the user chose before, each time the video lists
@@ -197,8 +223,10 @@ impl App {
     pub fn show_player(&mut self, player: Player, item: PlayItem, tx: &mut Tx) {
         let status = player.status();
         player.raise_subtitles(true);
+        let is_local = player.is_local();
         self.player = Some(Screen {
             saved: status.position,
+            is_local,
             player: Arc::new(player),
             cache_pin: None,
             item,
@@ -209,7 +237,11 @@ impl App {
             menu: false,
             menu_at: None,
             drag_seek: None,
+            drag_from: None,
+            drag_sent: None,
             landing: None,
+            loading_since: None,
+            show_loading: false,
             full: false,
             opening: None,
             focused: true,
@@ -223,9 +255,11 @@ impl App {
         let Some(screen) = &mut self.player else {
             return;
         };
-        let was_loading = screen.status.loading;
         screen.status = screen.player.status();
-        if was_loading && !screen.status.loading {
+        if screen
+            .landing
+            .is_some_and(|landing| screen.status.settled >= landing.serial)
+        {
             screen.landing = None;
         }
         self.sound = (screen.status.volume, screen.status.muted);
@@ -244,13 +278,13 @@ impl App {
         self.sync_player();
     }
 
-    fn play_cmd(&mut self, cmd: Cmd, tx: &mut Tx) {
+    pub(crate) fn play_cmd(&mut self, cmd: Cmd, tx: &mut Tx) {
         let Some(screen) = &mut self.player else {
             return;
         };
         screen.hide_at = None;
         let shown = std::mem::replace(&mut screen.controls, true);
-        let player = &screen.player;
+        let player = screen.player.clone();
         if !shown {
             player.raise_subtitles(true);
         }
@@ -266,12 +300,63 @@ impl App {
             Cmd::Moved => {}
             Cmd::Toggle if screen.menu => screen.menu = false,
             Cmd::Toggle => player.toggle_pause(),
-            Cmd::Skip(seconds) => player.seek_by(seconds),
-            Cmd::DragSeek(at) => screen.drag_seek = at,
+            Cmd::Skip(seconds) => {
+                player.seek_by(seconds);
+            }
+            Cmd::DragSeek(Some(at)) => {
+                if screen.drag_seek.is_none() {
+                    screen.drag_from = Some(screen.seek_fraction());
+                    screen.drag_sent = None;
+                }
+                screen.drag_seek = Some(at);
+                if screen.is_local {
+                    let now = tx.clock();
+                    let send = match screen.drag_sent {
+                        None => screen
+                            .drag_from
+                            .is_some_and(|from| (at - from).abs() >= DRAG_SEEK_STEP),
+                        Some((last, sent_at)) => {
+                            now - sent_at >= DRAG_SEEK_EVERY_SECS
+                                && (at - last).abs() >= DRAG_SEEK_STEP
+                        }
+                    };
+                    if send {
+                        player.seek_to_keyframes(f64::from(at) * screen.status.duration);
+                        screen.drag_sent = Some((at, now));
+                    }
+                }
+            }
+            Cmd::DragSeek(None) => {
+                screen.drag_seek = None;
+                screen.drag_sent = None;
+                if let Some(from) = screen.drag_from.take().filter(|_| screen.is_local) {
+                    let seconds = f64::from(from) * screen.status.duration;
+                    if let Some(serial) = player.seek_to(seconds) {
+                        screen.landing = Some(Landing {
+                            at: from,
+                            serial,
+                            until: None,
+                        });
+                    }
+                }
+            }
             Cmd::SeekTo(at) => {
                 screen.drag_seek = None;
-                screen.landing = Some(Landing { at, until: None });
-                player.seek_to(f64::from(at) * screen.status.duration);
+                screen.drag_from = None;
+                screen.drag_sent = None;
+                let seconds = f64::from(at) * screen.status.duration;
+                let serial = if screen.is_local {
+                    player.seek_to(seconds)
+                } else {
+                    player.seek_to_keyframes(seconds)
+                };
+                if let Some(serial) = serial {
+                    screen.landing = Some(Landing {
+                        at,
+                        serial,
+                        until: None,
+                    });
+                }
             }
             Cmd::Volume(volume) => {
                 screen.status.volume = volume.clamp(0.0, 100.0);
@@ -458,11 +543,34 @@ impl App {
             return false;
         };
         if let Some(landing) = &mut screen.landing {
+            if screen.status.settled >= landing.serial {
+                screen.landing = None;
+                self.sync_player();
+                return true;
+            }
             let left = *landing.until.get_or_insert(clock + 1.0) - clock;
             if left > 0.0 {
                 tx.wake_after(Duration::from_secs_f64(left));
             } else if !screen.status.loading {
                 screen.landing = None;
+                self.sync_player();
+                return true;
+            }
+        }
+        if screen.status.loading {
+            let since = *screen.loading_since.get_or_insert(clock);
+            let left = SPINNER_DELAY_SECS - (clock - since);
+            if left > 0.0 {
+                tx.wake_after(Duration::from_secs_f64(left));
+            } else if !screen.show_loading {
+                screen.show_loading = true;
+                self.sync_player();
+                return true;
+            }
+        } else {
+            screen.loading_since = None;
+            if screen.show_loading {
+                screen.show_loading = false;
                 self.sync_player();
                 return true;
             }

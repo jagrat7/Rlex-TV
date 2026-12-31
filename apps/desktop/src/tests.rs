@@ -459,7 +459,13 @@ fn controls_go_when_the_mouse_rests_and_stay_while_paused() {
 fn the_mouse_seeks_pauses_and_picks_tracks() {
     let mut rt = playing();
     press(&mut rt, "seek");
-    assert_eq!(sent(&rt), ["seek 300.00 absolute+exact"]);
+    assert_eq!(
+        sent(&rt),
+        [
+            "seek 300.00 absolute+keyframes",
+            "seek 300.00 absolute+exact"
+        ]
+    );
     press(&mut rt, "Mute (M)");
     assert_eq!(sent(&rt), ["set mute yes"]);
     key(&mut rt, Key::Text(" ".into()));

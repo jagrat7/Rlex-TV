@@ -473,6 +473,11 @@ impl Player {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn silent(status: Status) -> Self {
+        Self::silent_as(status, true)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn silent_as(status: Status, local: bool) -> Self {
         Self(
             Arc::new(Shared {
                 pictures: Arc::default(),
@@ -484,7 +489,7 @@ impl Player {
                 changed: Box::new(|| {}),
                 sent: Mutex::default(),
             }),
-            true,
+            local,
         )
     }
 

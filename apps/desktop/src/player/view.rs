@@ -45,7 +45,7 @@ pub fn view<S: Host>(p: &Screen, cx: &mut Cx<S>) -> El {
                 })
                 .on_double_press(|s: &mut S, tx: &mut Tx| s.act(Cmd::FullScreen, tx)),
         );
-    if p.status.loading {
+    if p.show_loading {
         root = root.child(
             cover()
                 .key("loading")
@@ -192,10 +192,7 @@ fn seek_bar<S: Host>(p: &Screen) -> El {
     if duration <= 0.0 {
         return bar.child(clock(position));
     }
-    let at = p
-        .drag_seek
-        .or(p.landing.map(|l| l.at))
-        .unwrap_or((position / duration) as f32);
+    let at = p.seek_fraction();
     bar.child(clock(f64::from(at) * duration))
         .child(
             slider::<S>("seek", "Seek", at, |drag| match drag {
