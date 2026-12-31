@@ -100,8 +100,10 @@ impl Search {
         true
     }
 
-    /// Shows `rows` as the answer to `query`, for scenes.
+    /// Shows `rows` as the answer to `query`, for scenes, in place of any
+    /// search under way.
     pub fn show(&mut self, query: &str, rows: anyhow::Result<Vec<CatalogRow>>) {
+        self.latest.cancel();
         self.edit.replace_text(query);
         self.show_answer(query.to_string(), rows);
     }
