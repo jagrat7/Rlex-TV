@@ -149,14 +149,22 @@ impl WatchState {
         moves: impl IntoIterator<Item = (String, PlayItem)>,
         still_used: &std::collections::HashSet<String>,
     ) -> bool {
-        let mut changed = false;
-        for (old, item) in moves {
-            if old == item.video_id {
-                continue;
+        // All taken first: one file's new place can be another's old one.
+        let moves: Vec<(String, WatchEntry, PlayItem)> = moves
+            .into_iter()
+            .filter(|(old, item)| *old != item.video_id)
+            .filter_map(|(old, item)| {
+                let source = self.entries.get(&old)?.clone();
+                Some((old, source, item))
+            })
+            .collect();
+        for (old, ..) in &moves {
+            if !still_used.contains(old) {
+                self.entries.remove(old);
             }
-            let Some(source) = self.entries.get(&old).cloned() else {
-                continue;
-            };
+        }
+        let changed = !moves.is_empty();
+        for (_, source, item) in moves {
             if let Some(destination) = self.entries.get_mut(&item.video_id) {
                 if source.updated > destination.updated {
                     destination.position = source.position;
@@ -165,19 +173,17 @@ impl WatchState {
                 destination.watched |= source.watched;
                 destination.updated = destination.updated.max(source.updated);
             } else {
-                let mut moved = source.clone();
-                moved.meta_id = item.meta_id;
-                moved.kind = item.kind;
-                moved.name = item.name;
-                moved.poster = item.poster;
-                moved.video_id = item.video_id.clone();
-                moved.episode_label = item.episode_label;
+                let moved = WatchEntry {
+                    meta_id: item.meta_id,
+                    kind: item.kind,
+                    name: item.name,
+                    poster: item.poster,
+                    video_id: item.video_id.clone(),
+                    episode_label: item.episode_label,
+                    ..source
+                };
                 self.entries.insert(item.video_id, moved);
             }
-            if !still_used.contains(&old) {
-                self.entries.remove(&old);
-            }
-            changed = true;
         }
         changed
     }
@@ -281,5 +287,17 @@ mod tests {
         assert!(state.move_progress([("local:show:1:1".into(), new)], &still));
         assert!(state.get("tt1:1:1").is_some());
         assert!(state.get("local:show:1:1").is_some());
+    }
+
+    #[test]
+    fn two_videos_that_swap_places_keep_their_own_progress() {
+        let mut state = WatchState::default();
+        state.record(&episode(1), 100.0, 1000.0);
+        state.record(&episode(2), 200.0, 1000.0);
+        let id = |n| episode(n).video_id;
+        let still = std::collections::HashSet::new();
+        assert!(state.move_progress([(id(1), episode(2)), (id(2), episode(1))], &still));
+        assert_eq!(state.resume_position(&id(1)), Some(200.0));
+        assert_eq!(state.resume_position(&id(2)), Some(100.0));
     }
 }
