@@ -3,8 +3,9 @@
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anyhow::Context as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +62,7 @@ pub fn now() -> u64 {
 /// exist yet. An unreadable file is moved aside rather than overwritten later.
 pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     let path = data_dir().join(name);
-    match std::fs::read(&path) {
+    match patiently(is_busy, || std::fs::read(&path)) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
             let backup = path.with_extension(format!("broken-{}", now()));
             log::warn!(
@@ -104,10 +105,41 @@ pub fn save<T: Serialize>(name: &str, value: &T) -> anyhow::Result<()> {
     }
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    write_private(&tmp, &bytes)?;
-    std::fs::rename(&tmp, dir.join(name))?;
-    Ok(())
+    replace(&dir.join(name), &bytes).with_context(|| format!("can't write {name}"))
+}
+
+/// Puts `bytes` where `path` is, all at once.
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_added_extension("tmp");
+    patiently(is_busy, || write_private(&tmp, bytes))?;
+    patiently(is_busy, || std::fs::rename(&tmp, path))
+}
+
+/// How long to wait before each new try, in milliseconds: a third of a second
+/// in all, as the UI waits for it.
+const TRY_AGAIN: [u64; 5] = [10, 20, 40, 80, 150];
+
+/// Tries again while something else has the file open. On Windows a virus
+/// scanner, the search indexer or a sync client opens a file the moment it's
+/// written, and until it lets go nobody can replace it.
+fn patiently<T>(
+    busy: impl Fn(&std::io::Error) -> bool,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    for wait in TRY_AGAIN {
+        match attempt() {
+            Err(err) if busy(&err) => std::thread::sleep(Duration::from_millis(wait)),
+            result => return result,
+        }
+    }
+    attempt()
+}
+
+/// Whether a file can't be used only because something else is using it.
+fn is_busy(err: &std::io::Error) -> bool {
+    // Access denied, a sharing violation, a lock violation, and a section of
+    // the file mapped into memory.
+    cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224))
 }
 
 /// Only the user may read these files: some hold keys to other computers.
@@ -117,4 +149,65 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?.write_all(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_a_file_something_else_has_open() {
+        let busy = |err: &std::io::Error| err.kind() == ErrorKind::PermissionDenied;
+        let mut left = 3;
+        let saved = patiently(busy, || match left {
+            0 => Ok("saved"),
+            _ => {
+                left -= 1;
+                Err(ErrorKind::PermissionDenied.into())
+            }
+        });
+        assert_eq!(saved.unwrap(), "saved");
+
+        // Not forever, and not at all for anything else.
+        let mut tries = 0;
+        let mut fail = |kind: ErrorKind| {
+            tries = 0;
+            let result: std::io::Result<()> = patiently(busy, || {
+                tries += 1;
+                Err(kind.into())
+            });
+            (result.unwrap_err().kind(), tries)
+        };
+        assert_eq!(
+            fail(ErrorKind::PermissionDenied),
+            (ErrorKind::PermissionDenied, TRY_AGAIN.len() + 1)
+        );
+        assert_eq!(fail(ErrorKind::NotFound), (ErrorKind::NotFound, 1));
+    }
+
+    #[test]
+    fn replaces_what_was_saved_before() {
+        let dir = std::env::temp_dir().join(format!("rlex-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("matches.json");
+        replace(&path, b"one").unwrap();
+
+        // As a virus scanner would, for a moment, sharing it with nobody.
+        #[cfg(windows)]
+        let scanner = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let mut options = std::fs::OpenOptions::new();
+            let open = options.read(true).share_mode(0).open(&path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                drop(open);
+            })
+        };
+        replace(&path, b"two").unwrap();
+        #[cfg(windows)]
+        scanner.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
