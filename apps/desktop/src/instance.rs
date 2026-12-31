@@ -42,29 +42,27 @@ pub fn claim(dir: &Path, activation: &str) -> anyhow::Result<Claim> {
         .create(true)
         .truncate(false)
         .open(dir.join(LOCK_FILE))?;
-    match lock.try_lock() {
-        Ok(()) => {
-            let others = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-            let port = others.local_addr()?.port();
-            std::fs::write(dir.join(PORT_FILE), port.to_string())?;
-            Ok(Claim::Ours(Instance {
-                others,
-                _lock: lock,
-            }))
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(err)) => return Err(err.into()),
         }
-        Err(TryLockError::WouldBlock) => {
-            let deadline = Instant::now() + ANSWER_WITHIN;
-            let mut answered = false;
-            while !answered && Instant::now() < deadline {
-                answered = ask_to_open(dir, activation).is_ok();
-                if !answered {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-            Ok(Claim::Taken { answered })
+        let answered = ask_to_open(dir, activation).is_ok();
+        if answered || Instant::now() >= deadline {
+            return Ok(Claim::Taken { answered });
         }
-        Err(TryLockError::Error(err)) => Err(err.into()),
+        // It may be on its way out, which takes a moment with a video playing.
+        std::thread::sleep(Duration::from_millis(100));
     }
+    let others = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = others.local_addr()?.port();
+    std::fs::write(dir.join(PORT_FILE), port.to_string())?;
+    Ok(Claim::Ours(Instance {
+        others,
+        _lock: lock,
+    }))
 }
 
 fn ask_to_open(dir: &Path, activation: &str) -> anyhow::Result<()> {
@@ -139,6 +137,24 @@ mod tests {
         drop(first);
         assert!(matches!(claim(&dir, "").unwrap(), Claim::Ours(_)));
         drop(other);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_launch_takes_over_from_one_thats_quitting() {
+        let dir = std::env::temp_dir().join(format!("rlex-instance-{:x}", rand::random::<u64>()));
+        let Claim::Ours(quitting) = claim(&dir, "").unwrap() else {
+            panic!("a new folder is free");
+        };
+        // It stopped answering, and lets go of the folder a little later.
+        let Instance { others, _lock } = quitting;
+        drop(others);
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(_lock);
+        });
+        assert!(matches!(claim(&dir, "").unwrap(), Claim::Ours(_)));
+        gone.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
