@@ -147,8 +147,8 @@ jobs:
             Cargo.toml
             Cargo.lock
 
-  windows:
-    name: Test and build for Windows
+  windows-test:
+    name: Test on Windows
     needs: plan
     if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
@@ -159,6 +159,11 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: release-manifest
+
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -177,23 +182,55 @@ jobs:
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
 
-      # --release shares its compiled dependencies with the build below.
       - name: Test
         shell: bash
-        run: cargo test --workspace --release --locked
+        run: cargo test --workspace --profile ci --locked
 
       - name: Check Windows code with Clippy
-        run: cargo clippy --workspace --release --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --profile ci --locked --all-targets -- -D warnings
 
       - name: Test playback with libmpv
         shell: bash
         run: |
-          # Rlex loads libmpv from the folder its exe is in, and Cargo picks the test exe's.
-          exe=$(cargo test -p rlex-player --release --locked --no-run --message-format=json |
-            jq -r 'select(.profile.test == true).executable' | tr -d '\r')
-          cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
-          cargo test -p rlex-player --release --locked windows::launch::decoder -- --ignored --nocapture
-          cargo test -p rlex-player --release --locked tests::live_tests -- --ignored
+          # Reuse the exact test binary already built by --workspace so Cargo does not recompile.
+          exe=$(cygpath "$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
+            jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable' | tr -d '\r')")
+          cp libmpv/libmpv-2.dll "$(dirname "$exe")/"
+          "$exe" windows::launch::decoder --ignored --nocapture
+          "$exe" tests::live_tests --ignored
+
+  windows:
+    name: Build for Windows
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - if: needs.plan.outputs.stamp == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Get libmpv
+        shell: bash
+        env:
+          TAG: "20261123"
+          FILE: mpv-dev-x86_64-20261123-git-b0841e8c4d.7z
+          SHA256: 437191bc801cd6f9f87c24e79a7f4afd117d07f609d196184a031634bcc1dcd3
+        run: |
+          curl -fsSLo libmpv.7z "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/$TAG/$FILE"
+          echo "$SHA256 *libmpv.7z" | sha256sum --check
+          7z e libmpv.7z -olibmpv libmpv-2.dll
 
       - name: Build
         shell: bash
@@ -242,13 +279,13 @@ jobs:
           path: installer-evidence
           if-no-files-found: ignore
 
-  linux:
-    name: Test and build for Linux
+  linux-test:
+    name: Test on Linux
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    # Rlex runs on this Ubuntu's glibc (2.39) and newer, so an older runner reaches further.
-    # This is the oldest that has libmpv.so.2.
     runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v5
 
@@ -264,14 +301,16 @@ jobs:
       - name: Get the libraries Rlex builds and plays with
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap
+          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap lld
 
       - name: Check workspace guardrails
         run: ./scripts/guardrails.sh
 
-      # --release shares its compiled dependencies with the build below.
       - name: Test
-        run: cargo test --workspace --release --locked
+        run: cargo test --workspace --profile ci --locked
+
+      - name: Check Linux code with Clippy
+        run: cargo clippy --workspace --profile ci --locked --all-targets -- -D warnings
 
       - name: Test playback with libmpv
         run: |
@@ -285,8 +324,37 @@ jobs:
           }
           PROFILE
           fi
-          cargo test -p rlex-player --release --locked linux::tests::decoder -- --ignored
-          cargo test -p rlex-player --release --locked tests::live_tests -- --ignored
+          # Reuse the exact test binary already built by --workspace so Cargo does not recompile.
+          exe=$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
+            jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable')
+          "$exe" linux::tests::decoder --ignored
+          "$exe" tests::live_tests --ignored
+
+  linux:
+    name: Build for Linux
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    # Rlex runs on this Ubuntu's glibc (2.39) and newer, so an older runner reaches further.
+    # This is the oldest that has libmpv.so.2.
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v5
+
+      - if: needs.plan.outputs.stamp == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Get the libraries Rlex builds with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libxkbcommon-dev libwayland-dev lld
 
       - name: Build
         env:
@@ -332,7 +400,7 @@ jobs:
 
   release:
     name: Publish
-    needs: [plan, windows, linux, macos]
+    needs: [plan, windows-test, windows, linux-test, linux, macos]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:

@@ -99,15 +99,31 @@ opt-level = 2
 
 [profile.release]
 strip = "symbols"
-lto = "fat"
-codegen-units = 1
-incremental = false
-
-# Near-release runtime speed without fat LTO's memory and build time.
-[profile.release-thin]
-inherits = "release"
 lto = "thin"
 codegen-units = 16
+incremental = false
+
+# Alias kept for local scripts/muscle memory.
+[profile.release-thin]
+inherits = "release"
+
+# Fast zero-LTO, zero-debuginfo profile for CI test and clippy jobs.
+[profile.ci]
+inherits = "dev"
+debug = 0
+codegen-units = 64
+incremental = false
+
+[profile.ci.package.rune]
+opt-level = 1
+[profile.ci.package.rune-paint]
+opt-level = 1
+[profile.ci.package.rune-text]
+opt-level = 1
+[profile.ci.package.rune-image]
+opt-level = 1
+[profile.ci.package.image]
+opt-level = 1
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
