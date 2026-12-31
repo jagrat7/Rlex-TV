@@ -231,8 +231,11 @@ impl App {
                                 && (at - last).abs() >= DRAG_SEEK_STEP
                         }
                     };
-                    if send {
-                        player.seek_to_keyframes(f64::from(at) * screen.status.duration);
+                    if send
+                        && player
+                            .seek_to_keyframes(f64::from(at) * screen.status.duration)
+                            .is_some()
+                    {
                         screen.drag_sent = Some((at, now));
                     }
                 }

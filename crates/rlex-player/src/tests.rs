@@ -84,6 +84,12 @@ mod live_tests {
 
         player.toggle_pause();
         wait(&player, "the pause", |s| s.paused);
+        let serial = player
+            .seek_to_keyframes(6.0)
+            .expect("the keyframe seek was accepted");
+        wait(&player, "the keyframe seek", |s| {
+            !s.loading && s.settled >= serial
+        });
         let serial = player.seek_to(8.0).expect("the seek was accepted");
         wait(&player, "the seek", |s| {
             !s.loading && s.settled >= serial && (s.position - 8.0).abs() < 0.2
