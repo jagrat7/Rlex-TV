@@ -408,8 +408,12 @@ pub(super) struct Storage {
 impl Storage {
     fn target(&self, index: usize) -> Result<Target> {
         let entry = self.entries.get(index).context("invalid torrent file")?;
-        let valid = entry.lock().unwrap().valid;
-        Ok(if valid && self.layout.selected.read().unwrap().contains(&index) {
+        let open = entry.lock().unwrap();
+        // A path that existed before this torrent touched it is someone's
+        // file, not partial torrent data. Keep using the fragment rather than
+        // overwriting it, even when the file is selected later.
+        let real_is_safe = open.touched_real || !open.real.symlink_metadata().is_ok();
+        Ok(if open.valid && real_is_safe && self.layout.selected.read().unwrap().contains(&index) {
             Target::Real
         } else {
             Target::Fragment
@@ -436,12 +440,9 @@ impl TorrentStorage for Storage {
         fs::create_dir_all(&self.output)?;
         let selected = self.layout.selected.read().unwrap().clone();
         for (index, entry) in self.entries.iter().enumerate() {
-            if !selected.contains(&index) {
-                continue;
-            }
-            let mut open = entry.lock().unwrap();
-            if open.valid {
-                open.handle(Target::Real, true)?;
+            let valid = entry.lock().unwrap().valid;
+            if selected.contains(&index) && valid {
+                self.with_file(index, true, |_| Ok(()))?;
             }
         }
         Ok(())
@@ -506,6 +507,36 @@ mod tests {
         assert_eq!(safe_component("CON"), "_CON");
         assert_eq!(safe_component("name...  "), "name");
         assert_eq!(safe_component(" \u{202e} "), "-");
+    }
+
+    #[test]
+    fn an_existing_unrelated_file_is_never_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("downloads");
+        fs::create_dir_all(&output).unwrap();
+        let real = output.join("film.mkv");
+        fs::write(&real, b"mine").unwrap();
+        let entry = Arc::new(LayoutEntry {
+            sub_folder: String::new(),
+            selected: RwLock::new(HashSet::from([0])),
+        });
+        let open_entry = Arc::new(Mutex::new(OpenEntry {
+            real: real.clone(),
+            fragment: tmp.path().join("fragment.part"),
+            valid: true,
+            touched_real: false,
+            real_file: None,
+            fragment_file: None,
+        }));
+        let storage = Storage {
+            open: RwLock::new(true),
+            output,
+            entries: Arc::new(vec![open_entry]),
+            layout: entry,
+        };
+        storage.pwrite_all(0, 0, b"torrent").unwrap();
+        assert_eq!(fs::read(&real).unwrap(), b"mine");
+        assert_eq!(fs::read(tmp.path().join("fragment.part")).unwrap(), b"torrent");
     }
 
     #[test]

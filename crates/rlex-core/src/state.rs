@@ -15,6 +15,7 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared, join_all};
 
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
+use crate::episode_ratings::EpisodeRatingsState;
 use crate::library::{Library, LibraryTitle, LocalFile, MATCHES_FILE};
 use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
 use crate::sharing::{Computer, Sharing};
@@ -86,6 +87,7 @@ pub struct Core {
     pub client: addons::Client,
     engine_start: Option<EngineStart>,
     ratings: RatingsState,
+    pub(crate) episode_ratings: EpisodeRatingsState,
 }
 
 impl Core {
@@ -105,6 +107,7 @@ impl Core {
             client: addons::Client::new(),
             engine_start: None,
             ratings: RatingsState::new(),
+            episode_ratings: EpisodeRatingsState::new(),
         }
     }
 
@@ -127,6 +130,7 @@ impl Core {
                 in_flight: HashSet::new(),
                 key_error: None,
             },
+            episode_ratings: EpisodeRatingsState::empty(),
         }
     }
 
@@ -673,6 +677,10 @@ impl Core {
         self.ratings.in_flight.clear();
         self.ratings.cache.drop_incomplete();
         self.ratings.cache.save();
+        // A new key can promote a Cinemeta fallback to OMDb on the next view.
+        self.episode_ratings.cache.entries.clear();
+        self.episode_ratings.cache.save();
+        self.episode_ratings.in_flight.clear();
         self.save_settings()
     }
 
@@ -715,7 +723,7 @@ impl Core {
         }
     }
 
-    fn own_omdb_key(&self) -> Option<String> {
+    pub(crate) fn own_omdb_key(&self) -> Option<String> {
         self.settings
             .omdb_api_key
             .as_deref()

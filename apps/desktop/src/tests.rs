@@ -246,6 +246,7 @@ fn continue_watching_uses_independent_movie_and_show_preferences() {
             thumbnail: None,
             overview: None,
             description: None,
+            rating: None,
         };
         s.core
             .watch
