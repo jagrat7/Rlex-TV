@@ -10,7 +10,7 @@ a sheet over the page. Typing anywhere searches.
 - `browse-details` shows a title's scores, story, cast and similar titles.
 - `browse-cast` shows who plays whom, with portraits, and searches for a person when pressed.
 - `browse-episodes` lists a series by season and marks which episode is next.
-- `search-results` finds movies and series by name.
+- `search-results` finds movies and series by name, in a grid per catalog that fills the window.
 - `search-empty` says so when nothing matches.
 - `search-leave` returns to the page the user came from.
 
@@ -43,6 +43,8 @@ Preconditions: the baseline.
   The strip is under the episodes. `$R click "Aaron Paul, Jesse Pinkman"` searches for *Aaron Paul*;
   `$R key Escape` returns to the show. With the keyboard, the strip is one Tab stop: Left and Right
   move along it, Home and End go to its ends, and Return or Space searches.
+- **Top bar.** On Home, `$R scroll 940` puts posters under the bar. `$R click "My Library"` goes to
+  the library, and nothing under the bar lights up or opens.
 - **Search again.** `$R key ctrl+f`, `$R type "zzqqxx"`, `$R wait "No results"`.
 - **Leave.** `$R key Escape`. Home is back: `$R tree "Popular movies"`.
 

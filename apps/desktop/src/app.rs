@@ -22,7 +22,7 @@ pub use crate::shell::images::Images;
 pub use crate::shell::strip::Strips;
 pub use crate::shell::toast::Toasts;
 pub use crate::shell::{
-    dev, format, icons, images, poster, scroll, strip, theme, toast, topbar, widgets,
+    dev, format, grid, icons, images, poster, scroll, strip, theme, toast, topbar, widgets,
 };
 pub use rlex_core::addons::Meta;
 

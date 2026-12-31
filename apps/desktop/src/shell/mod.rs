@@ -3,6 +3,7 @@
 pub mod bg;
 pub mod dev;
 pub mod format;
+pub mod grid;
 pub mod icons;
 pub mod images;
 pub mod poster;
