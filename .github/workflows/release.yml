@@ -5,8 +5,9 @@
 #   - Run this workflow (Actions → Release → Run workflow) and pick patch, minor or
 #     major, or type an exact version. It writes the version into Cargo.toml and Cargo.lock,
 #     builds and tests, commits "Release vX" to main, then tags that commit and publishes.
-#   - Push a new version in Cargo.toml to main. Pushes that touch Cargo.toml without a new
-#     version (adding a dependency, say) skip, because the version's tag already exists.
+#   - Push a new version in Cargo.toml to main. Pushes that touch Cargo.toml or Cargo.lock
+#     without a new version build and test but publish nothing: only runs on main can fill the
+#     caches that releases and new pull requests start from.
 #
 # A version with a suffix (0.3.0-beta.1) or the "pre-release" box makes a pre-release;
 # anything else is a full release and becomes /releases/latest.
@@ -18,7 +19,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml]
+    paths: [Cargo.toml, Cargo.lock]
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -46,13 +47,19 @@ on:
         type: boolean
         default: false
 
-# One release at a time; pull request runs replace their own older runs.
+# Pull request runs replace their own older runs. A release started by hand doesn't wait for
+# a push that's only filling caches; the publish job takes one release at a time.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  group: ${{ github.event_name == 'pull_request' && github.ref || format('release-{0}', github.event_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+
+env:
+  # rust-cache's key doesn't cover Cargo.toml's [profile] tables. Change this with them, or
+  # every run restores dependencies built for the old profile and compiles them all again.
+  CACHE_PREFIX: v2-fast
 
 jobs:
   plan:
@@ -60,7 +67,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      build: ${{ steps.plan.outputs.build }}
       stamp: ${{ steps.plan.outputs.stamp }}
       release: ${{ steps.plan.outputs.release }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
@@ -80,7 +86,7 @@ jobs:
           current=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           tag_exists() { git ls-remote --exit-code --tags origin "refs/tags/v$1" >/dev/null; }
 
-          build=true stamp=false release=false
+          stamp=false release=false
           case $EVENT in
             pull_request)
               version=$current
@@ -88,8 +94,7 @@ jobs:
             push)
               version=$current
               if tag_exists "$version"; then
-                build=false
-                echo "Cargo.toml changed, but v$version is already released. Nothing to do." >> "$GITHUB_STEP_SUMMARY"
+                echo "v$version is already released: builds and fills the caches without publishing." >> "$GITHUB_STEP_SUMMARY"
               else
                 release=true
               fi
@@ -119,7 +124,6 @@ jobs:
 
           {
             echo "version=$version"
-            echo "build=$build"
             echo "stamp=$stamp"
             echo "release=$release"
             echo "prerelease=$prerelease"
@@ -150,7 +154,6 @@ jobs:
   windows-test:
     name: Test on Windows
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
@@ -174,7 +177,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-fast
+          prefix-key: ${{ env.CACHE_PREFIX }}
 
       # What plays the videos: an LGPL build, from the Flutter player media-kit's releases.
       # To update it, change the version and take the hash from the release's page.
@@ -209,7 +212,6 @@ jobs:
   windows:
     name: Build for Windows
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
@@ -233,7 +235,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-fast
+          prefix-key: ${{ env.CACHE_PREFIX }}
 
       - name: Get libmpv
         shell: bash
@@ -271,9 +273,11 @@ jobs:
         run: |
           iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           files=$(cygpath -aw libmpv)
-          "$iscc" /Qp "/DVersion=$VERSION" "/DFiles=$files" "/O$(cygpath -aw dist)" 'assets\windows\rlex.iss'
           # The same Rlex as an earlier version, to test upgrading from.
-          "$iscc" /Qp /DVersion=0.0.1 "/DFiles=$files" "/O$(cygpath -aw older)" 'assets\windows\rlex.iss'
+          "$iscc" /Qp /DVersion=0.0.1 "/DFiles=$files" "/O$(cygpath -aw older)" 'assets\windows\rlex.iss' &
+          older=$!
+          "$iscc" /Qp "/DVersion=$VERSION" "/DFiles=$files" "/O$(cygpath -aw dist)" 'assets\windows\rlex.iss'
+          wait $older
 
       - uses: actions/upload-artifact@v4
         with:
@@ -296,7 +300,6 @@ jobs:
   linux-test:
     name: Test on Linux
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -312,7 +315,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-fast
+          prefix-key: ${{ env.CACHE_PREFIX }}
 
       - name: Get the libraries Rlex builds and plays with
         run: |
@@ -349,7 +352,6 @@ jobs:
   linux:
     name: Build for Linux
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     # Rlex runs on this Ubuntu's glibc (2.39) and newer, so an older runner reaches further.
     # This is the oldest that has libmpv.so.2.
     runs-on: ubuntu-24.04
@@ -367,7 +369,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-fast
+          prefix-key: ${{ env.CACHE_PREFIX }}
 
       - name: Get the libraries Rlex builds with
         run: |
@@ -393,7 +395,6 @@ jobs:
   macos:
     name: Build for macOS (Apple Silicon)
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -404,7 +405,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-fast
+          prefix-key: ${{ env.CACHE_PREFIX }}
       - name: Build and package Rlex.app
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -423,6 +424,7 @@ jobs:
     needs: [plan, windows-test, windows, linux-test, linux, macos]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
+    concurrency: publish
     permissions:
       contents: write
     steps:

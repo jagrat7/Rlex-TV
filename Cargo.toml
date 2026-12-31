@@ -99,7 +99,9 @@ opt-level = 2
 
 [profile.release]
 strip = "symbols"
-lto = "thin"
+# Cross-crate LTO would reprocess every cached dependency on each build, which kept Windows
+# over 10 minutes. Rune's per-frame code is generic, so it is optimized in this crate anyway.
+lto = false
 codegen-units = 16
 incremental = false
 
@@ -107,23 +109,27 @@ incremental = false
 [profile.release-thin]
 inherits = "release"
 
-# Fast zero-LTO, zero-debuginfo profile for CI test and clippy jobs.
+# For CI's tests and Clippy, where compiling takes minutes and running the tests takes
+# seconds: nothing is optimized. dev optimizes the packages named here, so each needs undoing.
 [profile.ci]
 inherits = "dev"
+opt-level = 0
 debug = 0
 codegen-units = 64
 incremental = false
 
+[profile.ci.package."*"]
+opt-level = 0
 [profile.ci.package.rune]
-opt-level = 1
+opt-level = 0
 [profile.ci.package.rune-paint]
-opt-level = 1
+opt-level = 0
 [profile.ci.package.rune-text]
-opt-level = 1
+opt-level = 0
 [profile.ci.package.rune-image]
-opt-level = 1
+opt-level = 0
 [profile.ci.package.image]
-opt-level = 1
+opt-level = 0
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
