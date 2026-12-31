@@ -27,7 +27,7 @@ on:
       - scripts/package-macos.sh
       - scripts/verify/installer.ps1
       - assets/windows/**
-      - build.rs
+      - apps/desktop/build.rs
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -77,7 +77,7 @@ jobs:
           EXACT: ${{ inputs.version }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          current=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          current=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           tag_exists() { git ls-remote --exit-code --tags origin "refs/tags/v$1" >/dev/null; }
 
           build=true stamp=false release=false
@@ -134,8 +134,8 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
-          # Rewrites only Rlex's own entry in Cargo.lock; dependencies stay as they are.
+          sed -i "/^\[workspace\.package\]/,/^\[/s/^version = .*/version = \"$VERSION\"/" Cargo.toml
+          # Rewrites only the workspace's own entries in Cargo.lock; dependencies stay as they are.
           cargo update --workspace
           git diff --stat
 
@@ -180,20 +180,20 @@ jobs:
       # --release shares its compiled dependencies with the build below.
       - name: Test
         shell: bash
-        run: cargo test --release --locked
+        run: cargo test --workspace --release --locked
 
       - name: Check Windows code with Clippy
-        run: cargo clippy --release --locked --all-targets
+        run: cargo clippy --workspace --release --locked --all-targets -- -D warnings
 
       - name: Test playback with libmpv
         shell: bash
         run: |
           # Rlex loads libmpv from the folder its exe is in, and Cargo picks the test exe's.
-          exe=$(cargo test --release --locked --no-run --message-format=json |
+          exe=$(cargo test -p rlex-player --release --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true).executable' | tr -d '\r')
           cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
-          cargo test --release --locked player::platform::decoder -- --ignored --nocapture
-          cargo test --release --locked player::live_tests -- --ignored
+          cargo test -p rlex-player --release --locked windows::launch::decoder -- --ignored --nocapture
+          cargo test -p rlex-player --release --locked tests::live_tests -- --ignored
 
       - name: Build
         shell: bash
@@ -266,9 +266,12 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap
 
+      - name: Check workspace guardrails
+        run: ./scripts/guardrails.sh
+
       # --release shares its compiled dependencies with the build below.
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --workspace --release --locked
 
       - name: Test playback with libmpv
         run: |
@@ -282,8 +285,8 @@ jobs:
           }
           PROFILE
           fi
-          cargo test --release --locked player::linux::tests::decoder -- --ignored
-          cargo test --release --locked player::live_tests -- --ignored
+          cargo test -p rlex-player --release --locked linux::tests::decoder -- --ignored
+          cargo test -p rlex-player --release --locked tests::live_tests -- --ignored
 
       - name: Build
         env:
@@ -351,7 +354,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           git fetch --depth=1 origin main
-          on_main=$(git show FETCH_HEAD:Cargo.toml | sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p')
+          on_main=$(git show FETCH_HEAD:Cargo.toml | sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p')
           if [[ $on_main != "$VERSION" ]]; then
             echo "::error::main's Cargo.toml now says $on_main, not $VERSION. Not publishing v$VERSION."
             exit 1

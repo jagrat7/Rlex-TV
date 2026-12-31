@@ -1,0 +1,537 @@
+//! Playback: start a title or episode without choosing a source, or a
+//! chosen file or stream, in Rlex's own player.
+//!
+//! The pick is the best copy on this computer or the user's others, then the first direct (URL)
+//! stream a source offers, then the first torrent. A series without a chosen
+//! episode plays its next-up episode: the one in progress, the one after the
+//! last finished, or the first.
+
+use anyhow::anyhow;
+use futures::FutureExt as _;
+
+use crate::app::{App, DetailTarget};
+use rlex_core::addons::{Meta, Video};
+use rlex_core::library::{LocalFile, LocalVideo};
+use rlex_core::state::{EngineStart, FoundStream, StreamResults};
+use rlex_core::torrent::is_hash_rejected;
+use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
+use rlex_player::{Launch, Player};
+
+impl App {
+    /// Plays a whole title from a poster or the Home billboard: the movie,
+    /// or the series' next-up episode (which needs its metadata first).
+    pub fn play_title(&mut self, target: DetailTarget) {
+        if !self.claim(&target.id) {
+            return;
+        }
+        if target.is_local() {
+            return self.play_local_title(&target);
+        }
+        if target.kind != "series" {
+            return self.play_claimed(play_item(&target, None), None);
+        }
+        let meta = self.core.meta(&target.kind, &target.id);
+        self.bg.run(meta, move |s, meta, _| match meta {
+            Ok(meta) => match next_up(&meta, &s.core.watch) {
+                Some(video) => {
+                    let target = DetailTarget {
+                        name: meta.name.clone(),
+                        poster: meta.poster.clone().or(target.poster),
+                        ..target
+                    };
+                    s.play_claimed(play_item(&target, Some(video)), None);
+                }
+                None => s.play_failed(anyhow!("No episodes are listed for this show yet.")),
+            },
+            // Offline, a show in the library still plays from its files.
+            Err(_) if !s.core.local_files(&target.id, None).is_empty() => {
+                s.play_local_title(&target)
+            }
+            Err(err) => s.play_failed(err),
+        });
+    }
+
+    /// Plays one video: a local copy if there is one, otherwise a stream from
+    /// `known` (results already on screen) or from asking the sources now.
+    pub fn play_video(&mut self, item: PlayItem, known: Option<StreamResults>) {
+        if self.claim(&item.video_id) {
+            self.play_claimed(item, known);
+        }
+    }
+
+    pub fn play_file(&mut self, file: LocalFile, item: PlayItem) {
+        if self.claim(&file.target()) {
+            self.launch_file(&file, item);
+        }
+    }
+
+    pub fn play_stream(&mut self, found: FoundStream, item: PlayItem) {
+        if self.claim(&found.stream.dedupe_key()) {
+            self.stream(found, item);
+        }
+    }
+
+    /// Whether `key` is starting, for spinners on what was pressed.
+    pub fn is_starting(&self, key: &str) -> bool {
+        self.starting.as_deref() == Some(key)
+    }
+
+    /// Marks `key` as starting, unless another player still is.
+    fn claim(&mut self, key: &str) -> bool {
+        if self.starting.is_some() {
+            self.toast_info("Still starting the last one. P2P streams can take a few seconds.");
+            return false;
+        }
+        self.starting = Some(key.to_string());
+        true
+    }
+
+    fn play_failed(&mut self, err: anyhow::Error) {
+        self.starting = None;
+        self.toast_error(format!("Couldn't play: {err:#}"));
+    }
+
+    fn play_claimed(&mut self, item: PlayItem, known: Option<StreamResults>) {
+        let movie = item.video_id == item.meta_id;
+        let file = self
+            .core
+            .local_files(&item.meta_id, (!movie).then_some(item.video_id.as_str()))
+            .into_iter()
+            .next()
+            .or_else(|| self.local_copy(&item));
+        if let Some(file) = file {
+            return self.launch_file(&file, item);
+        }
+        if item.meta_id.starts_with("local:") {
+            return self.play_failed(anyhow!("The file for this is gone. Rescan the library."));
+        }
+        let lookup = match known {
+            Some(results) => futures::future::ready(Ok(results)).left_future(),
+            None => self.core.streams(&item.kind, &item.video_id).right_future(),
+        };
+        self.bg.run(lookup, move |s, results, _| {
+            let picked =
+                results.and_then(|r| pick_stream(&r).cloned().ok_or_else(|| no_stream_reason(&r)));
+            match picked {
+                Ok(found) => s.stream(found, item),
+                Err(err) => s.play_failed(err),
+            }
+        });
+    }
+
+    /// A claimed stream: played directly when it's a URL, through the
+    /// P2P engine when it's a P2P source.
+    fn stream(&mut self, found: FoundStream, item: PlayItem) {
+        let stream = found.stream;
+        let Some(info_hash) = stream.info_hash.clone() else {
+            return match stream.url {
+                Some(url) => self.launch(url, item),
+                None => self.play_failed(anyhow!("This stream has nothing to play")),
+            };
+        };
+        if self.core.settings.stream_cache {
+            let cache = self.settings.cache.store.clone();
+            let work = async move {
+                cache
+                    .stream(
+                        &info_hash,
+                        stream.file_idx.map(|i| i as usize),
+                        stream.behavior_hints.filename.as_deref(),
+                        &stream.trackers(),
+                    )
+                    .await
+            };
+            self.bg.run(work, move |s, result, _| match result {
+                Ok((url, playback)) => s.open_player(url, None, item, Some(playback)),
+                Err(err) => s.play_failed(err),
+            });
+            return;
+        }
+        let engine = self.start_engine();
+        let url = async move {
+            let engine = engine
+                .await
+                .map_err(|err| anyhow!("The P2P engine isn't running: {err}"))?;
+            let file = stream.file_idx.map(|i| i as usize);
+            engine
+                .stream(
+                    &info_hash,
+                    file,
+                    stream.behavior_hints.filename.as_deref(),
+                    &stream.trackers(),
+                )
+                .await
+        };
+        self.bg.run(url, move |s, url, _| match url {
+            Ok(url) => s.launch(url, item),
+            Err(err) => s.play_failed(err),
+        });
+    }
+
+    /// The P2P engine, starting it if it isn't running.
+    pub fn start_engine(&mut self) -> EngineStart {
+        let (start, began) = self.core.start_engine();
+        if began {
+            self.bg.run(start.clone(), |s, result, _| {
+                if let Err(err) = &result {
+                    log::error!("P2P engine: {err}");
+                    s.toast_error(format!("P2P engine didn't start: {err}"));
+                }
+                s.core.engine_started(&result);
+            });
+        }
+        start
+    }
+
+    fn launch_file(&mut self, file: &LocalFile, item: PlayItem) {
+        let token = file.remote.as_ref().map(|r| r.token.clone());
+        self.open_player(file.target(), token, item, None);
+    }
+
+    pub(crate) fn launch(&mut self, target: String, item: PlayItem) {
+        self.open_player(target, None, item, None);
+    }
+
+    /// Opens `target` in the player, resuming where the history says.
+    fn open_player(
+        &mut self,
+        target: String,
+        token: Option<String>,
+        item: PlayItem,
+        playback: Option<rlex_core::torrent::cache::Playback>,
+    ) {
+        let (volume, muted) = self.sound;
+        let launch = Launch {
+            target,
+            token,
+            start: self.core.watch.resume_position(&item.video_id),
+            volume,
+            muted,
+        };
+        self.core.watch.started(&item);
+        self.core.save_watch();
+        let bg = self.bg.clone();
+        let pin = playback.as_ref().and_then(|p| p.pin_state());
+        // The callback lives through decoder shutdown, including failed opens.
+        let changed = move || {
+            let _keep_alive = &playback;
+            bg.update(|s, tx| s.player_changed(tx))
+        };
+        let open =
+            async { tokio::task::spawn_blocking(move || Player::open(&launch, changed)).await? };
+        self.bg.run(open, move |s, opened, tx| match opened {
+            Ok(player) => {
+                s.starting = None;
+                s.show_player(player, item, tx);
+                if let Some(screen) = &mut s.player {
+                    screen.cache_pin = pin;
+                }
+            }
+            Err(err) => s.play_failed(err),
+        });
+    }
+
+    /// A file of an unmatched title, found by its video id.
+    fn local_copy(&self, item: &PlayItem) -> Option<LocalFile> {
+        if !item.meta_id.starts_with("local:") {
+            return None;
+        }
+        let title = self.core.library_title(&item.meta_id)?;
+        title
+            .videos()
+            .into_iter()
+            .find(|v| v.video_id == item.video_id || item.video_id == item.meta_id)
+            .and_then(|v| v.versions.into_iter().next())
+    }
+
+    /// An unmatched title: the file in progress, else its first unfinished
+    /// file, in episode order.
+    fn play_local_title(&mut self, target: &DetailTarget) {
+        let Some(title) = self.core.library_title(&target.id) else {
+            return self.play_failed(anyhow!("This title is no longer in the library."));
+        };
+        let videos = title.videos();
+        let watch = &self.core.watch;
+        let entry = |v: &LocalVideo| watch.get(&v.video_id);
+        let in_progress = videos
+            .iter()
+            .filter_map(|v| {
+                entry(v)
+                    .filter(|e| !e.watched && e.position > 0.0)
+                    .map(|e| (v, e))
+            })
+            .max_by_key(|(_, e)| e.updated)
+            .map(|(v, _)| v);
+        let video = in_progress
+            .or_else(|| videos.iter().find(|v| !entry(v).is_some_and(|e| e.watched)))
+            .or(videos.first());
+        let Some((video, file)) = video.and_then(|v| Some((v, v.versions.first().cloned()?)))
+        else {
+            return self.play_failed(anyhow!("No files found for this title."));
+        };
+        let item = local_item(target, video);
+        self.launch_file(&file, item);
+    }
+}
+
+/// The first stream worth playing without asking: direct links start
+/// faster than torrents, so they win. A P2P one that turned out not to be a
+/// video earlier isn't tried again.
+pub fn pick_stream(results: &StreamResults) -> Option<&FoundStream> {
+    let worth_trying = || results.playable().filter(|f| !is_rejected(f));
+    worth_trying()
+        .find(|f| !f.stream.is_torrent())
+        .or_else(|| worth_trying().next())
+}
+
+fn is_rejected(found: &FoundStream) -> bool {
+    let hash = found.stream.info_hash.as_deref();
+    hash.is_some_and(is_hash_rejected)
+}
+
+/// Why nothing could be picked, worded for a toast.
+pub fn no_stream_reason(results: &StreamResults) -> anyhow::Error {
+    if results.asked == 0 {
+        anyhow!("Nothing on your computers, and no sources added. Add one in Settings.")
+    } else if results.streams.is_empty() && !results.failures.is_empty() {
+        anyhow!("Your sources didn't answer. Try again in a moment.")
+    } else if results.playable().any(is_rejected) {
+        anyhow!("What your sources have for this isn't a video.")
+    } else {
+        anyhow!("No source has a stream for this yet.")
+    }
+}
+
+/// The episode to play next, in airing order (specials last): the latest
+/// one in progress, else the first unfinished one after the latest finished,
+/// else the first. In-progress wins, and finished episodes are skipped, so
+/// ticking off an old episode doesn't move the pick back.
+pub fn next_up<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Video> {
+    let episodes: Vec<&Video> = meta
+        .seasons()
+        .into_iter()
+        .flat_map(|s| meta.episodes(s))
+        .collect();
+    let latest = |finished: bool| {
+        episodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| watch.get(&v.id).map(|e| (i, e)))
+            .filter(|(_, e)| e.watched == finished && (finished || e.position > 0.0))
+            .max_by_key(|(_, e)| e.updated)
+            .map(|(i, _)| i)
+    };
+    if let Some(index) = latest(false) {
+        return Some(episodes[index]);
+    }
+    let Some(index) = latest(true) else {
+        return episodes.first().copied();
+    };
+    let watched = |v: &&&Video| watch.get(&v.id).is_some_and(|e| e.watched);
+    let after = &episodes[index + 1..];
+    after
+        .iter()
+        .find(|v| !watched(v))
+        // All of the rest seen: a rewatch, so go on in order.
+        .or(after.first())
+        // Past the last episode, start the show again.
+        .or(episodes.first())
+        .copied()
+}
+
+/// The episode a details sheet should bring into view: the next one up, once
+/// any episode has been played. `None` for a show that's never been watched,
+/// which opens at the top.
+pub fn latest_relevant<'a>(meta: &'a Meta, watch: &WatchState) -> Option<&'a Video> {
+    if !meta.videos.iter().any(|v| watch.get(&v.id).is_some()) {
+        return None;
+    }
+    next_up(meta, watch)
+}
+
+/// What a Play button for `video_id` says: Resume at a position, or Play.
+pub fn play_label(watch: &WatchState, video_id: &str, episode: Option<&str>) -> String {
+    let resume = watch.get(video_id).and_then(WatchEntry::resume_position);
+    match (resume, episode) {
+        (Some(_), Some(ep)) => format!("Resume {ep}"),
+        (Some(_), None) => "Resume".to_string(),
+        (None, Some(ep)) => format!("Play {ep}"),
+        (None, None) => "Play".to_string(),
+    }
+}
+
+/// The history entry for one video of a title with metadata.
+pub fn play_item(target: &DetailTarget, video: Option<&Video>) -> PlayItem {
+    let (video_id, episode_label) = match video {
+        Some(video) => (video.id.clone(), Some(video.label())),
+        None => (target.id.clone(), None),
+    };
+    PlayItem {
+        meta_id: target.id.clone(),
+        kind: target.kind.clone(),
+        name: target.name.clone(),
+        poster: target.poster.clone(),
+        video_id,
+        episode_label,
+    }
+}
+
+/// The history entry for a file of a title that matched nothing.
+pub fn local_item(target: &DetailTarget, video: &LocalVideo) -> PlayItem {
+    PlayItem {
+        meta_id: target.id.clone(),
+        kind: target.kind.clone(),
+        name: target.name.clone(),
+        poster: None,
+        video_id: video.video_id.clone(),
+        episode_label: video.versions.first().and_then(LocalFile::episode_label),
+    }
+}
+
+pub fn item_from_entry(entry: &WatchEntry) -> PlayItem {
+    PlayItem {
+        meta_id: entry.meta_id.clone(),
+        kind: entry.kind.clone(),
+        name: entry.name.clone(),
+        poster: entry.poster.clone(),
+        video_id: entry.video_id.clone(),
+        episode_label: entry.episode_label.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{latest_relevant, next_up, no_stream_reason, pick_stream};
+    use rlex_core::addons::Meta;
+    use rlex_core::state::{FoundStream, StreamResults};
+    use rlex_core::watch::{PlayItem, WatchState};
+
+    fn show() -> Meta {
+        serde_json::from_value(serde_json::json!({
+            "id": "tt1", "type": "series", "name": "Show",
+            "videos": [
+                {"id": "tt1:0:1", "season": 0, "episode": 1},
+                {"id": "tt1:1:1", "season": 1, "episode": 1},
+                {"id": "tt1:1:2", "season": 1, "episode": 2},
+                {"id": "tt1:2:1", "season": 2, "episode": 1},
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn latest_relevant_returns_none_without_history() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        assert!(latest_relevant(&meta, &watch).is_none());
+        // Another show's history doesn't count.
+        watch.started(&item("tt2:1:1"));
+        assert!(latest_relevant(&meta, &watch).is_none());
+    }
+
+    #[test]
+    fn latest_relevant_uses_resume_or_next_up_progress() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        watch.started(&item("tt1:1:1"));
+        assert_eq!(latest_relevant(&meta, &watch).unwrap().id, "tt1:1:1");
+    }
+
+    fn item(video_id: &str) -> PlayItem {
+        PlayItem {
+            meta_id: "tt1".into(),
+            kind: "series".into(),
+            name: "Show".into(),
+            poster: None,
+            video_id: video_id.into(),
+            episode_label: None,
+        }
+    }
+
+    #[test]
+    fn quick_play_skips_p2p_streams_that_werent_videos() {
+        let stream = |json| FoundStream {
+            source: "Source".into(),
+            stream: serde_json::from_value(json).unwrap(),
+        };
+        let (bad, good) = ("AB".repeat(20), "cd".repeat(20));
+        let mut results = StreamResults {
+            streams: vec![
+                stream(serde_json::json!({"infoHash": bad})),
+                stream(serde_json::json!({"infoHash": good})),
+            ],
+            asked: 1,
+            ..StreamResults::default()
+        };
+        let picked = |r: &StreamResults| pick_stream(r).and_then(|f| f.stream.info_hash.clone());
+        assert_eq!(picked(&results).as_ref(), Some(&bad));
+        rlex_core::torrent::reject_hash(&bad.to_lowercase());
+        assert_eq!(picked(&results).as_ref(), Some(&good));
+
+        results.streams.pop();
+        assert_eq!(picked(&results), None);
+        assert!(
+            no_stream_reason(&results)
+                .to_string()
+                .contains("isn't a video")
+        );
+    }
+
+    #[test]
+    fn next_up_starts_at_the_first_episode() {
+        let meta = show();
+        assert_eq!(
+            next_up(&meta, &WatchState::default()).unwrap().id,
+            "tt1:1:1"
+        );
+    }
+
+    #[test]
+    fn next_up_resumes_or_moves_on() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        watch.record(&item("tt1:1:1"), 100.0, 3000.0);
+        assert_eq!(next_up(&meta, &watch).unwrap().id, "tt1:1:1");
+        watch.set_watched(&item("tt1:1:1"), true);
+        assert_eq!(next_up(&meta, &watch).unwrap().id, "tt1:1:2");
+        watch.set_watched(&item("tt1:2:1"), true);
+        watch.entries.get_mut("tt1:2:1").unwrap().updated += 10;
+        // The specials come after the last season.
+        assert_eq!(next_up(&meta, &watch).unwrap().id, "tt1:0:1");
+    }
+
+    #[test]
+    fn marking_an_old_episode_keeps_the_one_in_progress() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        watch.record(&item("tt1:1:2"), 600.0, 3000.0);
+        watch.entries.get_mut("tt1:1:2").unwrap().updated = 1;
+        watch.set_watched(&item("tt1:1:1"), true);
+        assert_eq!(next_up(&meta, &watch).unwrap().id, "tt1:1:2");
+    }
+
+    #[test]
+    fn remarking_an_old_episode_skips_ones_already_seen() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        for (n, id) in ["tt1:1:1", "tt1:1:2"].into_iter().enumerate() {
+            watch.set_watched(&item(id), true);
+            watch.entries.get_mut(id).unwrap().updated = n as u64;
+        }
+        // S1 E1 ticked again last: S1 E2 is done, so S2 E1 is next.
+        watch.entries.get_mut("tt1:1:1").unwrap().updated = 10;
+        assert_eq!(next_up(&meta, &watch).unwrap().id, "tt1:2:1");
+    }
+
+    #[test]
+    fn a_rewatch_goes_on_in_order() {
+        let meta = show();
+        let mut watch = WatchState::default();
+        for id in ["tt1:1:1", "tt1:1:2", "tt1:2:1", "tt1:0:1"] {
+            watch.set_watched(&item(id), true);
+            watch.entries.get_mut(id).unwrap().updated = 1;
+        }
+        watch.entries.get_mut("tt1:1:1").unwrap().updated = 10;
+        assert_eq!(next_up(&meta, &watch).unwrap().id, "tt1:1:2");
+    }
+}

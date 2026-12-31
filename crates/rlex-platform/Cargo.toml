@@ -1,0 +1,18 @@
+[package]
+name = "rlex-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tiny OS-specific helpers kept out of Rlex's safe core."
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

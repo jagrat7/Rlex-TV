@@ -13,8 +13,8 @@ a GPU-rendered UI framework with its own layout, text and springs.
 - **Stremio's catalogs and addons.** Browse and search with [Cinemeta](https://v3-cinemeta.strem.io/manifest.json)
   (Stremio's metadata service, no API key needed). Add any [Stremio addon](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md)
   URL as a source.
-- **Torrent streaming built in.** An in-process [librqbit](https://github.com/ikatson/rqbit)
-  engine streams torrents from their first bytes, with download controls in Settings.
+- **Peer-to-peer (P2P) streaming built in.** An in-process [librqbit](https://github.com/ikatson/rqbit)
+  engine streams P2P video from its first bytes, with download controls in Settings.
 - **Your other computers.** Watch what's on your Windows PC from your Linux laptop, or the other
   way round.
 - **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
@@ -101,10 +101,13 @@ Rlex asks [OMDb](https://www.omdbapi.com/apikey.aspx), which needs a free key. U
 fetched for the title on screen, which keeps a free key's 1000 requests a day enough for a
 handful of people.
 
+Episode scores come from TVmaze, else from OMDb with your own key, else from Cinemeta. A show
+uses one of them throughout.
+
 ## How playback and progress work
 
-Rlex plays local files, stream URLs and torrents with [libmpv](https://mpv.io) inside
-the app. Torrent video comes from `http://127.0.0.1:<port>/torrents/…` (read-only, on
+Rlex plays local files, stream URLs and P2P streams with [libmpv](https://mpv.io) inside
+the app. P2P video comes from `http://127.0.0.1:<port>/torrents/…` (read-only, on
 localhost only). For these, libmpv decodes on the GPU where it can and draws each picture
 into memory the GPU shows it from. Videos from **Other computers** use a separate process
 and software decoding. Both paths ignore your own mpv config.
@@ -142,16 +145,18 @@ three steps:
 1. **Group.** Files are clustered by title, ignoring punctuation and case, across every library
    folder. A year only splits a group when the files disagree on it (*Doctor Who* 1963 and
    2005). Inside `Show/Season N/`, the show folder names the show, as in Plex.
-2. **Match.** Each group is looked up on Cinemeta once, with the best clues any of its files
-   offer: a year from one file, the show folder's name, the file's own title. New files in a
-   matched group need no lookup, and titles that turn out to be the same (an alias, a
-   `Marvel's` prefix) merge under one match.
+2. **Match.** Each name is looked up on Cinemeta once, and for shows on TVmaze, which knows
+   other names such as an anime's Japanese one. The name has to be the title's own: a spin-off
+   in another show's folder doesn't become that show. New files with a matched name need no
+   lookup.
 3. **Deduplicate.** A file reached twice (overlapping folders, symlinks, hardlinks) counts once.
    Separate copies of the same movie or episode are listed as **sources** for that video, best
    first: resolution, then source (Remux, BluRay, WEB-DL, WEBRip, HDTV, DVD), then size. Play
    uses the best one.
 
-Files that match nothing still show up, under the name parsed from the file. Samples are skipped.
+Files that match nothing still show up, under the name parsed from the file. **Find match** in
+their details picks a title by hand, and **Fix match** corrects one. Rlex remembers the choice for
+that folder, so new episodes follow it. **Use automatic match** takes it back. Samples are skipped.
 
 ## Other computers
 
@@ -159,9 +164,9 @@ Files that match nothing still show up, under the name parsed from the file. Sam
 
 One computer shares its library, and the others watch from it:
 
-1. On the computer with the videos, *Settings → Other computers → Start sharing*. Windows may ask
-   whether Rlex may use the network: choose *Allow*, or the others can't reach it.
-2. On the other one, open *Settings → Other computers*. The first one is listed there by name:
+1. On the computer with the videos, open *Settings → Computers* and turn on *Share this library*.
+   Windows may ask whether Rlex may use the network: choose *Allow*, or the others can't reach it.
+2. On the other one, open *Settings → Computers*. The first one is listed there by name:
    press *Connect*.
 3. The first one asks whether to let it watch, and both show the same number. Press *Allow*.
 
@@ -181,7 +186,7 @@ on the way.
 While sharing is on, computers on your network can see this one's name. Rlex sends only the library
 list and the files in it, and only to computers you allowed or gave a code. A code works once, and removing a computer in Settings shuts it out.
 
-Leave *Start sharing* off on the PC you watch on. Rlex reads the list of videos and streams
+Leave *Share this library* off on the PC you watch on. Rlex reads the list of videos and streams
 the one you play. It refuses redirects, playlists, artwork and embedded fonts from that
 computer. It doesn't save the video. A separate, sandboxed player gets the video bytes
 without the address or access key. If the sandbox can't start, the video won't play.
@@ -204,31 +209,36 @@ GET {source}/stream/series/{imdbId}:{season}:{episode}.json
 ```
 
 Results from several sources are merged and deduplicated. A stream with an `infoHash` plays
-through the torrent engine; a stream with a `url` (for example, from a debrid addon) plays
+through the P2P engine; a stream with a `url` (for example, from a debrid addon) plays
 directly. Addons with catalogs also get rows on the home page.
+
+What a source sends may not be what it says. Rlex checks that a P2P file starts as a video before
+playing it, and only ever saves videos under the names a P2P source gives. A stream can't send the
+player to other addresses, except an HLS one (a `.m3u8` address), which can only lead to other web
+addresses.
 
 ## Stream cache
 
-In **Settings → Stream cache**, choose a whole number of GB (10 by default) and
-select **Enable cache**. Rlex reuses verified pieces when you play the same torrent
-file again, including after a restart. Direct URLs and library files bypass the cache.
+In **Settings → Downloads**, turn on **Stream cache**. Its size limit is a whole number
+of GB (10 by default); press Enter or **Save** after changing it. Rlex reuses verified
+pieces when you play the same P2P file again, including after a restart. Direct URLs and library files bypass the cache.
 Existing downloads stay in place.
 
-**Pin stream** in the player or **Pin** in Settings keeps that file’s cached pieces
+**Pin stream** in the player or **Pin** under Settings → Downloads keeps that file’s cached pieces
 outside the limit. Pinning a partial stream preserves what you have. It doesn't
 download the rest. **Unpin** makes pieces eligible for eviction again.
 
 Rlex trims the least recently played files first, starting with their oldest pieces.
-An active torrent can temporarily exceed the limit. Once playback ends, even a
+An active P2P stream can temporarily exceed the limit. Once playback ends, even a
 large file can keep its newest pieces. Disabling the cache preserves its contents
-and sends future torrent streams to Downloads.
+and sends future P2P streams to Downloads.
 
 ## Where things are kept
 
 | What | Where |
 | --- | --- |
 | Settings, sources, other computers, library index, watch history | `~/.local/share/rlex/*.json` |
-| Torrent session (resumes on launch) | `~/.local/share/rlex/torrents/` |
+| P2P session (resumes on launch) | `~/.local/share/rlex/torrents/` |
 | Stream cache and pins | `~/.local/share/rlex/stream-cache/` |
 | Downloads | `~/Downloads/Rlex/` |
 

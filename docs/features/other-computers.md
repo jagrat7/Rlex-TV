@@ -18,26 +18,28 @@ an address and a code do the same.
 - `share-remove` shuts a computer out (where the videos are) or forgets it (where they're watched).
 
 - `share-safe` takes nothing from the other computer but its list of videos and the one that plays,
-  even if a virus there answers in Rlex's place. The tests in `src/sharing.rs`, and
-  `cargo test player::live_tests -- --ignored`, play that part.
+  even if a virus there answers in Rlex's place. The tests in `crates/rlex-core/src/sharing.rs`, and
+  `cargo test -p rlex-player tests::live_tests -- --ignored`, play that part.
 
 ## How to get to it (user POV)
 
-- **Settings → Other computers.** Shared titles are in **My Library** and on Home.
+- **Settings → Computers.** Shared titles are in **My Library** and on Home.
+- Rlex asks the other computers for their lists at launch, then once a minute while **My Library**
+  or **Settings → Computers** shows. Home has the last list it got.
 
 ## Driving it with scripts/verify/rlex
 
 Preconditions: two instances. `export RLEX_VERIFY=den`, `$R up`; `export RLEX_VERIFY=couch`,
 `$R up --empty`. *den* has the videos. Below, `den $R` is short for `RLEX_VERIFY=den $R`.
 
-- **Share.** `den $R click Settings`, `den $R click "Start sharing"`, `den $R tree`. Note the address
-  and the code.
-- **Find and ask.** `couch $R click Settings`, `couch $R wait "PC den"`, `couch $R click Connect --nth 1`.
+- **Share.** `den $R click Settings`, `den $R click Computers`,
+  `den $R click "Share this library" --role switch`, `den $R tree`. Note the address and the code.
+- **Find and ask.** `couch $R click Settings`, `couch $R click Computers`, `couch $R wait "PC den"`, `couch $R click Connect --nth 1`.
   *den* asks "Let ... watch from here?"; `tree` shows the same number on both. `den $R click "Don't allow"`:
   *couch* says so. Connect again, then `couch $R click Cancel`: the question goes on *den*. Connect
   again, `den $R click Allow`, `couch $R wait "Connected, 4 videos"`. Remove it on both before pairing
   with a code.
-- **Wrong code.** `couch $R click Settings`, `couch $R click "Its address"`, `couch $R type ADDRESS`,
+- **Wrong code.** `couch $R click Settings`, `couch $R click Computers`, `couch $R click "Its address"`, `couch $R type ADDRESS`,
   `couch $R click "Its code"`, `couch $R type wrong`, `couch $R key Return`. It says the code isn't
   right.
 - **Pair.** `couch $R click "Its code"`, `couch $R key ctrl+a`, `couch $R type CODE`,
@@ -47,11 +49,11 @@ Preconditions: two instances. `export RLEX_VERIFY=den`, `$R up`; `export RLEX_VE
   `couch $R click Play --nth 1`, `couch $R wait Pause`, `couch $R key Right` twice: `couch $R tree ":"`
   goes up by 20 seconds.
 - **The other one restarts.** `den $R restart` while it plays. The clock keeps counting.
-- **Offline.** `couch $R key Escape`, `den $R click "Stop sharing"`, and wait a minute.
-  `couch $R tree "Can't reach it"` in Settings, and the titles are gone. After `Start sharing`, they
-  return within a minute.
-- **Remove.** `den $R click "Remove ..."` with the other computer's name. Within a minute, *couch* says
-  it's no longer let in.
+- **Offline.** `couch $R key Escape`, `couch $R click Settings`, `den $R click "Share this library"
+  --role switch`, and wait a minute. `couch $R tree "Can't reach it"` finds it, and the titles are gone
+  from **My Library**. Switch sharing back on, and on **My Library** they return within a minute.
+- **Remove.** `den $R click "Remove ..."` with the other computer's name. Within a minute, *couch*, on
+  **Settings → Computers**, says it's no longer let in.
 
 ## Gotchas
 
@@ -115,7 +117,7 @@ socket creation. Windows checks whether a connection can reach a loopback listen
 including the case where Windows denies Winsock initialization itself.
 
 ```sh
-cargo test player::linux::tests::decoder -- --ignored --nocapture  # Linux
-cargo test player::platform::decoder -- --ignored --nocapture      # Windows
-cargo test player::live_tests -- --ignored
+cargo test -p rlex-player linux::tests::decoder -- --ignored --nocapture    # Linux
+cargo test -p rlex-player windows::launch::decoder -- --ignored --nocapture  # Windows
+cargo test -p rlex-player tests::live_tests -- --ignored
 ```

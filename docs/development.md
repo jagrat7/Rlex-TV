@@ -35,35 +35,64 @@ RLEX_OMDB_KEY=your-key cargo build --release
 
 ## Code
 
-| Module | Does |
+A Cargo workspace of three layers, each using only the ones below it:
+
+- `crates/rlex-core` is the headless backend. It has no UI or GPU code and forbids `unsafe`.
+- `crates/rlex-player` is playback: libmpv, the isolated decoder and the video's way to the screen.
+- `apps/desktop` is the Rune app, package `rlex`, which is what `cargo run` and `cargo build` build.
+
+`crates/rlex-platform` holds the one OS call the backend needs that takes `unsafe` (a file's ID on
+Windows).
+
+| Path | Does |
 | --- | --- |
-| `src/state.rs` | The backend: settings, library, history, sources, ratings and the engine; slow work comes back as futures |
-| `src/addons.rs` | Stremio addon protocol client and types; Cinemeta |
-| `src/cast.rs` | A title's cast, characters and portraits, from TVmaze and Wikidata |
-| `src/library.rs` | Folder scanning, release-name parsing, Cinemeta matching |
-| `src/torrent.rs` | librqbit session and the localhost streaming server |
-| `src/player.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
-| `src/player/` | [Isolated playback](features/other-computers.md#decoder-isolation), HTTP range reads and the Linux and Windows launchers |
-| `src/picture.rs` | The video's way from mpv to the screen |
-| `src/sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
-| `src/server.rs` | Sends this library to them |
-| `src/awake.rs` | Keeps the screen on while a video plays |
-| `src/window_icon.rs` | The window's icon on Windows |
-| `src/tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
-| `src/watch.rs` | Watch history, resume points, Continue watching |
-| `src/store.rs` | Data paths and atomic JSON files |
-| `src/runtime.rs` | The Tokio runtime |
-| `src/ui/` | Rune views: one `App` state, pages as view functions, and `Bg`, which runs work on Tokio and hands the result back to the UI thread |
+| **`crates/rlex-core/src/`** | |
+| `state.rs` | The backend: settings, library, history, sources, ratings and the engine; slow work comes back as futures |
+| `addons.rs` | Stremio addon protocol client and types; Cinemeta |
+| `cast.rs` | A title's cast, characters and portraits, from TVmaze and Wikidata |
+| `ratings.rs`, `episode_ratings.rs` | A title's scores, and its episodes' |
+| `tvmaze.rs` | The one TVmaze client, and its rate limit |
+| `media_verify.rs` | Whether a download is a video, and what mpv may open for a stream |
+| `library/` | The library's types, folder scanning, release-name and quality parsing, Cinemeta and TVmaze matching, matches made by hand |
+| `torrent/` | librqbit session, the localhost streaming server and the stream cache |
+| `sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
+| `server.rs` | Sends this library to them |
+| `tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
+| `watch.rs` | Watch history, resume points, Continue watching |
+| `store.rs` | Data paths and atomic JSON files |
+| `runtime.rs` | The Tokio runtime |
+| **`crates/rlex-player/src/`** | |
+| `lib.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
+| `events.rs`, `seeks.rs` | What mpv says happened, and which seeks are over |
+| `mpv.rs` | The parts of libmpv's C API that Rlex uses, and loading it |
+| `picture.rs` | The video's way from mpv to the screen |
+| `remote.rs`, `stream.rs` | [Isolated playback](features/other-computers.md#decoder-isolation) and HTTP range reads |
+| `linux.rs`, `windows/` | The sandboxed decoder's launchers, and its sound on Windows |
+| **`apps/desktop/src/`** | |
+| `app.rs` | The one `App` state and its actions |
+| `pages/`, `detail/`, `player/` | Home, Library, Search and Settings; a title's sheet; the player |
+| `shell/` | The top bar, widgets, theme, artwork, named scenes, and `Bg`, which runs work on Tokio and hands the result back to the UI thread |
+| `instance.rs` | Keeps one Rlex open at a time |
+| `awake.rs` | Keeps the screen on while a video plays |
+| `window_icon.rs` | The window's icon on Windows |
+
+`scripts/guardrails.sh` checks the layout rules: no Rust file over 800 lines, at most 10 files at
+the root of `apps/desktop/src/`, no `use crate::*`, a headless `rlex-core`, one Rune rev, and no
+backdrop blur on the top bar.
 
 ## Tests
 
 ```sh
-cargo test                 # unit and Tear property tests
-cargo test -- --ignored    # live checks: Cinemeta, a CC-licensed torrent, libmpv
+cargo test --workspace                 # unit and Tear property tests
+cargo test --workspace -- --ignored    # live checks: Cinemeta, a CC-licensed torrent, libmpv
+cargo clippy --workspace --all-targets -- -D warnings
+scripts/guardrails.sh
 ```
 
+A plain `cargo test` covers only the desktop app.
+
 Property tests use [tear](https://github.com/anomalyco/tear) (`tear-pbt`, skill in
-[`.agents/skills/tear/SKILL.md`](../.agents/skills/tear/SKILL.md)) and run inside `cargo test`.
+[`.agents/skills/tear/SKILL.md`](../.agents/skills/tear/SKILL.md)) and run inside `cargo test --workspace`.
 Set `PBT_PROFILE=nightly` for 1,000 cases per property, or `PBT_REPLAY=tpbt2_…` to replay a shrunk
 failure.
 
@@ -72,7 +101,7 @@ The UI tests drive the real views headlessly through Rune's `Runtime`, on an emp
 ### Checking the UI without a window
 
 Every Rune app renders headlessly, so each page can be looked at, and driven, without opening a
-window. Named scenes (`src/ui/dev.rs`) start on a page:
+window. Named scenes (`apps/desktop/src/shell/dev.rs`) start on a page:
 
 ```sh
 cargo run -- --list-scenes                                    # home, library, search, movie, series, …

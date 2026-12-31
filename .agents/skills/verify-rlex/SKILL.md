@@ -70,7 +70,7 @@ $R point                       # moves the mouse, which brings back a playing vi
 **Headless renders** suit states a window can't reach (the folder picker, the remove dialog):
 
 ```sh
-$R snap remove --scene remove --at 1                 # scenes: src/ui/dev.rs
+$R snap remove --scene remove --at 1                 # scenes: apps/desktop/src/shell/dev.rs
 $R snap picked --scene library --script taps.json --at mark:end+3
 ```
 

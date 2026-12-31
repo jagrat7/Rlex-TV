@@ -8,6 +8,7 @@ and posters, and shows one card per title, however many files it has.
 - `library-add` adds a folder and scans it.
 - `library-match` gives a recognised title its poster, year and details.
 - `library-unmatched` still shows a title nothing online matches, with its files.
+- `library-fix-match` finds a title by hand, keeps files unmatched, or goes back to automatic.
 - `library-copies` lists copies of one video as sources, best first.
 - `library-remove` drops a folder's titles when the folder is removed.
 - `library-empty` invites a new user to add a folder.
@@ -29,6 +30,12 @@ Preconditions: the baseline. `library-add` and `library-empty` need `$R up --emp
   BluRay copy is listed above the 720p WEB-DL one.
 - **Unmatched title.** `$R click Close`, `$R click "Zorbl Quux"`. The sheet says the title didn't
   match anything online and lists `S1 E1` and `S1 E2` with their files.
+- **Find match.** On *Zorbl Quux*, `$R click "Find match"`, `$R key ctrl+a`,
+  `$R type "Kimetsu no Yaiba"`, `$R key Return`. *Demon Slayer: Kimetsu no Yaiba* comes with
+  `Also known as "Kimetsu no Yaiba" (TVmaze)`. Press it: the sheet becomes that show, and
+  `$R data matches.json` has the folder. It's still so after `$R restart`.
+- **Undo it.** `$R click "On disk" --role "page tab"`, `$R click "Fix match"`. The dialog says what you
+  chose. `$R click "Use automatic match"`, `$R wait "Zorbl Quux"`, and `matches.json` is empty.
 - **Remove a folder.** `$R click Close`, `$R click Settings`, `$R click "Remove this folder"`,
   `$R wait "No folders yet"`. `library_folders` in `$R data settings.json` is empty, and
   My Library says `Your library is empty`.

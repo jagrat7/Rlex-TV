@@ -1,11 +1,23 @@
-[package]
-name = "rlex"
+[workspace]
+resolver = "3"
+members = ["crates/rlex-platform", "crates/rlex-core", "crates/rlex-player", "apps/desktop"]
+default-members = ["apps/desktop"]
+
+[workspace.package]
 version = "0.0.15"
 edition = "2024"
-description = "A lean media center: your folders, Stremio addons and torrent streaming, in Rune."
-publish = false
+license = "MIT"
+description = "A lean media center: your folders, Stremio addons and P2P streaming, in Rune."
 
-[dependencies]
+[workspace.dependencies]
+rlex-platform = { path = "crates/rlex-platform" }
+rlex-core = { path = "crates/rlex-core" }
+rlex-player = { path = "crates/rlex-player" }
+
+# Rune is pre-release: pin a rev of its `dev` branch, which is never rewritten.
+rune = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["media"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 dirs = "6"
@@ -24,9 +36,6 @@ network-interface = "2"
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", features = ["json"] }
-# Rune is pre-release: pin a rev of its `dev` branch, which is never rewritten.
-rune = { git = "https://github.com/anomalyco/rune", rev = "8ee30954add065098f043335ece9d9ea0914d21d", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "8ee30954add065098f043335ece9d9ea0914d21d" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
@@ -40,20 +49,20 @@ walkdir = "2"
 wgpu = { version = "30", default-features = false }
 
 # Keeps the screen on while a video plays.
-[target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
-
-# Tells hard links apart from copies when scanning (a file's volume and 128-bit ID), keeps
-# the screen on while a video plays, and gives the window its icon.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock","Win32_Security","Win32_Security_Isolation","Win32_Security_Authorization","Win32_System_IO","Win32_System_Memory","Win32_System_Threading","Win32_System_JobObjects","Win32_System_Pipes","Win32_System_Diagnostics_Debug","Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_Media_Audio", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(windows)'.build-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Diagnostics_Debug", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_Media_Audio", "Win32_UI_WindowsAndMessaging"] }
 winresource = "0.1"
 
-[dev-dependencies]
 tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
+
+[patch.crates-io]
+# Rune's patched wgpu-hal, winit, parley_engine and naga. Keep these on the
+# same rev as `rune` above.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 
 [profile.dev]
 debug = "limited"
@@ -63,12 +72,51 @@ opt-level = 1
 
 # Rune's layout, text and renderer, and the image decoders, are slow unoptimized; build
 # every dependency optimized so the dev app stays responsive. Only Rlex itself is debug.
-# Rune's debug-build checks (its perf and live-value warnings) cost a few milliseconds a
-# frame, more than a 240 Hz display allows, so dependencies build without them.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 debug-assertions = false
 
+[profile.dev.package.rune]
+opt-level = 3
+[profile.dev.package.rune-paint]
+opt-level = 3
+[profile.dev.package.rune-text]
+opt-level = 3
+[profile.dev.package.rune-image]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+
+# Fastest edit-compile-run loop for local dev.
+[profile.dev-fast]
+inherits = "dev"
+debug = 0
+codegen-units = 64
+
+[profile.dev-fast.package.rune]
+opt-level = 2
+
 [profile.release]
 strip = "symbols"
+lto = "fat"
+codegen-units = 1
+incremental = false
+
+# Near-release runtime speed without fat LTO's memory and build time.
+[profile.release-thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+let_underscore_must_use = "warn"
+undocumented_unsafe_blocks = "deny"
