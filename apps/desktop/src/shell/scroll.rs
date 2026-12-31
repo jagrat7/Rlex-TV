@@ -7,8 +7,9 @@ use rune_kit::{ScrollBar, ScrollBarStyle};
 use crate::app::theme::t;
 
 /// A vertical scroll viewport keyed `key` over `content`, with a scroll
-/// bar. `also` hears every scroll position.
-pub fn scroll_area(key: &str, content: El, also: impl Fn(ScrollPos) + 'static) -> El {
+/// bar that starts `top` points down, clear of anything floating over the
+/// content's top. `also` hears every scroll position.
+pub fn scroll_area(key: &str, top: f32, content: El, also: impl Fn(ScrollPos) + 'static) -> El {
     let th = t();
     col()
         .key(key)
@@ -23,6 +24,7 @@ pub fn scroll_area(key: &str, content: El, also: impl Fn(ScrollPos) + 'static) -
         .scroll_bar_styled(
             ScrollBarStyle::from_kit(&th.kit)
                 .thumb(Color::WHITE.alpha(0.3))
-                .thumb_hover(Color::WHITE.alpha(0.55)),
+                .thumb_hover(Color::WHITE.alpha(0.55))
+                .track_offset(top, 0.0),
         )
 }
