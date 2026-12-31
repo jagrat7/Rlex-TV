@@ -6,6 +6,7 @@
 //! each do only what they are meant to do.
 
 pub mod play;
+pub mod start;
 mod view;
 
 pub use view::view;
@@ -546,5 +547,7 @@ fn track_name(track: &Track, number: usize) -> String {
     }
 }
 
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

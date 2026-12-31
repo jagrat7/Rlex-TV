@@ -441,7 +441,6 @@ fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
                 .with_icon(&icons::PLAY)
                 .variant(Variant::Accent)
                 .busy(starting)
-                .disabled(s.starting.is_some() && !starting)
                 .on_press(move |s: &mut App, _| s.play_file(best.clone(), item.clone()))
                 .build(),
         );
@@ -631,7 +630,6 @@ fn source_row(
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .busy(starting)
-                .disabled(s.starting.is_some() && !starting)
                 .on_press(move |s: &mut App, _| play(s))
                 .build(),
         )

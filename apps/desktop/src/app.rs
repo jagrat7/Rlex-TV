@@ -281,8 +281,8 @@ pub struct App {
     pub computers: computers::Computers,
     pub downloads: downloads::Downloads,
     pub toasts: Toasts,
-    /// The title, video, file or stream whose player is starting.
-    pub starting: Option<String>,
+    /// The video whose player is starting.
+    pub starting: Option<player::start::Start>,
     pub player: Option<player::Screen>,
     pub full: FullScreen,
     pub awake: Option<Awake>,
@@ -509,14 +509,16 @@ pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(page)
         .child(topbar::bar(s, cx, &mut layer))
         .children(layer);
-    if let Some(detail) = s.nav.details.last() {
+    let sheet = s.nav.details.last();
+    if let Some(detail) = sheet {
         root = root.child(detail::sheet(s, detail, cx));
     }
     if let Some(dialog) = downloads::confirm_dialog(s) {
         root = root.child(dialog);
     }
+    let in_sheet = sheet.is_some_and(Detail::holds_toasts);
     root.children(computers::ask_dialog(s))
-        .child(toast::stack(s))
+        .children((!in_sheet).then(|| toast::stack(s)))
 }
 
 pub(crate) fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {

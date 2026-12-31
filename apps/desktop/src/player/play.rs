@@ -6,6 +6,8 @@
 //! episode plays its next-up episode: the one in progress, the one after the
 //! last finished, or the first.
 
+use std::time::Duration;
+
 use anyhow::anyhow;
 use futures::FutureExt as _;
 
@@ -17,21 +19,25 @@ use rlex_core::torrent::is_hash_rejected;
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
 use rlex_player::{Launch, Player};
 
+/// The first video after an update has waited 81 seconds for a slow Windows
+/// computer's antivirus to scan libmpv.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(180);
+
 impl App {
     /// Plays a whole title from a poster or the Home billboard: the movie,
     /// or the series' next-up episode (which needs its metadata first).
     pub fn play_title(&mut self, target: DetailTarget) {
-        if !self.claim(&target.id) {
+        if !self.begin_start(&target.id) {
             return;
         }
         if target.is_local() {
             return self.play_local_title(&target);
         }
         if target.kind != "series" {
-            return self.play_claimed(play_item(&target, None), None);
+            return self.play_begun(play_item(&target, None), None);
         }
         let meta = self.core.meta(&target.kind, &target.id);
-        self.bg.run(meta, move |s, meta, _| match meta {
+        self.run_start(meta, move |s, meta, _| match meta {
             Ok(meta) => match next_up(&meta, &s.core.watch) {
                 Some(video) => {
                     let target = DetailTarget {
@@ -39,59 +45,39 @@ impl App {
                         poster: meta.poster.clone().or(target.poster),
                         ..target
                     };
-                    s.play_claimed(play_item(&target, Some(video)), None);
+                    s.play_begun(play_item(&target, Some(video)), None);
                 }
-                None => s.play_failed(anyhow!("No episodes are listed for this show yet.")),
+                None => s.start_failed(anyhow!("No episodes are listed for this show yet.")),
             },
             // Offline, a show in the library still plays from its files.
             Err(_) if !s.core.local_files(&target.id, None).is_empty() => {
                 s.play_local_title(&target)
             }
-            Err(err) => s.play_failed(err),
+            Err(err) => s.start_failed(err),
         });
     }
 
     /// Plays one video: a local copy if there is one, otherwise a stream from
     /// `known` (results already on screen) or from asking the sources now.
     pub fn play_video(&mut self, item: PlayItem, known: Option<StreamResults>) {
-        if self.claim(&item.video_id) {
-            self.play_claimed(item, known);
+        if self.begin_start(&item.video_id) {
+            self.play_begun(item, known);
         }
     }
 
     pub fn play_file(&mut self, file: LocalFile, item: PlayItem) {
-        if self.claim(&file.target()) {
+        if self.begin_start(&file.target()) {
             self.launch_file(&file, item);
         }
     }
 
     pub fn play_stream(&mut self, found: FoundStream, item: PlayItem) {
-        if self.claim(&found.stream.dedupe_key()) {
+        if self.begin_start(&found.stream.dedupe_key()) {
             self.stream(found, item);
         }
     }
 
-    /// Whether `key` is starting, for spinners on what was pressed.
-    pub fn is_starting(&self, key: &str) -> bool {
-        self.starting.as_deref() == Some(key)
-    }
-
-    /// Marks `key` as starting, unless another player still is.
-    fn claim(&mut self, key: &str) -> bool {
-        if self.starting.is_some() {
-            self.toast_info("Still starting the last one. P2P streams can take a few seconds.");
-            return false;
-        }
-        self.starting = Some(key.to_string());
-        true
-    }
-
-    fn play_failed(&mut self, err: anyhow::Error) {
-        self.starting = None;
-        self.toast_error(format!("Couldn't play: {err:#}"));
-    }
-
-    fn play_claimed(&mut self, item: PlayItem, known: Option<StreamResults>) {
+    fn play_begun(&mut self, item: PlayItem, known: Option<StreamResults>) {
         let movie = item.video_id == item.meta_id;
         let file = self
             .core
@@ -103,32 +89,38 @@ impl App {
             return self.launch_file(&file, item);
         }
         if item.meta_id.starts_with("local:") {
-            return self.play_failed(anyhow!("The file for this is gone. Rescan the library."));
+            return self.start_failed(anyhow!("The file for this is gone. Rescan the library."));
         }
         let lookup = match known {
             Some(results) => futures::future::ready(Ok(results)).left_future(),
             None => self.core.streams(&item.kind, &item.video_id).right_future(),
         };
-        self.bg.run(lookup, move |s, results, _| {
+        self.run_start(lookup, move |s, results, _| {
             let picked =
                 results.and_then(|r| pick_stream(&r).cloned().ok_or_else(|| no_stream_reason(&r)));
             match picked {
                 Ok(found) => s.stream(found, item),
-                Err(err) => s.play_failed(err),
+                Err(err) => s.start_failed(err),
             }
         });
     }
 
-    /// A claimed stream: played directly when it's a URL, through the
+    /// A stream that's starting: played directly when it's a URL, through the
     /// P2P engine when it's a P2P source.
     fn stream(&mut self, found: FoundStream, item: PlayItem) {
         let stream = found.stream;
         let Some(info_hash) = stream.info_hash.clone() else {
             return match stream.url {
-                Some(url) => self.launch(url, item),
-                None => self.play_failed(anyhow!("This stream has nothing to play")),
+                Some(url) => self.open_player(url, None, item, None),
+                None => self.start_failed(anyhow!("This stream has nothing to play")),
             };
         };
+        if let Some(start) = &mut self.starting {
+            start.connecting = Some(match &item.episode_label {
+                Some(episode) => format!("{} {episode}", item.name),
+                None => item.name.clone(),
+            });
+        }
         if self.core.settings.stream_cache {
             let cache = self.settings.cache.store.clone();
             let work = async move {
@@ -141,9 +133,9 @@ impl App {
                     )
                     .await
             };
-            self.bg.run(work, move |s, result, _| match result {
+            self.run_start(work, move |s, result, _| match result {
                 Ok((url, playback)) => s.open_player(url, None, item, Some(playback)),
-                Err(err) => s.play_failed(err),
+                Err(err) => s.start_failed(err),
             });
             return;
         }
@@ -162,9 +154,9 @@ impl App {
                 )
                 .await
         };
-        self.bg.run(url, move |s, url, _| match url {
-            Ok(url) => s.launch(url, item),
-            Err(err) => s.play_failed(err),
+        self.run_start(url, move |s, url, _| match url {
+            Ok(url) => s.open_player(url, None, item, None),
+            Err(err) => s.start_failed(err),
         });
     }
 
@@ -189,7 +181,9 @@ impl App {
     }
 
     pub(crate) fn launch(&mut self, target: String, item: PlayItem) {
-        self.open_player(target, None, item, None);
+        if self.begin_start(&target) {
+            self.open_player(target, None, item, None);
+        }
     }
 
     /// Opens `target` in the player, resuming where the history says.
@@ -208,8 +202,9 @@ impl App {
             volume,
             muted,
         };
-        self.core.watch.started(&item);
-        self.core.save_watch();
+        if let Some(start) = &mut self.starting {
+            start.connecting = None;
+        }
         let bg = self.bg.clone();
         let pin = playback.as_ref().and_then(|p| p.pin_state());
         // The callback lives through decoder shutdown, including failed opens.
@@ -217,17 +212,24 @@ impl App {
             let _keep_alive = &playback;
             bg.update(|s, tx| s.player_changed(tx))
         };
-        let open =
-            async { tokio::task::spawn_blocking(move || Player::open(&launch, changed)).await? };
-        self.bg.run(open, move |s, opened, tx| match opened {
+        // One that opens after it's given up on closes as it's dropped.
+        let open = async {
+            let open = tokio::task::spawn_blocking(move || Player::open(&launch, changed));
+            tokio::time::timeout(OPEN_TIMEOUT, open)
+                .await
+                .map_err(|_| anyhow!("The player took too long to open"))??
+        };
+        self.run_start(open, move |s, opened, tx| match opened {
             Ok(player) => {
                 s.starting = None;
+                s.core.watch.started(&item);
+                s.core.save_watch();
                 s.show_player(player, item, tx);
                 if let Some(screen) = &mut s.player {
                     screen.cache_pin = pin;
                 }
             }
-            Err(err) => s.play_failed(err),
+            Err(err) => s.start_failed(err),
         });
     }
 
@@ -248,7 +250,7 @@ impl App {
     /// file, in episode order.
     fn play_local_title(&mut self, target: &DetailTarget) {
         let Some(title) = self.core.library_title(&target.id) else {
-            return self.play_failed(anyhow!("This title is no longer in the library."));
+            return self.start_failed(anyhow!("This title is no longer in the library."));
         };
         let videos = title.videos();
         let watch = &self.core.watch;
@@ -267,7 +269,7 @@ impl App {
             .or(videos.first());
         let Some((video, file)) = video.and_then(|v| Some((v, v.versions.first().cloned()?)))
         else {
-            return self.play_failed(anyhow!("No files found for this title."));
+            return self.start_failed(anyhow!("No files found for this title."));
         };
         let item = local_item(target, video);
         self.launch_file(&file, item);

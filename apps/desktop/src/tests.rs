@@ -101,6 +101,17 @@ fn pressing_a_poster_opens_its_details() {
     assert_eq!(opened.as_deref(), Some("tt1"));
 }
 
+#[test]
+fn a_sheet_scrolls_with_the_toasts_over_it() {
+    let mut rt = series_with(Load::Ready(vec![person("Ann", true)]));
+    rt.set_viewport((960.0, 600.0), 1.0);
+    rt.update(|s, _| s.toast_info("A note"));
+    settle(&mut rt);
+    rt.wheel(480.0, 300.0, -200.0);
+    settle(&mut rt);
+    assert!(rt.state.nav.details[0].scrolled.get() > 0.0);
+}
+
 /// A series sheet with two episodes and `cast`, as if both had loaded.
 fn series_with(cast: Load<Vec<Person>>) -> Runtime<App> {
     let mut rt = runtime();
@@ -230,7 +241,7 @@ fn continue_watching_uses_independent_movie_and_show_preferences() {
     settle(&mut movie_rt);
     press(&mut movie_rt, "home-continue/scroll/#0/0/poster");
     assert!(movie_rt.state.nav.details.is_empty());
-    assert_eq!(movie_rt.state.starting.as_deref(), Some("movie"));
+    assert!(movie_rt.state.is_starting("movie"));
 
     let mut show_rt = runtime();
     show_rt.update(|s, _| {

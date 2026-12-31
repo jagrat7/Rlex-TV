@@ -7,7 +7,7 @@ use std::time::Duration;
 use rune::{Cursor, El, Transition, Tx, col, el, icon, row, text};
 
 use crate::app::theme::{float_shadow, t, ty};
-use crate::app::widgets::Tone;
+use crate::app::widgets::{Button, Size, Tone, spinner};
 use crate::app::{App, icons};
 
 /// Seconds a toast stays up.
@@ -77,6 +77,57 @@ impl App {
     }
 }
 
+/// The P2P stream that's starting, and a way to give up on it. The Downloads tab
+/// has its own line for it.
+fn connecting(s: &App) -> Option<El> {
+    let name = s.starting.as_ref()?.connecting.as_ref()?;
+    if s.downloads_showing() {
+        return None;
+    }
+    Some(card("connecting".into()).child(finding_peers(name)))
+}
+
+fn card(key: String) -> El {
+    let th = t();
+    row()
+        .key(key)
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .padding(14.0)
+        .radius(12.0)
+        .fill(th.raised2)
+        .border(1.0, th.line)
+        .box_shadow(float_shadow())
+        .role("status")
+        .live_region(rune::LiveRegion::Polite)
+        .transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()))
+}
+
+/// Who a P2P stream is for while it looks for peers, and Cancel.
+pub fn finding_peers(name: &str) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(spinner(18.0, t().info))
+        .child(
+            text(format!("Finding peers for “{name}”"))
+                .font(ty::SMALL)
+                .color(t().text)
+                .wrap()
+                .grow(1.0)
+                .shrink(),
+        )
+        .child(
+            Button::new("Cancel")
+                .size(Size::Small)
+                .key("cancel-start")
+                .on_press(|s: &mut App, _| s.cancel_start())
+                .build(),
+        )
+}
+
 /// The toasts, newest at the bottom.
 pub fn stack(s: &App) -> El {
     let th = t();
@@ -85,7 +136,8 @@ pub fn stack(s: &App) -> El {
         .pin(None, None, Some(24.0), Some(24.0))
         .w(380.0)
         .gap(10.0)
-        .items_end();
+        .items_end()
+        .children(connecting(s));
     for toast in &s.toasts.list {
         let (glyph, color) = match toast.tone {
             Tone::Danger => (&icons::ALERT, th.danger),
@@ -94,19 +146,7 @@ pub fn stack(s: &App) -> El {
         };
         let id = toast.id;
         stack = stack.child(
-            row()
-                .key(format!("toast-{id}"))
-                .w_full()
-                .gap(12.0)
-                .items_start()
-                .padding(14.0)
-                .radius(12.0)
-                .fill(th.raised2)
-                .border(1.0, th.line)
-                .box_shadow(float_shadow())
-                .role("status")
-                .live_region(rune::LiveRegion::Polite)
-                .transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()))
+            card(format!("toast-{id}"))
                 .child(icon(glyph, 18.0).color(color).mt(1.0))
                 .child(
                     text(toast.text.clone())

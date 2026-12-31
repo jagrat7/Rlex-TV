@@ -9,6 +9,7 @@ use rune::{Color, El, Tx, col, el, row, text};
 use crate::app::format::{fmt_bytes, fmt_speed};
 use crate::app::settings::SettingsTab;
 use crate::app::theme::{float_shadow, t, ty};
+use crate::app::toast::finding_peers;
 use crate::app::widgets::{
     Button, Size, Tone, Variant, busy, error_text, muted, panel, progress, section, tag,
 };
@@ -29,9 +30,7 @@ impl App {
     /// While the Downloads tab shows, reads the engine's numbers once a second;
     /// `true` when they changed.
     pub fn refresh_downloads(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let showing =
-            self.nav.page == Page::Settings && self.settings.tab == SettingsTab::Downloads;
-        if !showing || !self.nav.details.is_empty() {
+        if !self.downloads_showing() {
             self.downloads.next = 0.0;
             return false;
         }
@@ -46,6 +45,12 @@ impl App {
         let changed = list != self.downloads.list;
         self.downloads.list = list;
         changed
+    }
+
+    pub(crate) fn downloads_showing(&self) -> bool {
+        self.nav.page == Page::Settings
+            && self.settings.tab == SettingsTab::Downloads
+            && self.nav.details.is_empty()
     }
 
     fn torrent_command(&mut self, id: usize, command: Command) {
@@ -115,8 +120,14 @@ fn transfers(s: &App) -> El {
     };
     // The engine starts when needed, so "off" also means nothing downloading.
     let idle = matches!(s.core.engine, EngineStatus::Ready(_) | EngineStatus::Off);
-    let content = col().key("downloads").w_full().gap(12.0).children(status);
-    if s.downloads.list.is_empty() && idle {
+    let connecting = s.starting.as_ref().and_then(|s| s.connecting.as_deref());
+    let content = col()
+        .key("downloads")
+        .w_full()
+        .gap(12.0)
+        .children(status)
+        .children(connecting.map(finding_peers));
+    if s.downloads.list.is_empty() && idle && connecting.is_none() {
         content.child(
             row()
                 .gap(8.0)
