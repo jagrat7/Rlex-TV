@@ -75,6 +75,12 @@ impl Detail {
         format!("detail-{}", self.id)
     }
 
+    /// Whether the toasts go in the sheet. It's modal, so nothing outside it can
+    /// be pressed. Under a dialog they'd be hidden, so then they stay on top.
+    pub fn holds_toasts(&self) -> bool {
+        matches!(self.match_dialog, MatchDialog::Closed)
+    }
+
     pub fn meta(&self) -> Option<&Meta> {
         match &self.info {
             Info::Ready(meta) => Some(meta),
@@ -394,6 +400,9 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
                 .pin(Some(16.0), Some(16.0), None, None),
         );
     }
+    if d.holds_toasts() {
+        panel = panel.child(crate::app::toast::stack(s));
+    }
     col()
         .key("sheet-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -550,9 +559,9 @@ fn resume_line(s: &App, d: &Detail) -> Option<El> {
 fn actions(s: &App, d: &Detail) -> El {
     let id = d.id;
     let primary = s.primary(d);
-    let busy = match (&primary, &s.starting) {
-        (Some((Primary::Video(item), _)), Some(key)) => *key == item.video_id,
-        (Some((Primary::LocalTitle, _)), Some(key)) => *key == d.target.id,
+    let busy = match &primary {
+        Some((Primary::Video(item), _)) => s.is_starting(&item.video_id),
+        Some((Primary::LocalTitle, _)) => s.is_starting(&d.target.id),
         _ => false,
     };
     let mut out = row().key("actions").gap(12.0).pt(8.0).center_y();

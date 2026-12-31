@@ -6,14 +6,36 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, Tx};
+use tokio::task::AbortHandle;
 
 use crate::app::App;
 use rlex_core::runtime;
 
+type Update = Box<dyn FnOnce(&mut App, &mut Tx) + Send>;
+
+/// Where results go.
+#[derive(Clone)]
+enum Sink {
+    Shell(AppHandle<App>),
+    /// Unit tests that take the results themselves, with [`Bg::take_updates`].
+    #[cfg(test)]
+    Held(Arc<Mutex<Vec<Update>>>),
+}
+
+impl Sink {
+    fn update(&self, f: Update) {
+        match self {
+            Self::Shell(handle) => handle.update(f),
+            #[cfg(test)]
+            Self::Held(updates) => updates.lock().unwrap().push(f),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Bg {
-    /// `None` in unit tests, which run without a shell.
-    handle: Option<AppHandle<App>>,
+    /// `None` in most unit tests, which run without a shell.
+    sink: Option<Sink>,
     /// Work started and not yet handed back, so a headless render can wait
     /// for it and show what a person would see a moment after launch.
     pending: Arc<(Mutex<usize>, Condvar)>,
@@ -22,8 +44,24 @@ pub struct Bg {
 impl Bg {
     pub fn new(handle: AppHandle<App>) -> Self {
         Self {
-            handle: Some(handle),
+            sink: Some(Sink::Shell(handle)),
             pending: Default::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn held() -> Self {
+        Self {
+            sink: Some(Sink::Held(Arc::default())),
+            pending: Default::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn take_updates(&self) -> Vec<Update> {
+        match &self.sink {
+            Some(Sink::Held(updates)) => std::mem::take(&mut updates.lock().unwrap()),
+            _ => Vec::new(),
         }
     }
 
@@ -31,7 +69,7 @@ impl Bg {
     /// spec's fallback `init`, which a window never uses).
     pub fn detached() -> Self {
         Self {
-            handle: None,
+            sink: None,
             pending: Default::default(),
         }
     }
@@ -42,21 +80,30 @@ impl Bg {
         work: impl Future<Output = T> + Send + 'static,
         done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
     ) {
-        let Some(handle) = self.handle.clone() else {
-            return;
-        };
+        self.run_abortable(work, done);
+    }
+
+    /// [`Self::run`], with a handle that stops `work`. A result already on its
+    /// way to the UI thread still arrives.
+    pub fn run_abortable<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+        done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) -> Option<AbortHandle> {
+        let sink = self.sink.clone()?;
         let guard = self.begin();
-        runtime::get().spawn(async move {
+        let task = runtime::get().spawn(async move {
             let out = work.await;
-            handle.update(move |app, tx| done(app, out, tx));
+            sink.update(Box::new(move |app, tx| done(app, out, tx)));
             drop(guard);
         });
+        Some(task.abort_handle())
     }
 
     /// Runs `work` on Tokio for its effect alone (an image landing in its
     /// `Pixels`), still counted for [`Self::settle`].
     pub fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
-        if self.handle.is_none() {
+        if self.sink.is_none() {
             return;
         }
         let guard = self.begin();
@@ -68,14 +115,14 @@ impl Bg {
 
     /// Changes state on the UI thread; the view runs again.
     pub fn update(&self, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-        if let Some(handle) = &self.handle {
-            handle.update(f);
+        if let Some(sink) = &self.sink {
+            sink.update(Box::new(f));
         }
     }
 
     /// Runs `poll` on the next frame, without changing anything itself.
     pub fn wake(&self) {
-        if let Some(handle) = &self.handle {
+        if let Some(Sink::Shell(handle)) = &self.sink {
             handle.wake();
         }
     }
