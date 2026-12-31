@@ -3,11 +3,12 @@
 
 use super::platform::Pipe;
 use super::*;
+use crate::picture::{FRAME_CAPACITY, PixelFormat};
 use std::io::{Read, Write};
 use std::sync::mpsc;
 use std::time::Instant;
 
-pub(super) const CAPACITY: usize = 64 << 20;
+pub(super) const CAPACITY: usize = FRAME_CAPACITY;
 const FAILED: &str = "The isolated video player stopped. Check the sandbox and libmpv.";
 
 fn send(pipe: &mut Pipe, value: &impl Serialize) -> anyhow::Result<()> {
@@ -151,13 +152,15 @@ pub(super) fn start(
                 page.size = size;
                 page.force |= resized;
                 page.ready = false;
-                return false;
+                return None;
             }
             page.ready = false;
             let n = stride * size[1] as usize;
             // SAFETY: the GPU page size and stride both come from Pictures.
             // Only the OS reads the shared page, which can change at any time.
-            n <= CAPACITY && unsafe { frame.copy(into, n) }
+            (n <= CAPACITY && unsafe { frame.copy(into, n) })
+                .then_some(page.format)
+                .flatten()
         });
     })?;
     shared.pictures.due();
@@ -180,6 +183,7 @@ struct Surface {
     size: [u32; 2],
     force: bool,
     ready: bool,
+    format: Option<PixelFormat>,
 }
 
 fn run(
@@ -233,7 +237,7 @@ fn run(
                 commands,
             },
         )?;
-        let (status, fresh): (Status, bool) = receive(pipe)?;
+        let (status, painted): (Status, Option<PixelFormat>) = receive(pipe)?;
         let status = checked(status)?;
         shared.pictures.set_hdr(status.hdr);
         beat.try_send(()).ok();
@@ -254,9 +258,10 @@ fn run(
             position = status.position;
         }
         anyhow::ensure!(progress.elapsed() < Duration::from_secs(65));
-        if fresh && size[0] > 0 {
+        if let Some(format) = painted.filter(|_| size[0] > 0) {
             let mut page = surface.lock().unwrap();
             if page.size == size {
+                page.format = Some(format);
                 page.ready = true;
                 shared.pictures.due();
             }
@@ -322,7 +327,7 @@ pub fn worker() -> ! {
 
 pub(super) fn draw(
     player: Player,
-    mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool,
+    mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> Option<PixelFormat>,
 ) -> anyhow::Result<()> {
     let mut pipe = CONTROL
         .lock()
@@ -345,8 +350,10 @@ pub(super) fn draw(
                 .checked_mul(size[1] as usize)
                 .is_some_and(|n| n <= CAPACITY)
         );
-        let fresh = size[0] > 0 && size[1] > 0 && paint(size, stride, pixels.cast(), force);
-        send(&mut pipe, &(player.status(), fresh))?;
+        let painted = (size[0] > 0 && size[1] > 0)
+            .then(|| paint(size, stride, pixels.cast(), force))
+            .flatten();
+        send(&mut pipe, &(player.status(), painted))?;
     }
 }
 

@@ -39,12 +39,14 @@ mod stream;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use remote::worker;
 
+mod canvas;
 mod mpv;
 pub mod picture;
 #[cfg(test)]
 mod tests;
 
-use crate::picture::{Hdr, Pictures};
+use crate::canvas::Canvas;
+use crate::picture::{Hdr, Pictures, PixelFormat};
 use mpv::*;
 
 #[derive(Clone, Debug)]
@@ -236,6 +238,17 @@ impl Player {
                     log::warn!("mpv option {name}: {}", api.error(code));
                 }
             }
+            let (zimg_name, zimg_auto) = (CString::new("zimg-threads")?, CString::new("auto")?);
+            let zimg = (api.set_option_string)(mpv, zimg_name.as_ptr(), zimg_auto.as_ptr());
+            if zimg < 0 {
+                for (name, value) in [("sws-fast", "yes"), ("sws-scaler", "fast-bilinear")] {
+                    let (name_c, value_c) = (CString::new(name)?, CString::new(value)?);
+                    let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
+                    if code < 0 {
+                        log::warn!("mpv option {name}: {}", api.error(code));
+                    }
+                }
+            }
             for (name, value) in ONLY_THE_VIDEO.iter().filter(|_| isolated) {
                 let (name_c, value_c) = (CString::new(*name)?, CString::new(*value)?);
                 let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
@@ -421,35 +434,67 @@ impl Drop for Player {
 }
 
 impl Shared {
-    fn paint(self: &Arc<Self>, api: &Api, render: Handle, _isolated: bool) {
-        let draw = |[w, h]: [u32; 2], mut stride: usize, into: *mut u8, resized: bool| {
+    fn paint(self: &Arc<Self>, api: &Api, render: Handle, isolated: bool) {
+        let mut canvas = Canvas::default();
+        let mut pixel_format = None;
+        let mut draw = move |[w, h]: [u32; 2],
+                             mut stride: usize,
+                             into: *mut u8,
+                             resized: bool|
+              -> Option<PixelFormat> {
             // SAFETY: only this thread uses the render context.
             let fresh = unsafe { (api.render_update)(render.0) } & UPDATE_FRAME != 0;
             if !fresh && !resized {
-                return false;
+                return None;
             }
             let mut wh = [w as c_int, h as c_int];
-            let mut params = [
-                Param(PARAM_SW_SIZE, wh.as_mut_ptr().cast()),
-                Param(PARAM_SW_FORMAT, c"bgr0".as_ptr() as *mut c_void),
-                Param(PARAM_SW_STRIDE, (&raw mut stride).cast()),
-                Param(PARAM_SW_POINTER, into.cast()),
-                Param(0, std::ptr::null_mut()),
-            ];
-            // SAFETY: `into` holds `stride * h` bytes, and every parameter
-            // outlives the call. It returns when the picture should show.
-            let code = unsafe { (api.render)(render.0, params.as_mut_ptr()) };
-            if code < 0 {
+            let len = stride * h as usize;
+            let memory = if isolated { into } else { canvas.memory(len) };
+            let preferred = pixel_format.unwrap_or(PixelFormat::Rgb30);
+            let order = match preferred {
+                PixelFormat::Rgb30 => [
+                    (PixelFormat::Rgb30, c"rgb30".as_ptr()),
+                    (PixelFormat::Bgr0, c"bgr0".as_ptr()),
+                ],
+                PixelFormat::Bgr0 => [
+                    (PixelFormat::Bgr0, c"bgr0".as_ptr()),
+                    (PixelFormat::Rgb30, c"rgb30".as_ptr()),
+                ],
+            };
+            let tries = if pixel_format.is_some() { 1 } else { 2 };
+            for (format, name) in &order[..tries] {
+                let mut params = [
+                    Param(PARAM_SW_SIZE, wh.as_mut_ptr().cast()),
+                    Param(PARAM_SW_FORMAT, (*name).cast::<c_void>() as *mut c_void),
+                    Param(PARAM_SW_STRIDE, (&raw mut stride).cast()),
+                    Param(PARAM_SW_POINTER, memory.cast()),
+                    Param(0, std::ptr::null_mut()),
+                ];
+                // SAFETY: `memory` holds `stride * h` bytes, and every
+                // parameter outlives the call. It returns when the picture
+                // should show.
+                let code = unsafe { (api.render)(render.0, params.as_mut_ptr()) };
+                if code >= 0 {
+                    pixel_format = Some(*format);
+                    if !isolated {
+                        // SAFETY: both pointers hold `len` bytes: the canvas by
+                        // allocation and the GPU page by `Pictures`, and they
+                        // can't overlap. One sequential copy keeps mpv's
+                        // read-modify-write subtitle work out of write-combined memory.
+                        unsafe { std::ptr::copy_nonoverlapping(memory, into, len) };
+                    }
+                    return Some(*format);
+                }
                 log::warn!("mpv couldn't draw: {}", api.error(code));
             }
-            code >= 0
+            None
         };
         #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
-        if _isolated {
-            remote::draw(Player(self.clone()), draw).ok();
+        if isolated {
+            remote::draw(Player(self.clone()), &mut draw).ok();
             std::process::exit(1);
         }
-        self.pictures.paint(draw);
+        self.pictures.paint(&mut draw);
         // SAFETY: the context's last use, before the mpv handle goes.
         unsafe { (api.render_free)(render.0) };
     }

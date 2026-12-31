@@ -6,6 +6,8 @@ struct Place {
     // The brightest the video gets and how bright plain white is, in cd/m².
     peak: f32,
     white: f32,
+    // 1 when mpv's rgb30 has red and blue where the texture format names the reverse.
+    swap_rb: f32,
 }
 
 @group(0) @binding(0) var<uniform> place: Place;
@@ -26,7 +28,10 @@ struct Corner {
 // Rune blends in sRGB, so the picture's colours go through as they are. mpv leaves the fourth
 // byte undefined.
 @fragment fn pixel(c: Corner) -> @location(0) vec4<f32> {
-    let coded = textureSampleLevel(picture, smooth_pixels, c.uv, 0.0).rgb;
+    var coded = textureSampleLevel(picture, smooth_pixels, c.uv, 0.0).rgb;
+    if place.swap_rb == 1.0 {
+        coded = coded.bgr;
+    }
     if place.coded == 0.0 {
         return vec4<f32>(coded, 1.0);
     }
