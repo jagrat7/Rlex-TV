@@ -1,5 +1,7 @@
 //! Rlex's desktop application library.
 
+#![forbid(unsafe_code)]
+
 pub mod app;
 pub mod awake;
 pub mod detail;

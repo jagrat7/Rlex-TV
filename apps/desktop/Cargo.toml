@@ -38,12 +38,11 @@ rune = { workspace = true, features = ["accessibility", "dbus", "embedded-fonts"
 
 # Keeps the screen on while a video plays.
 [target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
 zbus.workspace = true
 
 # Keeps the screen on while a video plays and gives the window its icon.
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+rlex-platform.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true

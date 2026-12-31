@@ -32,7 +32,7 @@ urlencoding.workspace = true
 walkdir.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-rlex-platform = { path = "../rlex-platform" }
+rlex-platform.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

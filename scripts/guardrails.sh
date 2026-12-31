@@ -31,8 +31,10 @@ if found=$(git grep -nE 'use[[:space:]]+crate::(\*|\{[^}]*[{,[:space:]]\*)' -- '
   echo "$found"
 fi
 
-grep -qE '^#!\[forbid\(unsafe_code\)\]' crates/rlex-core/src/lib.rs ||
-  fail "crates/rlex-core/src/lib.rs must have #![forbid(unsafe_code)]"
+for crate_root in crates/rlex-core/src/lib.rs apps/desktop/src/lib.rs apps/desktop/src/main.rs; do
+  grep -qE '^#!\[forbid\(unsafe_code\)\]' "$crate_root" ||
+    fail "$crate_root must have #![forbid(unsafe_code)]"
+done
 
 # A dependency's own line or table, or one renamed with `package = "…"`.
 if found=$(grep -nE '^[[:space:]]*(rune|wgpu)[A-Za-z0-9_-]*[[:space:]]*[=.]|dependencies\.(rune|wgpu)|package[[:space:]]*=[[:space:]]*"(rune|wgpu)' crates/rlex-core/Cargo.toml); then

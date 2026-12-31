@@ -266,6 +266,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap
 
+      - name: Check workspace guardrails
+        run: ./scripts/guardrails.sh
+
       # --release shares its compiled dependencies with the build below.
       - name: Test
         run: cargo test --workspace --release --locked

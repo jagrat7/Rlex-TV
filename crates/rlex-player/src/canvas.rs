@@ -1,57 +1,29 @@
 //! Ordinary memory for mpv to draw into before one sequential copy to the GPU.
 
+#![deny(unsafe_code)]
+
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct CacheLine([u8; 64]);
+
 /// Aligned ordinary memory mpv can read, write and blend in without touching
 /// the GPU staging buffer's write-combined memory.
+#[derive(Default)]
 pub(crate) struct Canvas {
-    ptr: *mut u8,
+    lines: Vec<CacheLine>,
     len: usize,
 }
 
 impl Canvas {
     pub(crate) fn memory(&mut self, len: usize) -> *mut u8 {
         if self.len != len {
-            let layout = std::alloc::Layout::from_size_align(len.max(1), 64)
-                .expect("frame sizes are nonzero and small");
-            if !self.ptr.is_null() {
-                let old = std::alloc::Layout::from_size_align(self.len.max(1), 64)
-                    .expect("the old frame used the same layout rules");
-                // SAFETY: `ptr` was allocated with `old` by this struct, and
-                // it is deallocated only here.
-                unsafe { std::alloc::dealloc(self.ptr, old) };
-                self.ptr = std::ptr::null_mut();
-                self.len = 0;
-            }
+            let count = len.max(1).div_ceil(64);
             // Zeroed, since mpv leaves each row's padding alone and all of it
             // is copied to the GPU.
-            // SAFETY: `layout` has a size above zero. Failure aborts through
-            // `handle_alloc_error`; otherwise this struct owns the memory.
-            self.ptr = unsafe { std::alloc::alloc_zeroed(layout) };
-            if self.ptr.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
+            self.lines = vec![CacheLine([0; 64]); count];
             self.len = len;
         }
-        self.ptr
-    }
-}
-
-impl Default for Canvas {
-    fn default() -> Self {
-        Self {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-        }
-    }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            let layout = std::alloc::Layout::from_size_align(self.len.max(1), 64)
-                .expect("the frame used the same layout rules");
-            // SAFETY: `ptr` was allocated with `layout` by this struct.
-            unsafe { std::alloc::dealloc(self.ptr, layout) };
-        }
+        self.lines.as_mut_ptr().cast()
     }
 }
 
@@ -63,11 +35,15 @@ mod tests {
     fn memory_starts_zeroed_at_every_size() {
         let mut canvas = Canvas::default();
         for len in [4096, 256, 8192] {
-            let memory = canvas.memory(len);
-            // SAFETY: the canvas holds `len` bytes until it's next resized.
-            let bytes = unsafe { std::slice::from_raw_parts_mut(memory, len) };
-            assert!(bytes.iter().all(|b| *b == 0), "{len}");
-            bytes.fill(0xff);
+            let ptr = canvas.memory(len);
+            assert_eq!(ptr as usize % 64, 0, "64-byte alignment for {len}");
+            assert!(
+                canvas.lines.iter().flat_map(|l| l.0).all(|b| b == 0),
+                "{len}"
+            );
+            for line in &mut canvas.lines {
+                line.0.fill(0xff);
+            }
         }
     }
 }

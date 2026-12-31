@@ -51,25 +51,17 @@ async fn inhibit(released: tokio::sync::oneshot::Receiver<()>) -> zbus::Result<(
 
 /// Windows keeps this per thread; the interface makes and drops it on its own.
 #[cfg(windows)]
-#[allow(unsafe_code)]
 impl Awake {
     pub fn new() -> Self {
-        use windows_sys::Win32::System::Power::*;
-        // SAFETY: takes flags only.
-        unsafe {
-            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
-        };
+        rlex_platform::windows_keep_awake();
         Self {}
     }
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
 impl Drop for Awake {
     fn drop(&mut self) {
-        use windows_sys::Win32::System::Power::*;
-        // SAFETY: takes flags only.
-        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        rlex_platform::windows_allow_sleep();
     }
 }
 

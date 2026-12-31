@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/rlex-core", "crates/rlex-player", "apps/desktop"]
+members = ["crates/rlex-platform", "crates/rlex-core", "crates/rlex-player", "apps/desktop"]
 default-members = ["apps/desktop"]
-exclude = ["crates/rlex-platform"]
 
 [workspace.package]
 version = "0.0.15"
 edition = "2024"
 license = "MIT"
-description = "A lean media center: your folders, Stremio addons and torrent streaming, in Rune."
+description = "A lean media center: your folders, Stremio addons and P2P streaming, in Rune."
 
 [workspace.dependencies]
+rlex-platform = { path = "crates/rlex-platform" }
 rlex-core = { path = "crates/rlex-core" }
 rlex-player = { path = "crates/rlex-player" }
 
@@ -112,11 +112,11 @@ codegen-units = 16
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
-unsafe_code = "warn"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 dbg_macro = "deny"
 let_underscore_must_use = "warn"
-undocumented_unsafe_blocks = "warn"
+undocumented_unsafe_blocks = "deny"
