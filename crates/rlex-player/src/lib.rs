@@ -39,12 +39,16 @@ mod stream;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use remote::worker;
 
+mod canvas;
 mod mpv;
 pub mod picture;
 #[cfg(test)]
 mod tests;
+mod video;
 
-use crate::picture::{Hdr, Pictures};
+use crate::canvas::Canvas;
+use crate::picture::{Hdr, Pictures, PixelFormat};
+pub use crate::video::VideoInfo;
 use mpv::*;
 
 #[derive(Clone, Debug)]
@@ -72,8 +76,12 @@ pub struct Status {
     pub volume: f64,
     pub muted: bool,
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub video: Option<VideoInfo>,
     /// How its colours are coded, when that isn't as a screen shows them.
     pub hdr: Option<Hdr>,
+    /// The seek serial mpv last restarted playback for.
+    pub settled: u64,
     /// Set once: it played to the end, or why it couldn't play.
     pub ended: Option<Result<(), String>>,
 }
@@ -103,7 +111,7 @@ const AS_CODED: &str = "format:gamma=bt.1886:primaries=bt.709";
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 /// One video, playing until it ends or this is dropped.
-pub struct Player(Arc<Shared>);
+pub struct Player(Arc<Shared>, bool);
 
 static LIVE_PLAYERS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
@@ -116,12 +124,19 @@ pub fn finish() {
         .ok();
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct PlayerCommand {
+    id: u64,
+    args: Vec<String>,
+}
+
 struct Shared {
     pictures: Arc<Pictures>,
     status: Mutex<Status>,
     /// `None` once mpv has shut down (and in UI tests, which play nothing).
     mpv: Mutex<Option<Handle>>,
-    commands: Option<std::sync::mpsc::SyncSender<Vec<String>>>,
+    commands: Option<std::sync::mpsc::SyncSender<PlayerCommand>>,
+    seek_id: Mutex<u64>,
     /// Quit must get through even if the command queue is full.
     closing: std::sync::atomic::AtomicBool,
     changed: Box<dyn Fn() + Send + Sync>,
@@ -236,6 +251,17 @@ impl Player {
                     log::warn!("mpv option {name}: {}", api.error(code));
                 }
             }
+            let (zimg_name, zimg_auto) = (CString::new("zimg-threads")?, CString::new("auto")?);
+            let zimg = (api.set_option_string)(mpv, zimg_name.as_ptr(), zimg_auto.as_ptr());
+            if zimg < 0 {
+                for (name, value) in [("sws-fast", "yes"), ("sws-scaler", "fast-bilinear")] {
+                    let (name_c, value_c) = (CString::new(name)?, CString::new(value)?);
+                    let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
+                    if code < 0 {
+                        log::warn!("mpv option {name}: {}", api.error(code));
+                    }
+                }
+            }
             for (name, value) in ONLY_THE_VIDEO.iter().filter(|_| isolated) {
                 let (name_c, value_c) = (CString::new(*name)?, CString::new(*value)?);
                 let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
@@ -279,6 +305,7 @@ impl Player {
                     ..Status::default()
                 }),
                 commands: None,
+                seek_id: Mutex::new(SEEK_ID_BASE),
                 closing: Default::default(),
                 mpv: Mutex::new(Some(Handle(mpv))),
                 changed: Box::new(changed),
@@ -311,7 +338,7 @@ impl Player {
                     LIVE_PLAYERS.1.notify_all();
                 }
             })?;
-            let player = Self(shared);
+            let player = Self(shared, local);
             player.command(&["loadfile", &launch.target]);
             Ok(player)
         }
@@ -325,16 +352,27 @@ impl Player {
         self.0.status.lock().unwrap().clone()
     }
 
+    pub fn is_local(&self) -> bool {
+        self.1
+    }
+
     pub fn toggle_pause(&self) {
         self.command(&["cycle", "pause"]);
     }
 
-    pub fn seek_to(&self, seconds: f64) {
-        self.command(&["seek", &format!("{seconds:.2}"), "absolute+exact"]);
+    /// Seeks exactly, answering the serial mpv's restart will settle when it
+    /// accepted the command.
+    pub fn seek_to(&self, seconds: f64) -> Option<u64> {
+        self.seek_command(&["seek", &format!("{seconds:.2}"), "absolute+exact"])
     }
 
-    pub fn seek_by(&self, seconds: f64) {
-        self.command(&["seek", &format!("{seconds:.2}"), "relative+exact"]);
+    /// Seeks to the nearest keyframe, for places where exactness costs a wait.
+    pub fn seek_to_keyframes(&self, seconds: f64) -> Option<u64> {
+        self.seek_command(&["seek", &format!("{seconds:.2}"), "absolute+keyframes"])
+    }
+
+    pub fn seek_by(&self, seconds: f64) -> Option<u64> {
+        self.seek_command(&["seek", &format!("{seconds:.2}"), "relative+exact"])
     }
 
     pub fn set_volume(&self, volume: f64) {
@@ -372,35 +410,91 @@ impl Player {
     }
 
     fn command(&self, args: &[&str]) {
+        let _ = self.send(args);
+    }
+
+    /// Queues a command the parent already numbered. Only the isolated worker
+    /// uses this; public seeks take their own serials.
+    fn command_with_id(&self, id: u64, args: &[&str]) {
+        let mpv = self.0.mpv.lock().unwrap();
+        let Some(handle) = *mpv else { return };
+        if let Ok(api) = api() {
+            // SAFETY: the handle stays live while `mpv` is locked.
+            unsafe { api.command(handle, id, args) };
+        }
+    }
+
+    fn seek_command(&self, args: &[&str]) -> Option<u64> {
+        self.send(args)
+    }
+
+    /// Queues `args`, answering a serial only for a seek mpv or the worker
+    /// accepted. The serial's lock makes remote sends atomic: a dropped one
+    /// neither takes nor answers a number.
+    fn send(&self, args: &[&str]) -> Option<u64> {
         #[cfg(any(test, feature = "test-support"))]
         self.0.sent.lock().unwrap().push(args.join(" "));
+        let seek = matches!(args.first(), Some(&"seek"));
         if let Some(commands) = &self.0.commands {
-            commands
-                .try_send(args.iter().map(|s| s.to_string()).collect())
-                .ok();
-            return;
+            let mut next = self.0.seek_id.lock().unwrap();
+            let id = seek.then_some(*next);
+            let command = PlayerCommand {
+                id: id.unwrap_or(0),
+                args: args.iter().map(|s| s.to_string()).collect(),
+            };
+            if commands.try_send(command).is_err() {
+                return None;
+            }
+            if id.is_some() {
+                *next += 1;
+            }
+            return id;
         }
         let mpv = self.0.mpv.lock().unwrap();
         let Some(handle) = *mpv else {
-            return;
+            #[cfg(any(test, feature = "test-support"))]
+            if seek {
+                let mut next = self.0.seek_id.lock().unwrap();
+                let id = *next;
+                *next += 1;
+                return Some(id);
+            }
+            return None;
         };
-        if let Ok(api) = api() {
-            // SAFETY: the handle stays live while `mpv` is locked.
-            unsafe { api.command(handle, 0, args) };
+        let Ok(api) = api() else { return None };
+        let mut next = self.0.seek_id.lock().unwrap();
+        let id = seek.then_some(*next);
+        // SAFETY: the handle stays live while `mpv` is locked.
+        let code = unsafe { api.command(handle, id.unwrap_or(0), args) };
+        if code < 0 {
+            return None;
         }
+        if id.is_some() {
+            *next += 1;
+        }
+        id
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn silent(status: Status) -> Self {
-        Self(Arc::new(Shared {
-            pictures: Arc::default(),
-            status: Mutex::new(status),
-            commands: None,
-            closing: Default::default(),
-            mpv: Mutex::new(None),
-            changed: Box::new(|| {}),
-            sent: Mutex::default(),
-        }))
+        Self::silent_as(status, true)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn silent_as(status: Status, local: bool) -> Self {
+        Self(
+            Arc::new(Shared {
+                pictures: Arc::default(),
+                status: Mutex::new(status),
+                commands: None,
+                seek_id: Mutex::new(SEEK_ID_BASE),
+                closing: Default::default(),
+                mpv: Mutex::new(None),
+                changed: Box::new(|| {}),
+                sent: Mutex::default(),
+            }),
+            local,
+        )
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -421,43 +515,80 @@ impl Drop for Player {
 }
 
 impl Shared {
-    fn paint(self: &Arc<Self>, api: &Api, render: Handle, _isolated: bool) {
-        let draw = |[w, h]: [u32; 2], mut stride: usize, into: *mut u8, resized: bool| {
+    fn paint(self: &Arc<Self>, api: &Api, render: Handle, isolated: bool) {
+        let mut canvas = Canvas::default();
+        let mut pixel_format = None;
+        let mut draw = move |[w, h]: [u32; 2],
+                             mut stride: usize,
+                             into: *mut u8,
+                             resized: bool|
+              -> Option<PixelFormat> {
             // SAFETY: only this thread uses the render context.
             let fresh = unsafe { (api.render_update)(render.0) } & UPDATE_FRAME != 0;
             if !fresh && !resized {
-                return false;
+                return None;
             }
             let mut wh = [w as c_int, h as c_int];
-            let mut params = [
-                Param(PARAM_SW_SIZE, wh.as_mut_ptr().cast()),
-                Param(PARAM_SW_FORMAT, c"bgr0".as_ptr() as *mut c_void),
-                Param(PARAM_SW_STRIDE, (&raw mut stride).cast()),
-                Param(PARAM_SW_POINTER, into.cast()),
-                Param(0, std::ptr::null_mut()),
-            ];
-            // SAFETY: `into` holds `stride * h` bytes, and every parameter
-            // outlives the call. It returns when the picture should show.
-            let code = unsafe { (api.render)(render.0, params.as_mut_ptr()) };
-            if code < 0 {
+            let len = stride * h as usize;
+            let memory = if isolated { into } else { canvas.memory(len) };
+            let preferred = pixel_format.unwrap_or(PixelFormat::Rgb30);
+            let order = match preferred {
+                PixelFormat::Rgb30 => [
+                    (PixelFormat::Rgb30, c"rgb30".as_ptr()),
+                    (PixelFormat::Bgr0, c"bgr0".as_ptr()),
+                ],
+                PixelFormat::Bgr0 => [
+                    (PixelFormat::Bgr0, c"bgr0".as_ptr()),
+                    (PixelFormat::Rgb30, c"rgb30".as_ptr()),
+                ],
+            };
+            let tries = if pixel_format.is_some() { 1 } else { 2 };
+            for (format, name) in &order[..tries] {
+                let mut params = [
+                    Param(PARAM_SW_SIZE, wh.as_mut_ptr().cast()),
+                    Param(PARAM_SW_FORMAT, (*name).cast::<c_void>() as *mut c_void),
+                    Param(PARAM_SW_STRIDE, (&raw mut stride).cast()),
+                    Param(PARAM_SW_POINTER, memory.cast()),
+                    Param(0, std::ptr::null_mut()),
+                ];
+                // SAFETY: `memory` holds `stride * h` bytes, and every
+                // parameter outlives the call. It returns when the picture
+                // should show.
+                let code = unsafe { (api.render)(render.0, params.as_mut_ptr()) };
+                if code >= 0 {
+                    pixel_format = Some(*format);
+                    if !isolated {
+                        // SAFETY: both pointers hold `len` bytes: the canvas by
+                        // allocation and the GPU page by `Pictures`, and they
+                        // can't overlap. One sequential copy keeps mpv's
+                        // read-modify-write subtitle work out of write-combined memory.
+                        unsafe { std::ptr::copy_nonoverlapping(memory, into, len) };
+                    }
+                    return Some(*format);
+                }
                 log::warn!("mpv couldn't draw: {}", api.error(code));
             }
-            code >= 0
+            None
         };
         #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
-        if _isolated {
-            remote::draw(Player(self.clone()), draw).ok();
+        if isolated {
+            remote::draw(Player(self.clone(), false), &mut draw).ok();
             std::process::exit(1);
         }
-        self.pictures.paint(draw);
+        self.pictures.paint(&mut draw);
         // SAFETY: the context's last use, before the mpv handle goes.
         unsafe { (api.render_free)(render.0) };
     }
 
     fn listen(&self, api: &Api, mpv: Handle) {
         let (mut seeking, mut buffering) = (true, false);
+        // The last seek mpv accepted, and the one whose restart is still running.
+        let (mut accepted, mut running) = (0, 0);
         // How the file codes brightness, its peak, and whether `AS_CODED` applies.
         let (mut coded, mut peak, mut as_coded) = (String::new(), None, false);
+        let (mut video_width, mut video_height) = (0, 0);
+        let mut video_codec = String::new();
+        let mut video_hwdec = None;
         let mut report = Instant::now();
         loop {
             // SAFETY: only this thread waits for events. An event and what it
@@ -478,8 +609,17 @@ impl Shared {
                 }
                 // Not `video-out-params`: mpv 0.37 doesn't update it for this.
                 EVENT_COMMAND_REPLY if event.userdata == FILTER_SET => as_coded = event.error >= 0,
-                EVENT_SEEK => seeking = true,
-                EVENT_PLAYBACK_RESTART => seeking = false,
+                EVENT_COMMAND_REPLY if event.userdata >= SEEK_ID_BASE => {
+                    accepted = event.userdata;
+                }
+                EVENT_SEEK => {
+                    seeking = true;
+                    running = accepted;
+                }
+                EVENT_PLAYBACK_RESTART => {
+                    seeking = false;
+                    now.settled = running;
+                }
                 EVENT_END_FILE => {
                     // SAFETY: this event's data is an `mpv_event_end_file`.
                     let end = unsafe { &*(event.data as *const EndFile) };
@@ -505,6 +645,16 @@ impl Shared {
                             // SAFETY: a flag property's data points at an int.
                             .then(|| unsafe { *(property.data as *const c_int) } != 0)
                     };
+                    let integer = || {
+                        (property.format == FORMAT_INT64)
+                            // SAFETY: an integer property's data points at an i64.
+                            .then(|| unsafe { *(property.data as *const i64) })
+                    };
+                    let text = || {
+                        (property.format == FORMAT_STRING)
+                            // SAFETY: a string property's data points at a C string.
+                            .then(|| unsafe { string(*(property.data as *const *const c_char)) })
+                    };
                     match name.to_bytes() {
                         b"time-pos" => now.position = number().unwrap_or(now.position),
                         b"duration" => now.duration = number().unwrap_or(now.duration),
@@ -513,6 +663,26 @@ impl Shared {
                         b"mute" => now.muted = flag().unwrap_or(now.muted),
                         b"paused-for-cache" => buffering = flag().unwrap_or(false),
                         b"video-params/sig-peak" => peak = number().or(peak),
+                        b"video-params/w" => {
+                            if let Some(width) = integer().and_then(|v| u32::try_from(v).ok()) {
+                                video_width = width;
+                            }
+                        }
+                        b"video-params/h" => {
+                            if let Some(height) = integer().and_then(|v| u32::try_from(v).ok()) {
+                                video_height = height;
+                            }
+                        }
+                        b"video-format" => {
+                            if let Some(codec) = text() {
+                                video_codec = codec;
+                            }
+                        }
+                        b"hwdec-current" => {
+                            if let Some(hwdec) = text() {
+                                video_hwdec = (hwdec != "no" && !hwdec.is_empty()).then_some(hwdec);
+                            }
+                        }
                         b"video-params/gamma" if property.format == FORMAT_STRING => {
                             let was = Hdr::new(&coded, None).is_some();
                             // SAFETY: a string property's data points at a C string.
@@ -535,6 +705,7 @@ impl Shared {
                 }
                 _ => {}
             }
+            now.video = video_info(video_width, video_height, &video_codec, &video_hwdec);
             now.hdr = Hdr::new(&coded, peak).filter(|_| as_coded);
             if now.hdr != before.hdr {
                 self.pictures.set_hdr(now.hdr);
@@ -608,6 +779,15 @@ fn reason(api: &Api, code: c_int) -> String {
         ERROR_UNKNOWN_FORMAT => "it isn't a video Rlex can read.".into(),
         _ => api.error(code),
     }
+}
+
+fn video_info(width: u32, height: u32, codec: &str, hwdec: &Option<String>) -> Option<VideoInfo> {
+    (width > 0 && height > 0).then(|| VideoInfo {
+        width,
+        height,
+        codec: codec.into(),
+        hwdec: hwdec.clone(),
+    })
 }
 
 fn parse_tracks(json: &str) -> Vec<Track> {

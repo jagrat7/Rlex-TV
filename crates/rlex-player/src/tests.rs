@@ -67,6 +67,11 @@ mod live_tests {
         let status = wait(&player, "the start", |s| !s.loading && s.duration > 0.0);
         assert!(status.position >= 3.9, "resumed at {}", status.position);
         assert!((status.duration - 12.0).abs() < 0.5);
+        let video = status.video.expect("the video's size and codec");
+        assert_eq!(
+            (video.width, video.height, video.codec.as_str()),
+            (320, 180, "h264")
+        );
         let titles: Vec<_> = status.tracks.iter().map(|t| (t.kind, t.id)).collect();
         assert_eq!(
             titles,
@@ -79,13 +84,19 @@ mod live_tests {
 
         player.toggle_pause();
         wait(&player, "the pause", |s| s.paused);
-        player.seek_to(8.0);
-        wait(&player, "the seek", |s| {
-            !s.loading && (s.position - 8.0).abs() < 0.2
+        let serial = player
+            .seek_to_keyframes(6.0)
+            .expect("the keyframe seek was accepted");
+        wait(&player, "the keyframe seek", |s| {
+            !s.loading && s.settled >= serial
         });
-        player.seek_by(-5.0);
+        let serial = player.seek_to(8.0).expect("the seek was accepted");
+        wait(&player, "the seek", |s| {
+            !s.loading && s.settled >= serial && (s.position - 8.0).abs() < 0.2
+        });
+        let serial = player.seek_by(-5.0).expect("the skip was accepted");
         wait(&player, "the skip back", |s| {
-            !s.loading && (s.position - 3.0).abs() < 0.2
+            !s.loading && s.settled >= serial && (s.position - 3.0).abs() < 0.2
         });
 
         let selected = |s: &Status, kind, id| {

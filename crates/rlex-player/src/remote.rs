@@ -3,11 +3,12 @@
 
 use super::platform::Pipe;
 use super::*;
+use crate::picture::{FRAME_CAPACITY, PixelFormat};
 use std::io::{Read, Write};
 use std::sync::mpsc;
 use std::time::Instant;
 
-pub(super) const CAPACITY: usize = 64 << 20;
+pub(super) const CAPACITY: usize = FRAME_CAPACITY;
 const FAILED: &str = "The isolated video player stopped. Check the sandbox and libmpv.";
 
 fn send(pipe: &mut Pipe, value: &impl Serialize) -> anyhow::Result<()> {
@@ -32,7 +33,7 @@ fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe) -> anyhow::Result<T>
 struct Request {
     size: [u32; 2],
     force: bool,
-    commands: Vec<Vec<String>>,
+    commands: Vec<PlayerCommand>,
 }
 
 fn checked(mut status: Status) -> anyhow::Result<Status> {
@@ -51,6 +52,15 @@ fn checked(mut status: Status) -> anyhow::Result<Status> {
         for name in [&mut t.title, &mut t.lang].into_iter().flatten() {
             *name = rlex_core::library::plain(name, 100);
         }
+    }
+    if let Some(video) = &mut status.video {
+        anyhow::ensure!((1..=16384).contains(&video.width) && (1..=16384).contains(&video.height));
+        video.codec = rlex_core::library::plain(&video.codec, 32);
+        video.hwdec = video
+            .hwdec
+            .as_deref()
+            .map(|hwdec| rlex_core::library::plain(hwdec, 32))
+            .filter(|hwdec| !hwdec.is_empty());
     }
     if let Some(Err(err)) = &mut status.ended {
         *err = "The isolated player couldn't read this video.".into();
@@ -76,12 +86,13 @@ pub(super) fn start(
         }),
         mpv: Mutex::new(None),
         commands: Some(commands),
+        seek_id: Mutex::new(SEEK_ID_BASE),
         closing: Default::default(),
         changed: Box::new(changed),
         #[cfg(any(test, feature = "test-support"))]
         sent: Mutex::default(),
     });
-    let player = Player(shared.clone());
+    let player = Player(shared.clone(), false);
     let (beat, watch) = mpsc::sync_channel(1);
     let (cancel, stop) = tokio::sync::oneshot::channel();
     let pictures = shared.pictures.clone();
@@ -151,13 +162,15 @@ pub(super) fn start(
                 page.size = size;
                 page.force |= resized;
                 page.ready = false;
-                return false;
+                return None;
             }
             page.ready = false;
             let n = stride * size[1] as usize;
             // SAFETY: the GPU page size and stride both come from Pictures.
             // Only the OS reads the shared page, which can change at any time.
-            n <= CAPACITY && unsafe { frame.copy(into, n) }
+            (n <= CAPACITY && unsafe { frame.copy(into, n) })
+                .then_some(page.format)
+                .flatten()
         });
     })?;
     shared.pictures.due();
@@ -180,12 +193,13 @@ struct Surface {
     size: [u32; 2],
     force: bool,
     ready: bool,
+    format: Option<PixelFormat>,
 }
 
 fn run(
     shared: &Shared,
     pipe: &mut Pipe,
-    commands: mpsc::Receiver<Vec<String>>,
+    commands: mpsc::Receiver<PlayerCommand>,
     surface: Arc<Mutex<Surface>>,
     beat: mpsc::SyncSender<()>,
     audio: platform::Audio,
@@ -204,9 +218,9 @@ fn run(
         let commands: Vec<_> = commands.try_iter().take(64).collect();
         let drops_audio = commands
             .iter()
-            .any(|cmd| match cmd.first().map(String::as_str) {
+            .any(|cmd| match cmd.args.first().map(String::as_str) {
                 Some("seek") => true,
-                Some("set") => matches!(cmd.get(1).map(String::as_str), Some("aid" | "mute")),
+                Some("set") => matches!(cmd.args.get(1).map(String::as_str), Some("aid" | "mute")),
                 _ => false,
             });
         if drops_audio {
@@ -233,7 +247,7 @@ fn run(
                 commands,
             },
         )?;
-        let (status, fresh): (Status, bool) = receive(pipe)?;
+        let (status, painted): (Status, Option<PixelFormat>) = receive(pipe)?;
         let status = checked(status)?;
         shared.pictures.set_hdr(status.hdr);
         beat.try_send(()).ok();
@@ -254,9 +268,10 @@ fn run(
             position = status.position;
         }
         anyhow::ensure!(progress.elapsed() < Duration::from_secs(65));
-        if fresh && size[0] > 0 {
+        if let Some(format) = painted.filter(|_| size[0] > 0) {
             let mut page = surface.lock().unwrap();
             if page.size == size {
+                page.format = Some(format);
                 page.ready = true;
                 shared.pictures.due();
             }
@@ -322,7 +337,7 @@ pub fn worker() -> ! {
 
 pub(super) fn draw(
     player: Player,
-    mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool,
+    mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> Option<PixelFormat>,
 ) -> anyhow::Result<()> {
     let mut pipe = CONTROL
         .lock()
@@ -337,7 +352,8 @@ pub(super) fn draw(
             commands,
         } = receive(&mut pipe)?;
         for command in commands {
-            player.command(&command.iter().map(String::as_str).collect::<Vec<_>>());
+            let args: Vec<_> = command.args.iter().map(String::as_str).collect();
+            player.command_with_id(command.id, &args);
         }
         let stride = (size[0] as usize).next_multiple_of(64) * 4;
         anyhow::ensure!(
@@ -345,8 +361,10 @@ pub(super) fn draw(
                 .checked_mul(size[1] as usize)
                 .is_some_and(|n| n <= CAPACITY)
         );
-        let fresh = size[0] > 0 && size[1] > 0 && paint(size, stride, pixels.cast(), force);
-        send(&mut pipe, &(player.status(), fresh))?;
+        let painted = (size[0] > 0 && size[1] > 0)
+            .then(|| paint(size, stride, pixels.cast(), force))
+            .flatten();
+        send(&mut pipe, &(player.status(), painted))?;
     }
 }
 
@@ -387,5 +405,24 @@ mod tests {
         );
         status.tracks[0].id = -2;
         assert!(checked(status).is_err());
+    }
+
+    #[test]
+    fn checked_clips_video_text_and_refuses_impossible_sizes() {
+        let video = |width, height| VideoInfo {
+            width,
+            height,
+            codec: "hevc\nmore-codec-than-any-codec-needs".into(),
+            hwdec: Some("vaapi\u{202e}copy".into()),
+        };
+        let status = |video| Status {
+            video: Some(video),
+            ..Status::default()
+        };
+        let out = checked(status(video(3840, 1608))).unwrap().video.unwrap();
+        assert_eq!(out.codec, "hevcmore-codec-than-any-codec-ne");
+        assert_eq!(out.hwdec.as_deref(), Some("vaapicopy"));
+        assert!(checked(status(video(0, 1608))).is_err());
+        assert!(checked(status(video(3840, 16385))).is_err());
     }
 }

@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Live, OverlayHandle, PointerButton, Tx, Waker, el};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Live, PointerButton, Tx, Waker, el};
 
 pub use crate::detail::{self, Detail, cast, ratings, sources};
 pub use crate::pages::settings::{cache, computers, downloads};
@@ -47,13 +47,11 @@ pub fn run(instance: Option<Instance>) {
     if !args.iter().any(|a| a == "--scroll-bars") {
         args.extend(["--scroll-bars".into(), "always".into()]);
     }
-    let mut app = rune::App::new(spec)
+    let app = rune::App::new(spec)
         .args(args)
         .compositor(rlex_player::picture::Screen::default());
     #[cfg(windows)]
-    {
-        app = app.on_window(crate::window_icon::set);
-    }
+    let app = app.on_window(crate::window_icon::set);
     let handle = app.handle();
     if let Some(instance) = &instance {
         let window = handle.clone();
@@ -61,11 +59,9 @@ pub fn run(instance: Option<Instance>) {
             log::warn!("{err:#}");
         }
     }
-    let full = player::add_full(&mut app, Bg::new(handle.clone()));
     let ready = handle.clone();
     app.init(move || {
         let mut app = App::new(Bg::new(handle));
-        app.full = Some(full);
         // A headless render starts loading straight away and waits for it in
         // `poll`; a window waits for its first frame.
         if rune::is_headless() {
@@ -74,10 +70,52 @@ pub fn run(instance: Option<Instance>) {
         }
         app
     })
+    .on_window_geometry(App::window_geometry)
     .on_ready(move |_| ready.update(|s, _| s.start(true)))
     .on_close(|s, tx| s.close_player(tx))
     .run();
     rlex_player::finish();
+}
+
+const FULLSCREEN_TIMEOUT_SECS: f64 = 1.5;
+
+/// The window's native full-screen state and any request still waiting for the OS.
+#[derive(Default)]
+pub struct FullScreen {
+    /// The OS-confirmed state.
+    pub on: bool,
+    /// A state Rlex asked for, until the OS agrees or the request times out.
+    pub want: Option<bool>,
+    pub want_at: Option<f64>,
+    /// Whether Rlex's player put the window here, rather than the window manager.
+    pub ours: bool,
+}
+
+impl FullScreen {
+    pub fn effective(&self) -> bool {
+        self.want.unwrap_or(self.on)
+    }
+
+    fn ask(&mut self, on: bool, clock: f64, tx: &mut Tx) {
+        self.want = Some(on);
+        self.want_at = Some(clock);
+        tx.set_full_screen(on);
+        tx.wake_after(Duration::from_secs_f64(FULLSCREEN_TIMEOUT_SECS));
+    }
+
+    fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let Some(want) = self.want else {
+            return false;
+        };
+        let left = FULLSCREEN_TIMEOUT_SECS - (clock - self.want_at.unwrap_or(clock));
+        if self.on == want || left <= 0.0 {
+            self.want = None;
+            self.want_at = None;
+            return true;
+        }
+        tx.wake_after(Duration::from_secs_f64(left));
+        false
+    }
 }
 
 /// The pages the top bar switches between.
@@ -227,7 +265,7 @@ pub struct App {
     /// The title, video, file or stream whose player is starting.
     pub starting: Option<String>,
     pub player: Option<player::Screen>,
-    pub full: Option<OverlayHandle<player::Full>>,
+    pub full: FullScreen,
     pub awake: Option<Awake>,
     pub sound: (f64, bool),
     /// How solid the top bar is: clear over the top of a page, solid once it
@@ -266,7 +304,7 @@ impl App {
             toasts: Toasts::default(),
             starting: None,
             player: None,
-            full: None,
+            full: FullScreen::default(),
             awake: None,
             sound: (100.0, false),
             bar: Live::new(0.0),
@@ -305,6 +343,36 @@ impl App {
             if self.core.sharing.on {
                 self.start_sharing();
             }
+        }
+    }
+
+    pub(crate) fn window_geometry(&mut self, geometry: rune::WindowGeometry, tx: &mut Tx) -> bool {
+        self.fullscreen_geometry(geometry.full_screen, tx)
+    }
+
+    pub(crate) fn fullscreen_geometry(&mut self, on: bool, tx: &mut Tx) -> bool {
+        let before = (self.full.on, self.full.want, self.full.ours);
+        self.full.on = on;
+        if !on {
+            self.full.ours = false;
+        }
+        self.full.settle(tx.clock(), tx);
+        before != (self.full.on, self.full.want, self.full.ours)
+    }
+
+    pub(crate) fn tick_fullscreen(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.full.settle(clock, tx)
+    }
+
+    pub(crate) fn player_fullscreen(&mut self, on: bool, tx: &mut Tx) {
+        self.full.ours = on;
+        self.full.ask(on, tx.clock(), tx);
+    }
+
+    pub(crate) fn leave_player_fullscreen(&mut self, tx: &mut Tx) {
+        if self.full.ours {
+            self.full.ours = false;
+            self.full.ask(false, tx.clock(), tx);
         }
     }
 
@@ -399,8 +467,7 @@ pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
             .w_full()
             .h_full()
             .role("application")
-            .on_window_focus(|s: &mut App, focused, _| s.player_focus(focused))
-            .child(player::view(screen, cx))
+            .child(player::view(screen, s.full.effective(), cx))
             .children(computers::ask_dialog(s))
             .child(toast::stack(s));
     }
@@ -448,6 +515,7 @@ pub(crate) fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.search.land();
     changed |= s.toasts.tick(clock, tx);
     changed |= s.refresh_downloads(clock, tx);
+    changed |= s.tick_fullscreen(clock, tx);
     s.poll_cache(clock, tx);
     s.refresh_computers(clock, tx);
     s.look_for_computers(clock, tx);

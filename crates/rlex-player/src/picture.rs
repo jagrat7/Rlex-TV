@@ -12,6 +12,35 @@ use serde::{Deserialize, Serialize};
 
 /// One to draw into, one waiting for the window, two being fetched.
 const PAGES: usize = 4;
+/// The shared-memory frame's largest size for linked playback.
+pub(crate) const FRAME_CAPACITY: usize = 64 << 20;
+const MAX_SIDE: u32 = 8192;
+
+/// How mpv packs one pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PixelFormat {
+    /// Ten bits a colour, red in the high bits on little-endian CPUs.
+    Rgb30,
+    /// Eight bits a colour, blue first.
+    #[default]
+    Bgr0,
+}
+
+impl PixelFormat {
+    fn texture_format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Rgb30 => wgpu::TextureFormat::Rgb10a2Unorm,
+            Self::Bgr0 => wgpu::TextureFormat::Bgra8Unorm,
+        }
+    }
+
+    fn swaps_red_blue(self) -> f32 {
+        match self {
+            Self::Rgb30 => 1.0,
+            Self::Bgr0 => 0.0,
+        }
+    }
+}
 
 /// The colours of a picture made for HDR screens. Its pixels hold them as they
 /// were coded, in BT.2020, and `picture.wgsl` brings them down to what other
@@ -88,15 +117,57 @@ pub struct Page {
     buffer: wgpu::Buffer,
     gpu: DeviceKey,
     size: [u32; 2],
+    format: PixelFormat,
 }
 
 fn stride([w, _]: [u32; 2]) -> u32 {
-    (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+    stride_bytes(w) as u32
+}
+
+fn stride_bytes(w: u32) -> u64 {
+    (u64::from(w) * 4).next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))
+}
+
+fn frame_bytes(size: [u32; 2]) -> u64 {
+    stride_bytes(size[0]).saturating_mul(u64::from(size[1]))
+}
+
+fn fits(size: [u32; 2]) -> bool {
+    size[0] <= MAX_SIDE && size[1] <= MAX_SIDE && frame_bytes(size) <= FRAME_CAPACITY as u64
+}
+
+fn clamped_size(size: [u32; 2]) -> [u32; 2] {
+    let [w, h] = size;
+    if w == 0 || h == 0 {
+        return size;
+    }
+    if fits(size) {
+        return size;
+    }
+    let mut low = 1;
+    let mut high = w.min(MAX_SIDE);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        let scaled_h = ((u64::from(mid) * u64::from(h)) / u64::from(w)).max(1) as u32;
+        if fits([mid, scaled_h]) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let scaled_h = ((u64::from(low) * u64::from(h)) / u64::from(w)).max(1) as u32;
+    let scaled = [low, scaled_h];
+    if fits(scaled) {
+        scaled
+    } else {
+        [low.min(MAX_SIDE), scaled_h.min(MAX_SIDE)]
+    }
 }
 
 impl Pictures {
     /// Pictures are drawn at `size` device pixels from now on.
     pub fn resize(&self, size: [u32; 2]) {
+        let size = clamped_size(size);
         self.change(|s| {
             if size != s.size && size[0] > 0 && size[1] > 0 {
                 s.size = size;
@@ -138,11 +209,15 @@ impl Pictures {
     }
 
     /// Draws with `paint` whenever a picture is due, until [`Self::stop`]. It
-    /// gets the size, the bytes from one row to the next, and where to draw;
-    /// `false` means it left the picture as it was.
-    pub fn paint(&self, mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> bool) {
+    /// gets the size, the bytes from one row to the next, and where to draw.
+    /// `None` means it left the picture as it was; otherwise it answers how
+    /// the pixels are packed.
+    pub fn paint(
+        &self,
+        mut paint: impl FnMut([u32; 2], usize, *mut u8, bool) -> Option<PixelFormat>,
+    ) {
         let mut drawn = [0, 0];
-        while let Some((page, blank)) = self.page() {
+        while let Some((mut page, blank)) = self.page() {
             let size = page.size;
             let painted = match page.buffer.get_mapped_range_mut(..) {
                 Ok(mut view) => {
@@ -151,13 +226,14 @@ impl Pictures {
                 }
                 Err(err) => {
                     log::warn!("video memory: {err}");
-                    false
+                    None
                 }
             };
-            if !painted {
+            let Some(format) = painted else {
                 self.change(|s| s.free.push(page));
                 continue;
-            }
+            };
+            page.format = format;
             drawn = size;
             self.change(|s| {
                 let unseen = s.newest.replace(page);
@@ -209,6 +285,7 @@ impl Pictures {
                     buffer,
                     gpu: key,
                     size,
+                    format: PixelFormat::default(),
                 };
                 return Some((page, blank));
             }
@@ -266,7 +343,7 @@ struct Gpu {
     sampler: wgpu::Sampler,
     place: wgpu::Buffer,
     pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
-    shown: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    shown: Option<(wgpu::Texture, wgpu::BindGroup, PixelFormat)>,
 }
 
 impl<S: Shows> Compositor<S> for Screen {
@@ -371,14 +448,18 @@ impl Gpu {
             height,
             depth_or_array_layers: 1,
         };
-        if self.shown.as_ref().is_none_or(|(t, _)| t.size() != size) {
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|(t, _, format)| t.size() != size || *format != page.format)
+        {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("video"),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Bgra8Unorm,
+                format: page.format.texture_format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
@@ -401,9 +482,9 @@ impl Gpu {
                     },
                 ],
             });
-            self.shown = Some((texture, bind));
+            self.shown = Some((texture, bind, page.format));
         }
-        let (texture, _) = self.shown.as_ref().expect("made above");
+        let (texture, ..) = self.shown.as_ref().expect("made above");
         page.buffer.unmap();
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
@@ -438,7 +519,7 @@ impl Gpu {
         format: wgpu::TextureFormat,
         hdr: Option<Hdr>,
     ) {
-        let Some((texture, bind)) = &self.shown else {
+        let Some((texture, bind, pixels)) = &self.shown else {
             return;
         };
         let [pw, ph] = [texture.width() as f32, texture.height() as f32];
@@ -455,7 +536,9 @@ impl Gpu {
         ];
         let coded = hdr.map_or(0.0, |hdr| if hdr.hlg { 2.0 } else { 1.0 });
         let peak = hdr.map_or(0.0, |hdr| hdr.peak);
-        let place = corners.into_iter().chain([coded, peak, SDR_WHITE, 0.0]);
+        let place = corners
+            .into_iter()
+            .chain([coded, peak, SDR_WHITE, pixels.swaps_red_blue()]);
         // On the stack: this runs on every frame the window draws.
         let mut bytes = [0u8; 32];
         for (into, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(place) {
@@ -517,6 +600,17 @@ fn pipeline(
 mod tests {
     use super::*;
     use tear_pbt::prelude::*;
+
+    #[test]
+    fn clamps_viewports_to_the_shared_frame_limits() {
+        assert_eq!(clamped_size([1920, 1080]), [1920, 1080]);
+        assert_eq!(clamped_size([16384, 8192]), [5761, 2880]);
+        assert_eq!(clamped_size([8192, 8192]), [4096, 4096]);
+        for size in [[12000, 12000], [8192, 16384], [u32::MAX, u32::MAX]] {
+            let clamped = clamped_size(size);
+            assert!(fits(clamped), "{size:?} clamped to {clamped:?}");
+        }
+    }
 
     #[tear_pbt::test]
     fn prop_hdr_peak_is_always_finite_and_in_valid_range() {
