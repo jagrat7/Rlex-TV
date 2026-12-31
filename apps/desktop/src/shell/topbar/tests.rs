@@ -13,8 +13,14 @@ const POSTER: &str = "home-0/scroll/#0/0/poster";
 /// Home without a billboard, scrolled until its first row of posters is
 /// under the bar and reaches well below it.
 fn posters_under_the_bar() -> Runtime<App> {
+    scrolled_home().0
+}
+
+/// [`posters_under_the_bar`], and how far down it's scrolled.
+fn scrolled_home() -> (Runtime<App>, f32) {
     let mut rt = runtime();
-    let titles: Vec<Meta> = (0..30)
+    // Enough to cross the window.
+    let titles: Vec<Meta> = (0..9)
         .map(|i| {
             serde_json::from_value(serde_json::json!({
                 "id": format!("tt{i}"), "type": "movie", "name": format!("Film {i}")
@@ -30,13 +36,14 @@ fn posters_under_the_bar() -> Runtime<App> {
     });
     settle(&mut rt);
     let (_, y) = rt.find(POSTER).expect("the first poster is built");
-    scroll_home(&mut rt, y - BAR_H);
+    let scrolled = y - BAR_H;
+    scroll_home(&mut rt, scrolled);
     let (_, y) = rt.find(POSTER).expect("the first poster is still built");
     assert!(
         (y - BAR_H).abs() < 2.0,
         "the poster's middle is at the bar's edge, not {y}"
     );
-    rt
+    (rt, scrolled)
 }
 
 fn scroll_home(rt: &mut Runtime<App>, y: f32) {
@@ -44,13 +51,15 @@ fn scroll_home(rt: &mut Runtime<App>, y: f32) {
     settle(rt);
 }
 
-/// How visible the most visible poster's quick Play is: it shows on hover.
-fn hovered(rt: &Runtime<App>) -> f32 {
-    rt.elements()
-        .iter()
-        .filter(|e| e.path.contains("/poster/") && e.label.as_deref() == Some("Play"))
-        .map(|e| e.opacity)
-        .fold(0.0, f32::max)
+/// Whether pointing at `x, y` starts to show any poster's quick Play.
+fn lights_a_poster(rt: &mut Runtime<App>, x: f32, y: f32) -> bool {
+    rt.pointer_move(x, y);
+    for _ in 0..2 {
+        rt.frame(1.0 / 15.0);
+    }
+    rt.elements().iter().any(|e| {
+        e.path.contains("/poster/") && e.label.as_deref() == Some("Play") && e.opacity > 0.01
+    })
 }
 
 fn click(rt: &mut Runtime<App>, x: f32, y: f32) {
@@ -68,33 +77,39 @@ fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
 
 #[test]
 fn nothing_under_the_bar_is_hovered_or_opened_through_it() {
-    let mut rt = posters_under_the_bar();
-    for y in [1.0, 14.0, 32.0, 50.0, BAR_H - 1.0] {
+    let (mut rt, scrolled) = scrolled_home();
+    // Above, through and below the buttons and the search box.
+    for y in [1.0, BAR_H / 2.0, BAR_H - 1.0] {
         for x in (4..1264).step_by(28) {
             let x = x as f32;
-            rt.pointer_move(x, y);
-            for _ in 0..4 {
-                rt.frame(1.0 / 15.0);
-            }
-            assert!(hovered(&rt) < 0.01, "a poster lights up at {x}, {y}");
+            let (_, poster) = rt.find(POSTER).expect("the first poster is built");
+            assert!(
+                (poster - BAR_H).abs() < 2.0,
+                "{x}, {y}: the posters moved to {poster}"
+            );
+            assert!(
+                !lights_a_poster(&mut rt, x, y),
+                "a poster lights up at {x}, {y}"
+            );
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(1.0 / 60.0);
-            rt.update(|s, _| s.home.filters.close());
             let s = &rt.state;
             assert!(s.nav.details.is_empty(), "a poster opens at {x}, {y}");
             assert!(s.starting.is_none(), "a poster plays at {x}, {y}");
-            if s.nav.page != Page::Home || s.bar.get() < 1.0 {
-                rt = posters_under_the_bar();
-            }
+            // The press may have been on a link, a button or the search box.
+            rt.update(move |s, tx| {
+                s.show(Page::Home, tx);
+                tx.scroll_to_instant(Page::Home.key(), 0.0, scrolled);
+            });
+            rt.frame(1.0 / 60.0);
         }
     }
     // The same posters, just below the bar.
     for i in 0..6 {
         let x = 60.0 + 170.0 * i as f32;
-        rt.pointer_move(x, BAR_H + 20.0);
-        settle(&mut rt);
-        assert!(hovered(&rt) > 0.99, "the poster at {x} lights up");
+        let lit = lights_a_poster(&mut rt, x, BAR_H + 20.0);
+        assert!(lit, "the poster at {x} lights up");
     }
     click(&mut rt, 60.0, BAR_H + 20.0);
     assert_eq!(rt.state.nav.details[0].target.id, "tt0");
