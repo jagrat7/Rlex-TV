@@ -370,6 +370,7 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
         )
         .child(crate::app::scroll::scroll_area(
             &d.scroll_key(),
+            0.0,
             content.pb(64.0),
             move |at| scrolled.set(at.offset[1]),
         ))

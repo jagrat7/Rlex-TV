@@ -365,6 +365,7 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
                 .h(room(found.len()))
                 .child(crate::app::scroll::scroll_area(
                     "match-results",
+                    0.0,
                     list,
                     |_| {},
                 ))

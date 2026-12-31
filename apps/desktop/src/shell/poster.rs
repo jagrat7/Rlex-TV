@@ -14,6 +14,9 @@ use crate::app::{Action, App, icons};
 
 pub const CARD_W: f32 = 156.0;
 pub const POSTER_H: f32 = CARD_W * 1.5;
+/// The title and the line under it, with the gaps above them.
+pub const CAPTION_H: f32 = 50.0;
+const ART_STEP: f32 = 24.0;
 const RADIUS: f32 = 10.0;
 
 pub struct Card {
@@ -108,7 +111,7 @@ impl Card {
         let art = self
             .poster
             .as_deref()
-            .map(|url| s.images.get(url, px([w, h], scale)));
+            .map(|url| s.images.get(url, px(art_size(w), scale)));
         let image = match &art {
             Some(art) if !art.failed => el()
                 .w_full()
@@ -245,6 +248,14 @@ impl Card {
     }
 }
 
+/// The size to fetch a poster at for a card `width` wide. Cards in a grid take
+/// any width as the window resizes, and each size is a download of its own, so
+/// widths go up in steps.
+fn art_size(width: f32) -> [f32; 2] {
+    let w = CARD_W + ((width - CARD_W) / ART_STEP).ceil() * ART_STEP;
+    [w, w * 1.5]
+}
+
 /// Stands in for a missing or broken poster: the title on a flat tile.
 fn stand_in(title: &str) -> El {
     el().w_full().h_full().center().padding(12.0).child(
@@ -258,19 +269,23 @@ fn stand_in(title: &str) -> El {
     )
 }
 
+/// A card's silhouette while its title loads.
+pub fn skeleton_card(width: f32) -> El {
+    col()
+        .w(width)
+        .h(width * 1.5 + CAPTION_H)
+        .gap(8.0)
+        .child(skeleton(Some(width), width * 1.5))
+        .child(skeleton(Some(width * 0.75), 14.0))
+        .child(skeleton(Some(width * 0.45), 12.0))
+}
+
 /// A strip's silhouette while its titles load: the same height as real
 /// cards, so nothing moves when they arrive.
 pub fn skeleton_strip() -> El {
     let mut cards = rune::row().gap(14.0).px(crate::app::theme::space::PAGE);
     for _ in 0..10 {
-        cards = cards.child(
-            col()
-                .w(CARD_W)
-                .gap(8.0)
-                .child(skeleton(Some(CARD_W), POSTER_H))
-                .child(skeleton(Some(CARD_W * 0.75), 14.0))
-                .child(skeleton(Some(CARD_W * 0.45), 12.0)),
-        );
+        cards = cards.child(skeleton_card(CARD_W));
     }
     el().key("loading")
         .w_full()

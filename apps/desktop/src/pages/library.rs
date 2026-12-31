@@ -9,15 +9,14 @@ use std::rc::Rc;
 
 use rune::{Cx, El, FileDialogOptions, GrowthSpec, Tx, col, row};
 
+use crate::app::grid::Grid;
 use crate::app::home::title_card_actions;
-use crate::app::poster::{CARD_W, Card};
+use crate::app::poster::Card;
 use crate::app::theme::space;
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{Button, Size, Variant, busy, empty_state, page_title};
 use crate::app::{Action, App, DetailTarget, Page, icons, scroller};
 use rlex_core::library::{self, Library, LibraryTitle};
-
-const GAP: f32 = 18.0;
 
 impl App {
     /// Asks for a folder and adds it to the library.
@@ -111,14 +110,8 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
         );
     }
 
-    // As many columns as fit, each card widened to share the spare room.
-    let width = cx
-        .layout_size(Page::Library.key())
-        .map_or(1280.0, |[w, _]| w)
-        - 2.0 * space::PAGE;
-    let columns = (((width + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
-    let card_w = (width - GAP * (columns - 1) as f32) / columns as f32;
-    let lines = titles.len().div_ceil(columns);
+    let grid = Grid::fit(cx);
+    let lines = grid.lines(titles.len());
     let scale = cx.env().scale;
 
     let build = move |s: &App, i: usize| -> El {
@@ -130,20 +123,9 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
                 .pb(24.0)
                 .child(header(s));
         }
-        let start = (i - 1) * columns;
-        let mut line = row()
-            .w_full()
-            .px(space::PAGE)
-            .pb(28.0)
-            .gap(GAP)
-            .items_start();
-        for (n, title) in titles[start..(start + columns).min(titles.len())]
-            .iter()
-            .enumerate()
-        {
-            line = line.child(title_card(s, start + n, title, card_w, scale));
-        }
-        line
+        grid.line(i - 1, titles.len(), |n, width| {
+            title_card(s, n, &titles[n], width, scale)
+        })
     };
     scroller(
         s,
@@ -152,7 +134,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
             .key("library-lines")
             .w_full()
             .growth(GrowthSpec::default())
-            .virtual_rows(lines + 1, CARD_W * 1.5 + 80.0, line_key, build),
+            .virtual_rows(lines + 1, grid.line_h(), line_key, build),
     )
 }
 

@@ -22,7 +22,7 @@ pub use crate::shell::images::Images;
 pub use crate::shell::strip::Strips;
 pub use crate::shell::toast::Toasts;
 pub use crate::shell::{
-    dev, format, icons, images, poster, scroll, strip, theme, toast, topbar, widgets,
+    dev, format, grid, icons, images, poster, scroll, strip, theme, toast, topbar, widgets,
 };
 pub use rlex_core::addons::Meta;
 
@@ -468,7 +468,7 @@ pub fn on(action: Action) -> impl Fn(&mut App, &mut Tx) + 'static {
 /// solid, and where it's left is where it comes back to.
 pub fn scroller(s: &App, page: Page, content: El) -> El {
     let (bar, scrolled) = (s.bar.clone(), s.scrolled.clone());
-    scroll::scroll_area(page.key(), content, move |at| {
+    scroll::scroll_area(page.key(), topbar::BAR_H, content, move |at| {
         bar.set((at.offset[1] / 96.0).clamp(0.0, 1.0));
         scrolled[page as usize].set(at.offset[1]);
     })

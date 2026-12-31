@@ -11,7 +11,7 @@ use rune::{Cx, El, SurfaceFit, col, el, row, text};
 
 use crate::app::format::{fmt_runtime, fmt_time_left, short_episode};
 use crate::app::play::item_from_entry;
-use crate::app::poster::{Card, POSTER_H, skeleton_strip};
+use crate::app::poster::{CARD_W, Card, POSTER_H, skeleton_strip};
 use crate::app::ratings::badges;
 use crate::app::strip::strip;
 use crate::app::theme::{space, t, ty};
@@ -175,7 +175,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
                     continue;
                 }
                 strip(s, &format!("filtered-{i}"), matches.len(), POSTER_H, |i| {
-                    meta_card(s, i, matches[i], scale)
+                    meta_card(s, i, matches[i], CARD_W, scale)
                 })
             }
             Load::Ready(items) if items.is_empty() => muted("Nothing here yet.").mx(space::PAGE),
@@ -216,11 +216,11 @@ pub fn shelf(title: &str, body: El) -> El {
 /// A strip of catalog titles: clicking opens one, its Play plays it.
 pub fn meta_strip(s: &App, key: &str, items: &[Meta], scale: f32) -> El {
     strip(s, key, items.len(), POSTER_H, |i| {
-        meta_card(s, i, &items[i], scale)
+        meta_card(s, i, &items[i], CARD_W, scale)
     })
 }
 
-pub fn meta_card(s: &App, i: usize, meta: &Meta, scale: f32) -> El {
+pub fn meta_card(s: &App, i: usize, meta: &Meta, width: f32, scale: f32) -> El {
     let target = DetailTarget::from_meta(meta);
     title_card_actions(
         s,
@@ -228,6 +228,7 @@ pub fn meta_card(s: &App, i: usize, meta: &Meta, scale: f32) -> El {
             .poster(meta.poster.as_deref())
             .subtitle(meta.year_label().map(str::to_string))
             .rating(meta.imdb_rating.as_deref())
+            .width(width)
             .busy(s.is_starting(&meta.id)),
         &meta.kind,
         Action::PlayTitle(target.clone()),
