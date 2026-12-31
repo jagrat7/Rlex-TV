@@ -5,8 +5,9 @@
 #   - Run this workflow (Actions → Release → Run workflow) and pick patch, minor or
 #     major, or type an exact version. It writes the version into Cargo.toml and Cargo.lock,
 #     builds and tests, commits "Release vX" to main, then tags that commit and publishes.
-#   - Push a new version in Cargo.toml to main. Pushes that touch Cargo.toml without a new
-#     version (adding a dependency, say) skip, because the version's tag already exists.
+#   - Push a new version in Cargo.toml to main. Pushes that touch Cargo.toml or Cargo.lock
+#     without a new version build and test but publish nothing: only runs on main can fill the
+#     caches that releases and new pull requests start from.
 #
 # A version with a suffix (0.3.0-beta.1) or the "pre-release" box makes a pre-release;
 # anything else is a full release and becomes /releases/latest.
@@ -18,7 +19,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml]
+    paths: [Cargo.toml, Cargo.lock]
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -46,13 +47,19 @@ on:
         type: boolean
         default: false
 
-# One release at a time; pull request runs replace their own older runs.
+# Pull request runs replace their own older runs. A release started by hand doesn't wait for
+# a push that's only filling caches; the publish job takes one release at a time.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  group: ${{ github.event_name == 'pull_request' && github.ref || format('release-{0}', github.event_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+
+env:
+  # rust-cache's key doesn't cover Cargo.toml's [profile] tables. Change this with them, or
+  # every run restores dependencies built for the old profile and compiles them all again.
+  CACHE_PREFIX: v2-fast
 
 jobs:
   plan:
@@ -60,7 +67,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      build: ${{ steps.plan.outputs.build }}
       stamp: ${{ steps.plan.outputs.stamp }}
       release: ${{ steps.plan.outputs.release }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
@@ -80,7 +86,7 @@ jobs:
           current=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           tag_exists() { git ls-remote --exit-code --tags origin "refs/tags/v$1" >/dev/null; }
 
-          build=true stamp=false release=false
+          stamp=false release=false
           case $EVENT in
             pull_request)
               version=$current
@@ -88,8 +94,7 @@ jobs:
             push)
               version=$current
               if tag_exists "$version"; then
-                build=false
-                echo "Cargo.toml changed, but v$version is already released. Nothing to do." >> "$GITHUB_STEP_SUMMARY"
+                echo "v$version is already released: builds and fills the caches without publishing." >> "$GITHUB_STEP_SUMMARY"
               else
                 release=true
               fi
@@ -119,7 +124,6 @@ jobs:
 
           {
             echo "version=$version"
-            echo "build=$build"
             echo "stamp=$stamp"
             echo "release=$release"
             echo "prerelease=$prerelease"
@@ -147,11 +151,12 @@ jobs:
             Cargo.toml
             Cargo.lock
 
-  windows:
-    name: Test and build for Windows
+  windows-test:
+    name: Test on Windows
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
     steps:
       - uses: actions/checkout@v5
 
@@ -160,9 +165,19 @@ jobs:
         with:
           name: release-manifest
 
+      - name: Exclude build directories from Windows Defender & enable lld-link
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ env.CACHE_PREFIX }}
 
       # What plays the videos: an LGPL build, from the Flutter player media-kit's releases.
       # To update it, change the version and take the hash from the release's page.
@@ -177,23 +192,61 @@ jobs:
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
 
-      # --release shares its compiled dependencies with the build below.
       - name: Test
         shell: bash
-        run: cargo test --workspace --release --locked
+        run: cargo test --workspace --profile ci --locked
 
       - name: Check Windows code with Clippy
-        run: cargo clippy --workspace --release --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --profile ci --locked --all-targets -- -D warnings
 
       - name: Test playback with libmpv
         shell: bash
         run: |
-          # Rlex loads libmpv from the folder its exe is in, and Cargo picks the test exe's.
-          exe=$(cargo test -p rlex-player --release --locked --no-run --message-format=json |
-            jq -r 'select(.profile.test == true).executable' | tr -d '\r')
-          cp libmpv/libmpv-2.dll "$(dirname "$(cygpath "$exe")")/"
-          cargo test -p rlex-player --release --locked windows::launch::decoder -- --ignored --nocapture
-          cargo test -p rlex-player --release --locked tests::live_tests -- --ignored
+          # Reuse the exact test binary already built by --workspace so Cargo does not recompile.
+          exe=$(cygpath "$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
+            jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable' | tr -d '\r')")
+          cp libmpv/libmpv-2.dll "$(dirname "$exe")/"
+          "$exe" windows::launch::decoder --ignored --nocapture
+          "$exe" tests::live_tests --ignored
+
+  windows:
+    name: Build for Windows
+    needs: plan
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+    steps:
+      - uses: actions/checkout@v5
+
+      - if: needs.plan.outputs.stamp == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+
+      - name: Exclude build directories from Windows Defender & enable lld-link
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ env.CACHE_PREFIX }}
+
+      - name: Get libmpv
+        shell: bash
+        env:
+          TAG: "20261123"
+          FILE: mpv-dev-x86_64-20261123-git-b0841e8c4d.7z
+          SHA256: 437191bc801cd6f9f87c24e79a7f4afd117d07f609d196184a031634bcc1dcd3
+        run: |
+          curl -fsSLo libmpv.7z "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/$TAG/$FILE"
+          echo "$SHA256 *libmpv.7z" | sha256sum --check
+          7z e libmpv.7z -olibmpv libmpv-2.dll
 
       - name: Build
         shell: bash
@@ -220,9 +273,11 @@ jobs:
         run: |
           iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           files=$(cygpath -aw libmpv)
-          "$iscc" /Qp "/DVersion=$VERSION" "/DFiles=$files" "/O$(cygpath -aw dist)" 'assets\windows\rlex.iss'
           # The same Rlex as an earlier version, to test upgrading from.
-          "$iscc" /Qp /DVersion=0.0.1 "/DFiles=$files" "/O$(cygpath -aw older)" 'assets\windows\rlex.iss'
+          "$iscc" /Qp /DVersion=0.0.1 "/DFiles=$files" "/O$(cygpath -aw older)" 'assets\windows\rlex.iss' &
+          older=$!
+          "$iscc" /Qp "/DVersion=$VERSION" "/DFiles=$files" "/O$(cygpath -aw dist)" 'assets\windows\rlex.iss'
+          wait $older
 
       - uses: actions/upload-artifact@v4
         with:
@@ -242,13 +297,12 @@ jobs:
           path: installer-evidence
           if-no-files-found: ignore
 
-  linux:
-    name: Test and build for Linux
+  linux-test:
+    name: Test on Linux
     needs: plan
-    if: needs.plan.outputs.build == 'true'
-    # Rlex runs on this Ubuntu's glibc (2.39) and newer, so an older runner reaches further.
-    # This is the oldest that has libmpv.so.2.
     runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v5
 
@@ -260,18 +314,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ env.CACHE_PREFIX }}
 
       - name: Get the libraries Rlex builds and plays with
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap
+          sudo apt-get install -qy libxkbcommon-dev libwayland-dev libmpv2 bubblewrap lld
 
       - name: Check workspace guardrails
         run: ./scripts/guardrails.sh
 
-      # --release shares its compiled dependencies with the build below.
       - name: Test
-        run: cargo test --workspace --release --locked
+        run: cargo test --workspace --profile ci --locked
+
+      - name: Check Linux code with Clippy
+        run: cargo clippy --workspace --profile ci --locked --all-targets -- -D warnings
 
       - name: Test playback with libmpv
         run: |
@@ -285,8 +343,38 @@ jobs:
           }
           PROFILE
           fi
-          cargo test -p rlex-player --release --locked linux::tests::decoder -- --ignored
-          cargo test -p rlex-player --release --locked tests::live_tests -- --ignored
+          # Reuse the exact test binary already built by --workspace so Cargo does not recompile.
+          exe=$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
+            jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable')
+          "$exe" linux::tests::decoder --ignored
+          "$exe" tests::live_tests --ignored
+
+  linux:
+    name: Build for Linux
+    needs: plan
+    # Rlex runs on this Ubuntu's glibc (2.39) and newer, so an older runner reaches further.
+    # This is the oldest that has libmpv.so.2.
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v5
+
+      - if: needs.plan.outputs.stamp == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ env.CACHE_PREFIX }}
+
+      - name: Get the libraries Rlex builds with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libxkbcommon-dev libwayland-dev lld
 
       - name: Build
         env:
@@ -307,7 +395,6 @@ jobs:
   macos:
     name: Build for macOS (Apple Silicon)
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -317,6 +404,8 @@ jobs:
           name: release-manifest
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ env.CACHE_PREFIX }}
       - name: Build and package Rlex.app
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -332,9 +421,10 @@ jobs:
 
   release:
     name: Publish
-    needs: [plan, windows, linux, macos]
+    needs: [plan, windows-test, windows, linux-test, linux, macos]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
+    concurrency: publish
     permissions:
       contents: write
     steps:

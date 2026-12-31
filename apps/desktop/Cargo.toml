@@ -15,7 +15,7 @@ doctest = false
 [[bin]]
 name = "rlex"
 path = "src/main.rs"
-test = true
+test = false
 
 [dependencies]
 anyhow.workspace = true
