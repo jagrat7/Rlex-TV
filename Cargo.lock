@@ -4353,6 +4353,7 @@ dependencies = [
 name = "rlex-platform"
 version = "0.0.16"
 dependencies = [
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -4368,6 +4369,7 @@ dependencies = [
  "reqwest",
  "rlex-core",
  "rune",
+ "rune-gpu",
  "serde",
  "serde_json",
  "tear-pbt",
@@ -4375,6 +4377,7 @@ dependencies = [
  "tokio",
  "url",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

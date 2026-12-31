@@ -6,10 +6,10 @@ pub mod app;
 pub mod awake;
 pub mod detail;
 pub mod instance;
+#[cfg(windows)]
+pub mod native_window;
 pub mod pages;
 pub mod player;
 pub mod shell;
 #[cfg(test)]
 mod tests;
-#[cfg(windows)]
-pub mod window_icon;
