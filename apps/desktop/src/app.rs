@@ -87,7 +87,8 @@ pub struct FullScreen {
     /// A state Rlex asked for, until the OS agrees or the request times out.
     pub want: Option<bool>,
     pub want_at: Option<f64>,
-    /// Whether Rlex's player put the window here, rather than the window manager.
+    /// Whether Rlex's player put the window here, or is about to, rather than
+    /// the window manager.
     pub ours: bool,
 }
 
@@ -103,18 +104,36 @@ impl FullScreen {
         tx.wake_after(Duration::from_secs_f64(FULLSCREEN_TIMEOUT_SECS));
     }
 
-    fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let Some(want) = self.want else {
-            return false;
-        };
-        let left = FULLSCREEN_TIMEOUT_SECS - (clock - self.want_at.unwrap_or(clock));
-        if self.on == want || left <= 0.0 {
-            self.want = None;
-            self.want_at = None;
-            return true;
+    /// The OS says whether the window is full screen. On the way in it can say
+    /// "no" first, for a resize that was already under way.
+    fn heard(&mut self, on: bool) {
+        self.on = on;
+        if !on && self.want != Some(true) {
+            self.ours = false;
         }
-        tx.wake_after(Duration::from_secs_f64(left));
-        false
+        if self.want == Some(on) {
+            self.answered();
+        }
+    }
+
+    /// Stops waiting for an answer that's too long in coming.
+    fn expire(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        if self.want.is_none() {
+            return false;
+        }
+        let left = FULLSCREEN_TIMEOUT_SECS - (clock - self.want_at.unwrap_or(clock));
+        if left > 0.0 {
+            tx.wake_after(Duration::from_secs_f64(left));
+            return false;
+        }
+        self.answered();
+        self.ours &= self.on;
+        true
+    }
+
+    fn answered(&mut self) {
+        self.want = None;
+        self.want_at = None;
     }
 }
 
@@ -350,28 +369,23 @@ impl App {
         self.fullscreen_geometry(geometry.full_screen, tx)
     }
 
-    pub(crate) fn fullscreen_geometry(&mut self, on: bool, tx: &mut Tx) -> bool {
+    pub(crate) fn fullscreen_geometry(&mut self, on: bool, _: &mut Tx) -> bool {
         let before = (self.full.on, self.full.want, self.full.ours);
-        self.full.on = on;
-        if !on {
-            self.full.ours = false;
-        }
-        self.full.settle(tx.clock(), tx);
+        self.full.heard(on);
         before != (self.full.on, self.full.want, self.full.ours)
     }
 
     pub(crate) fn tick_fullscreen(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        self.full.settle(clock, tx)
+        self.full.expire(clock, tx)
     }
 
     pub(crate) fn player_fullscreen(&mut self, on: bool, tx: &mut Tx) {
-        self.full.ours = on;
+        self.full.ours |= on;
         self.full.ask(on, tx.clock(), tx);
     }
 
     pub(crate) fn leave_player_fullscreen(&mut self, tx: &mut Tx) {
         if self.full.ours {
-            self.full.ours = false;
             self.full.ask(false, tx.clock(), tx);
         }
     }

@@ -51,9 +51,9 @@ impl Rejected {
             Self::Playlist => "This stream is a playlist, not one video file",
             Self::Markup => "This download is a document, not a video",
             Self::NotVideo => "The first bytes aren't a supported video file",
-            Self::UnsafePath => "The torrent contains an unsafe file path",
-            Self::Symlink => "The torrent contains a symbolic link",
-            Self::NoVideo => "The torrent has no supported video file",
+            Self::UnsafePath => "This P2P source has a file with an unsafe name",
+            Self::Symlink => "This P2P source has a link where a file should be",
+            Self::NoVideo => "This P2P source has no video Rlex can play",
         }
     }
 }
@@ -75,6 +75,10 @@ impl std::error::Error for Rejected {}
 pub fn container(head: &[u8], ext: Option<&str>) -> Result<Container, Rejected> {
     let head = &head[..head.len().min(INSPECT_LEN)];
     denylisted(head)?;
+    // Too short to say what it is, or to be a video.
+    if head.len() < 12 {
+        return Err(Rejected::NotVideo);
+    }
 
     if head.starts_with(b"\x1a\x45\xdf\xa3") {
         let first = &head[..head.len().min(64)];
@@ -85,22 +89,19 @@ pub fn container(head: &[u8], ext: Option<&str>) -> Result<Container, Rejected> 
             return Ok(Container::WebM);
         }
     }
-    if head.len() >= 8 && &head[4..8] == b"ftyp" {
-        let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
-        if (8..=4096).contains(&size) {
-            return Ok(match ext {
-                Some("mov") => Container::Mov,
-                _ => Container::Mp4,
-            });
-        }
+    if is_ftyp(head) {
+        return Ok(match ext {
+            Some("mov") => Container::Mov,
+            _ => Container::Mp4,
+        });
     }
     if ext == Some("mov")
-        && head.len() >= 8
         && matches!(&head[4..8], b"moov" | b"mdat" | b"wide" | b"free" | b"skip")
+        && atom_size(head).is_some_and(plausible_atom)
     {
         return Ok(Container::Mov);
     }
-    if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"AVI " {
+    if head.starts_with(b"RIFF") && &head[8..12] == b"AVI " {
         return Ok(Container::Avi);
     }
     if head.starts_with(b"FLV\x01") {
@@ -119,6 +120,30 @@ pub fn container(head: &[u8], ext: Option<&str>) -> Result<Container, Rejected> 
         return Ok(Container::MpegPs);
     }
     Err(Rejected::NotVideo)
+}
+
+/// The size an atom at the start of `bytes` gives itself.
+fn atom_size(bytes: &[u8]) -> Option<u32> {
+    bytes.first_chunk().map(|size| u32::from_be_bytes(*size))
+}
+
+/// Atoms count their own eight-byte header, except 0 for "to the end" and 1 for
+/// "the size comes after".
+fn plausible_atom(size: u32) -> bool {
+    size >= 8 || size <= 1
+}
+
+/// An `ftyp` atom of a likely size, with a brand somebody could have written
+/// down, and another atom after it as far as `head` shows.
+fn is_ftyp(head: &[u8]) -> bool {
+    let Some(size) = atom_size(head).filter(|size| (12..=4096).contains(size)) else {
+        return false;
+    };
+    let brand = &head[8..12];
+    let next = head.get(size as usize..size as usize + 8);
+    &head[4..8] == b"ftyp"
+        && brand.iter().all(|b| (b' '..=b'~').contains(b))
+        && next.is_none_or(|next| atom_size(next).is_some_and(plausible_atom))
 }
 
 fn denylisted(head: &[u8]) -> Result<(), Rejected> {
@@ -226,37 +251,57 @@ fn is_disguising_char(c: char) -> bool {
         )
 }
 
-fn is_windows_device(part: &str) -> bool {
+/// Names Windows keeps for devices, whatever follows the first dot. It takes
+/// the superscript digits for ports as well.
+pub(crate) fn is_windows_device(part: &str) -> bool {
     let base = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
-    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (base.len() == 4
-            && (base.starts_with("COM") || base.starts_with("LPT"))
-            && base.as_bytes()[3].is_ascii_digit()
-            && base.as_bytes()[3] != b'0')
+    let port = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"));
+    matches!(base.trim_end(), "CON" | "PRN" | "AUX" | "NUL")
+        || port.is_some_and(|port| {
+            let mut port = port.trim_end().chars();
+            matches!(port.next(), Some('1'..='9' | '¹' | '²' | '³')) && port.next().is_none()
+        })
 }
+
+/// What `VIDEO_EXTENSIONS` hold, by ffmpeg's names.
+const FORMATS: &str = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,asf,mpegts,mpeg,flv,ogg";
+/// What HLS adds: the playlist, and the sound and subtitles it can keep apart.
+const HLS_FORMATS: &str = "hls,webvtt,aac,ac3,eac3,mp3";
 
 /// mpv options for opening one remote video stream and nothing else.
 ///
 /// `is_remote_peer` is for files served by another Rlex computer, whose
 /// embedded fonts are not needed and are not worth parsing. Torrents and
-/// ordinary HTTP streams keep embedded fonts enabled for ASS subtitles. HLS
-/// is admitted only for a URL whose path is explicitly `.m3u8`; playlist
-/// content can otherwise make mpv follow more addresses.
-pub fn mpv_stream_options(url: &str, is_remote_peer: bool) -> Vec<(&'static str, &'static str)> {
-    const FORMATS: &str = "format_whitelist=[matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,asf,mpegts,mpeg,flv,ogg],protocol_whitelist=[http,https,tcp,tls,crypto]";
-    const FORMATS_HLS: &str = "format_whitelist=[matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,asf,mpegts,mpeg,flv,ogg,hls],protocol_whitelist=[http,https,tcp,tls,crypto]";
-    let hls = url::Url::parse(url).is_ok_and(|url| {
-        url.path()
-            .rsplit('/')
-            .next()
-            .is_some_and(|leaf| leaf.to_ascii_lowercase().ends_with(".m3u8"))
-    });
-    vec![
-        ("access-references", "no"),
-        ("ordered-chapters", "no"),
-        ("demuxer-lavf-o", if hls { FORMATS_HLS } else { FORMATS }),
-        ("embeddedfonts", if is_remote_peer { "no" } else { "yes" }),
-    ]
+/// ordinary HTTP streams keep embedded fonts enabled for ASS subtitles.
+///
+/// HLS is admitted only for a URL whose path is explicitly `.m3u8`. It's made
+/// of references, so those have to be let through for it to play at all. What
+/// confines it then is that only ffmpeg reads it, not mpv's own playlist
+/// reader, and ffmpeg goes nowhere but the web and opens nothing but media.
+pub fn mpv_stream_options(url: &str, is_remote_peer: bool) -> Vec<(&'static str, String)> {
+    let hls = !is_remote_peer
+        && url::Url::parse(url).is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".m3u8"));
+    let formats = if hls {
+        format!("{FORMATS},{HLS_FORMATS}")
+    } else {
+        FORMATS.to_string()
+    };
+    let yes_no = |yes| if yes { "yes" } else { "no" }.to_string();
+    let mut options = vec![
+        ("access-references", yes_no(hls)),
+        ("ordered-chapters", yes_no(false)),
+        (
+            "demuxer-lavf-o",
+            format!("format_whitelist=[{formats}],protocol_whitelist=[http,https,tcp,tls,crypto]"),
+        ),
+        ("embeddedfonts", yes_no(!is_remote_peer)),
+    ];
+    if hls {
+        options.push(("demuxer", "lavf".into()));
+    }
+    options
 }
 
 #[cfg(test)]
@@ -310,6 +355,36 @@ mod tests {
     }
 
     #[test]
+    fn mp4s_need_a_whole_and_likely_start() {
+        let mp4 = |size: u32, brand: &[u8], next: u32| {
+            let mut bytes = size.to_be_bytes().to_vec();
+            bytes.extend_from_slice(b"ftyp");
+            bytes.extend_from_slice(brand);
+            bytes.resize((size as usize).clamp(12, 64), 0);
+            bytes.extend_from_slice(&next.to_be_bytes());
+            bytes.extend_from_slice(b"moov");
+            bytes
+        };
+        for next in [0, 1, 8, 4096] {
+            assert_eq!(
+                container(&mp4(24, b"isom", next), Some("mp4")),
+                Ok(Container::Mp4)
+            );
+        }
+        for bad in [
+            mp4(8, b"isom", 8),
+            mp4(5000, b"isom", 8),
+            mp4(24, b"\x00\x01\x02\x03", 8),
+            mp4(24, b"isom", 7),
+            mp4(24, b"isom", 8)[..11].to_vec(),
+        ] {
+            assert_eq!(container(&bad, Some("mp4")), Err(Rejected::NotVideo));
+        }
+        // As much as fits in what was read is all there is to check.
+        assert!(container(&mp4(24, b"M4V ", 7)[..24], Some("m4v")).is_ok());
+    }
+
+    #[test]
     fn denylist_wins_over_later_video_bytes() {
         for mut bytes in [
             b"MZ".to_vec(),
@@ -343,6 +418,8 @@ mod tests {
             "movie.txt",
             "CON.mkv",
             "com1/movie.mkv",
+            "COM¹.mkv",
+            "lpt³/movie.mkv",
             "bad:name.mkv",
             "bad\\name.mkv",
             "trailing./movie.mkv",
@@ -354,30 +431,34 @@ mod tests {
     }
 
     #[test]
-    fn mpv_policy_only_admits_hls_for_m3u8_urls() {
-        let plain = mpv_stream_options("http://example.test/video.mkv", false);
-        let hls = mpv_stream_options("https://example.test/list.M3U8?x=1", false);
-        assert!(
-            plain
-                .iter()
-                .any(|(k, v)| *k == "demuxer-lavf-o" && !v.contains("hls]"))
-        );
-        assert!(
-            hls.iter()
-                .any(|(k, v)| *k == "demuxer-lavf-o" && v.contains(",hls]"))
-        );
-        assert!(hls.iter().any(|(k, v)| *k == "demuxer-lavf-o"
-            && v.contains("protocol_whitelist=[http,https,tcp,tls,crypto]")));
-        assert!(
-            plain
-                .iter()
-                .any(|(k, v)| *k == "embeddedfonts" && *v == "yes")
-        );
-        assert!(
-            mpv_stream_options("http://peer/file.mkv", true)
-                .iter()
-                .any(|(k, v)| *k == "embeddedfonts" && *v == "no")
-        );
+    fn mpv_only_follows_references_for_hls() {
+        let options = |url: &str, peer| -> std::collections::HashMap<_, _> {
+            mpv_stream_options(url, peer).into_iter().collect()
+        };
+        let formats = |options: &std::collections::HashMap<&str, String>| {
+            let list = options["demuxer-lavf-o"].clone();
+            assert!(list.ends_with(",protocol_whitelist=[http,https,tcp,tls,crypto]"));
+            list
+        };
+        for (url, peer) in [
+            ("http://example.test/video.mkv", false),
+            (
+                "http://127.0.0.1:1/torrents/0/stream/0/a.mkv?list=b.m3u8",
+                false,
+            ),
+            ("http://peer/file.m3u8", true),
+        ] {
+            let plain = options(url, peer);
+            assert_eq!(plain["access-references"], "no", "{url}");
+            assert!(!formats(&plain).contains("hls"), "{url}");
+            assert_eq!(plain["embeddedfonts"] == "no", peer, "{url}");
+            assert_eq!(plain["ordered-chapters"], "no", "{url}");
+        }
+        let hls = options("https://example.test/list.M3U8?x=1", false);
+        assert_eq!(hls["access-references"], "yes");
+        assert_eq!(hls["demuxer"], "lavf");
+        assert!(formats(&hls).contains("hls"));
+        assert_eq!(hls["ordered-chapters"], "no");
     }
 
     #[tear_pbt::test]
@@ -402,16 +483,23 @@ mod tests {
         .check();
     }
 
+    /// Bytes at random are only ever taken for a video when they start as one.
     #[tear_pbt::test]
-    fn prop_random_prefixes_without_a_container_are_rejected() {
+    fn prop_only_known_starts_are_videos() {
         use tear_pbt::prelude::*;
         property(gens::bytes_len(0..=256), |_cx, bytes| {
-            if bytes.len() < 16 {
-                prop_assert!(container(&bytes, Some("mkv")).is_err());
-                return;
+            if container(&bytes, Some("mkv")).is_ok() {
+                let magic: [&[u8]; 6] = [
+                    b"\x1a\x45\xdf\xa3",
+                    b"RIFF",
+                    b"FLV",
+                    b"OggS",
+                    b"\x30\x26\xb2",
+                    b"\x00\x00\x01",
+                ];
+                prop_assert!(bytes.len() >= 12);
+                prop_assert!(magic.iter().any(|m| bytes.starts_with(m)) || &bytes[4..8] == b"ftyp");
             }
-            assume!(container(&bytes, Some("mkv")).is_err());
-            prop_assert!(container(&bytes, Some("mkv")).is_err());
         })
         .check();
     }

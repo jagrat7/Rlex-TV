@@ -1,6 +1,9 @@
 //! Folder context: what the folders between a file and the library root say.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use super::parse::{is_generic, name_of, season_of_folder, split_name};
 use super::{Parsed, Quality};
@@ -26,6 +29,13 @@ const EXTRAS: &[&str] = &[
     "creditless",
 ];
 
+/// One disc of a release: `Disc 1`, `CD2`. It says nothing about the title.
+static DISC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:disc|disk|dvd|cd|bd)[ ._-]*\d{1,2}$").unwrap());
+
+/// The most folders looked at above a file, however deep the library goes.
+const MOST_FOLDERS: usize = 16;
+
 /// What the path's ancestors say. `folder` is the first show folder found;
 /// the other fields never look above it.
 #[derive(Clone, Debug, Default)]
@@ -42,8 +52,8 @@ pub(super) struct Context {
     pub movie_hint: bool,
 }
 
-/// Walks at most four folders up from the file, stopping before `root` and at
-/// the first non-generic show folder. Season and extras folders are skipped;
+/// Walks up from the file, stopping before `root` and at the first non-generic
+/// show folder. Season, disc and extras folders are skipped;
 /// quality gaps are filled nearest-first through the show folder.
 pub(super) fn context(path: &Path, root: &Path) -> Context {
     let mut found = Context::default();
@@ -58,7 +68,7 @@ pub(super) fn context(path: &Path, root: &Path) -> Context {
     // is a real series). Keep it as a fallback while looking for a show above.
     let mut candidate = None::<(PathBuf, Parsed, Quality)>;
     let mut at = path.parent();
-    for _ in 0..4 {
+    for _ in 0..MOST_FOLDERS {
         let Some(folder) = at else { break };
         if folder == root {
             break;
@@ -85,7 +95,7 @@ pub(super) fn context(path: &Path, root: &Path) -> Context {
                 candidate = Some((folder.to_path_buf(), parsed, found.quality.clone()));
             }
             extras = true;
-        } else if !is_generic(&parsed.title) {
+        } else if !is_generic(&parsed.title) && !DISC.is_match(name.trim()) {
             found.extras = extras;
             found.folder = Some(folder.to_path_buf());
             found.show = Some(parsed);
@@ -147,6 +157,26 @@ mod tests {
         assert_eq!(context.quality.resolution, 1080);
         assert_eq!(context.quality.source, Some(Source::BluRay));
         assert_eq!(context.quality.codec, Some(crate::library::Codec::Hevc));
+    }
+
+    #[test]
+    fn finds_the_show_above_any_number_of_folders_that_say_nothing() {
+        let root = Path::new("/library/Shows");
+        let path =
+            root.join("Some Show (2012) [1080p]/Complete/Disc 2/Season 3/Extras/SP/OVA/01.mkv");
+        let context = context(&path, root);
+        assert!(context.extras);
+        assert_eq!(context.season, Some(3));
+        assert_eq!(context.quality.resolution, 1080);
+        let show = context.show.unwrap();
+        assert_eq!((show.title.as_str(), show.year), ("Some Show", Some(2012)));
+        // Nothing above the root counts, even when it's all there is.
+        let path = root.join("Season 1/Extras/Disc 1/01.mkv");
+        let context = super::context(&path, root);
+        assert_eq!(
+            context.show.map(|show| show.title).as_deref(),
+            Some("Extras")
+        );
     }
 
     #[test]

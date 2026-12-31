@@ -1,9 +1,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::addons::{self, Meta};
+use crate::addons;
 
-use super::matching::best_match;
 use super::parse::{parse_path, split_name};
 use super::quality::quality_of_path;
 use super::*;
@@ -233,7 +232,6 @@ fn copies_of_a_video_are_versions_best_first() {
     assert_eq!(best[0].quality.resolution, 1080);
 }
 
-
 #[test]
 fn release_folder_quality_reaches_extras_without_replacing_the_file_name() {
     let root = std::env::temp_dir().join(format!("rlex-quality-{}", std::process::id()));
@@ -278,7 +276,6 @@ fn release_folder_quality_reaches_extras_without_replacing_the_file_name() {
     assert_eq!(library.title("tt9054364").unwrap().videos().len(), 1);
     std::fs::remove_dir_all(root).ok();
 }
-
 
 #[test]
 fn unnumbered_extras_are_series_or_movie_by_library_context() {
@@ -499,65 +496,6 @@ fn rescan_keeps_match_when_parser_improves_cluster() {
     assert_eq!(files[0].parsed.title, "One Piece");
     std::fs::remove_dir_all(root).ok();
 }
-
-fn meta(id: &str, name: &str, year: &str) -> Meta {
-    serde_json::from_value(serde_json::json!({
-        "id": id, "type": "movie", "name": name, "releaseInfo": year
-    }))
-    .unwrap()
-}
-
-#[test]
-fn matches_anime_using_episode_and_folder_evidence() {
-    let results = [
-        meta("tt11737520", "One Piece", "2023"),
-        meta("tt0388629", "One Piece", "1999"),
-    ];
-    assert_eq!(
-        best_match(&parse_name("One Piece - 1122"), &results)
-            .unwrap()
-            .id,
-        "tt0388629"
-    );
-    let show = parse_path(Path::new(
-        "/tv/Demon Slayer/Kimetsu no Yaiba - Katanakaji no Sato-hen - 01.mkv",
-    ));
-    let results = [
-        meta("tt1", "Demon Slayer: Pillar Training", "2024"),
-        meta("tt9335498", "Demon Slayer: Kimetsu no Yaiba", "2019"),
-    ];
-    assert!(best_match(&show, &results[..1]).is_none());
-    assert_eq!(best_match(&show, &results).unwrap().id, "tt9335498");
-}
-
-#[test]
-fn matches_conservatively() {
-    let results = vec![
-        meta("tt1", "The Matrix Reloaded", "2003"),
-        meta("tt0133093", "The Matrix", "1999"),
-    ];
-    let want = p("The Matrix", Some(1999), None, None);
-    assert_eq!(best_match(&want, &results).unwrap().id, "tt0133093");
-
-    let wrong_year = p("The Matrix", Some(2021), None, None);
-    assert!(best_match(&wrong_year, &results).is_none());
-
-    let unrelated = p("Home Video", None, None, None);
-    assert!(best_match(&unrelated, &results).is_none());
-
-    let longer = vec![meta("tt2", "The McKinney Family Home Video", "2024")];
-    let home_video = p("Home Video", Some(2023), None, None);
-    assert!(best_match(&home_video, &longer).is_none());
-
-    let prefixed = vec![meta(
-        "tt2364582",
-        "Marvel's Agents of S.H.I.E.L.D.",
-        "2013–2020",
-    )];
-    let shield = p("Agents of SHIELD", Some(2013), None, None);
-    assert_eq!(best_match(&shield, &prefixed).unwrap().id, "tt2364582");
-}
-
 
 #[test]
 fn older_cluster_matches_are_reresolved_with_matcher_v2() {

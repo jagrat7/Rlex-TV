@@ -23,9 +23,9 @@ use crate::sharing::Remote;
 use matching::normalize;
 pub use matching::{match_files, triage};
 pub use parse::parse_name;
-pub use rules::{MATCHES_FILE, MatchRule, apply_rules, normalized_name};
-pub use suggest::{MatchSuggestion, suggest_matches};
+pub use rules::{MATCHES_FILE, MatchRule, apply_rules};
 pub use scan::scan;
+pub use suggest::{MatchSuggestion, suggest_matches};
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "mov", "webm", "wmv", "ts", "m2ts", "mpg", "mpeg", "flv", "ogv",
@@ -560,6 +560,11 @@ impl Library {
         best_first(&mut files);
         files
     }
+}
+
+/// Whether a folder's name only says which season is in it.
+pub(crate) fn is_season_folder(folder: &Path) -> bool {
+    parse::season_of_folder(&parse::name_of(Some(folder))).is_some()
 }
 
 pub fn is_video(path: &Path) -> bool {

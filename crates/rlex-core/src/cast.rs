@@ -5,10 +5,10 @@
 //! from Wikimedia Commons. Neither needs a key. Both are asked only for the
 //! title on screen.
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
 use anyhow::bail;
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::ratings::{http_client, is_imdb_id};
 

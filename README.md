@@ -101,6 +101,9 @@ Rlex asks [OMDb](https://www.omdbapi.com/apikey.aspx), which needs a free key. U
 fetched for the title on screen, which keeps a free key's 1000 requests a day enough for a
 handful of people.
 
+Episode scores come from TVmaze, else from OMDb with your own key, else from Cinemeta. A show
+uses one of them throughout.
+
 ## How playback and progress work
 
 Rlex plays local files, stream URLs and P2P streams with [libmpv](https://mpv.io) inside
@@ -142,16 +145,18 @@ three steps:
 1. **Group.** Files are clustered by title, ignoring punctuation and case, across every library
    folder. A year only splits a group when the files disagree on it (*Doctor Who* 1963 and
    2005). Inside `Show/Season N/`, the show folder names the show, as in Plex.
-2. **Match.** Each group is looked up on Cinemeta once, with the best clues any of its files
-   offer: a year from one file, the show folder's name, the file's own title. New files in a
-   matched group need no lookup, and titles that turn out to be the same (an alias, a
-   `Marvel's` prefix) merge under one match.
+2. **Match.** Each name is looked up on Cinemeta once, and for shows on TVmaze, which knows
+   other names such as an anime's Japanese one. The name has to be the title's own: a spin-off
+   in another show's folder doesn't become that show. New files with a matched name need no
+   lookup.
 3. **Deduplicate.** A file reached twice (overlapping folders, symlinks, hardlinks) counts once.
    Separate copies of the same movie or episode are listed as **sources** for that video, best
    first: resolution, then source (Remux, BluRay, WEB-DL, WEBRip, HDTV, DVD), then size. Play
    uses the best one.
 
-Files that match nothing still show up, under the name parsed from the file. Samples are skipped.
+Files that match nothing still show up, under the name parsed from the file. **Find match** in
+their details picks a title by hand, and **Fix match** corrects one. Rlex remembers the choice for
+that folder, so new episodes follow it. **Use automatic match** takes it back. Samples are skipped.
 
 ## Other computers
 
@@ -206,6 +211,11 @@ GET {source}/stream/series/{imdbId}:{season}:{episode}.json
 Results from several sources are merged and deduplicated. A stream with an `infoHash` plays
 through the P2P engine; a stream with a `url` (for example, from a debrid addon) plays
 directly. Addons with catalogs also get rows on the home page.
+
+What a source sends may not be what it says. Rlex checks that a P2P file starts as a video before
+playing it, and only ever saves videos under the names a P2P source gives. A stream can't send the
+player to other addresses, except an HLS one (a `.m3u8` address), which can only lead to other web
+addresses.
 
 ## Stream cache
 

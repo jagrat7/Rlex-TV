@@ -211,11 +211,9 @@ impl Core {
 
     /// Takes the result of a scan. Other computers' files stay as they are.
     pub fn set_library(&mut self, mut library: Library) {
-        if library.rules.is_empty() {
-            library.rules = self.library.rules.clone();
-        }
-        let rules = library.rules.clone();
-        crate::library::apply_rules(&mut library, &rules);
+        // Those the scan began with may have been changed since.
+        library.rules = self.library.rules.clone();
+        crate::library::apply_rules(&mut library.files, &library.rules);
         if library.carry_progress(&self.library, &mut self.watch) {
             self.save_watch();
         }

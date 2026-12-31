@@ -5,9 +5,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::parse::split_name;
 #[cfg(test)]
 use super::parse::name_of;
+use super::parse::split_name;
 use super::{Codec, Quality, Source};
 
 static RESOLUTION: LazyLock<Regex> =

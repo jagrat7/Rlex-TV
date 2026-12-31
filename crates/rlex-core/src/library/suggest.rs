@@ -14,9 +14,12 @@ pub struct MatchSuggestion {
     pub reason: Option<String>,
 }
 
-/// Combines Cinemeta search with TVmaze alternate-title evidence. At most
-/// eight distinct ids are returned. This only suggests; applying is always a
-/// separate user decision.
+/// The most titles offered for one search.
+const MOST: usize = 8;
+
+/// Combines Cinemeta search with TVmaze alternate-title evidence. This only
+/// suggests; applying is always a separate user decision. They take turns,
+/// those of the likelier `kind` first, so neither crowds the other out.
 pub async fn suggest_matches(
     client: &addons::Client,
     query: &str,
@@ -26,51 +29,61 @@ pub async fn suggest_matches(
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let kinds: Vec<&str> = match kind {
-        Some(kind) => vec![kind],
-        None => vec!["movie", "series"],
+    let search = async |kind| {
+        let extra = [("search", query)];
+        let found = client.catalog(CINEMETA_URL, kind, "top", &extra).await?;
+        anyhow::Ok(found.iter().map(plain).collect::<Vec<_>>())
     };
-    let mut suggestions = Vec::new();
-    let mut seen = HashSet::new();
-    let mut first_error = None;
+    // TVmaze covers series and often has the romaji name as an AKA. It's
+    // extra: Cinemeta's answers stand without it.
+    let (movies, series, akas) = futures::join!(
+        search("movie"),
+        search("series"),
+        tvmaze_suggestions(client, query)
+    );
+    let akas = akas.unwrap_or_else(|err| {
+        log::warn!("match suggestions from TVmaze: {err:#}");
+        Vec::new()
+    });
+    let mut failed = None;
+    let [movies, series] = [movies, series].map(|found| {
+        found.unwrap_or_else(|err| {
+            log::warn!("match suggestions from Cinemeta: {err:#}");
+            failed = Some(err);
+            Vec::new()
+        })
+    });
+    let suggestions = take_turns(if kind == Some("movie") {
+        [movies, akas, series]
+    } else {
+        [akas, series, movies]
+    });
+    match failed {
+        Some(err) if suggestions.is_empty() => Err(err),
+        _ => Ok(suggestions),
+    }
+}
 
-    for kind in &kinds {
-        match client
-            .catalog(CINEMETA_URL, kind, "top", &[("search", query)])
-            .await
-        {
-            Ok(results) => {
-                for meta in results {
-                    push(&mut suggestions, &mut seen, &meta, None);
-                }
-            }
-            Err(err) => {
-                log::warn!("match suggestions from Cinemeta: {err:#}");
-                first_error.get_or_insert(err);
-            }
+fn plain(meta: &Meta) -> MatchSuggestion {
+    MatchSuggestion {
+        matched: meta.into(),
+        reason: None,
+    }
+}
+
+/// The first of each list, then the second of each. A title in more than one
+/// is offered once, with the reason any of them gives.
+fn take_turns(lists: [Vec<MatchSuggestion>; 3]) -> Vec<MatchSuggestion> {
+    let mut out: Vec<MatchSuggestion> = Vec::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    for found in (0..longest).flat_map(|i| lists.iter().filter_map(move |list| list.get(i))) {
+        match out.iter_mut().find(|s| s.matched.id == found.matched.id) {
+            Some(known) => known.reason = known.reason.take().or_else(|| found.reason.clone()),
+            None => out.push(found.clone()),
         }
     }
-
-    // TVmaze covers series and often has the romaji name as an AKA. Confirm
-    // its IMDb id on Cinemeta before offering it.
-    if kind.is_none_or(|kind| kind == "series") {
-        match tvmaze_suggestions(client, query).await {
-            Ok(found) => {
-                for suggestion in found {
-                    push_match(&mut suggestions, &mut seen, suggestion.matched, suggestion.reason);
-                }
-            }
-            Err(err) => log::warn!("match suggestions from TVmaze: {err:#}"),
-        }
-    }
-
-    suggestions.truncate(8);
-    if suggestions.is_empty()
-        && let Some(err) = first_error
-    {
-        return Err(err);
-    }
-    Ok(suggestions)
+    out.truncate(MOST);
+    out
 }
 
 async fn tvmaze_suggestions(
@@ -102,9 +115,7 @@ async fn tvmaze_suggestions(
         let Ok(meta) = client.meta(CINEMETA_URL, "series", imdb).await else {
             continue;
         };
-        let reason = alternate.then(|| {
-            format!("TVmaze lists “{query}” as another name for “{}”", show.name)
-        });
+        let reason = alternate.then(|| format!("Also known as “{query}” (TVmaze)"));
         out.push(MatchSuggestion {
             matched: (&meta).into(),
             reason,
@@ -113,43 +124,39 @@ async fn tvmaze_suggestions(
     Ok(out)
 }
 
-fn push(
-    suggestions: &mut Vec<MatchSuggestion>,
-    seen: &mut HashSet<String>,
-    meta: &Meta,
-    reason: Option<String>,
-) {
-    push_match(suggestions, seen, meta.into(), reason);
-}
-
-fn push_match(
-    suggestions: &mut Vec<MatchSuggestion>,
-    seen: &mut HashSet<String>,
-    matched: Match,
-    reason: Option<String>,
-) {
-    if suggestions.len() < 8 && seen.insert(matched.id.clone()) {
-        suggestions.push(MatchSuggestion { matched, reason });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn suggestions_are_deduplicated_and_limited() {
-        let mut suggestions = Vec::new();
-        let mut seen = HashSet::new();
-        for i in 0..10 {
+    fn found(ids: impl IntoIterator<Item = u32>, reason: Option<&str>) -> Vec<MatchSuggestion> {
+        let one = |id| {
             let meta: Meta = serde_json::from_value(serde_json::json!({
-                "id": format!("tt{i}"), "type": "series", "name": format!("Show {i}")
+                "id": format!("tt{id}"), "type": "series", "name": format!("Show {id}")
             }))
             .unwrap();
-            push(&mut suggestions, &mut seen, &meta, None);
-            push(&mut suggestions, &mut seen, &meta, None);
-        }
-        assert_eq!(suggestions.len(), 8);
-        assert_eq!(suggestions[0].matched.id, "tt0");
+            MatchSuggestion {
+                reason: reason.map(String::from),
+                ..plain(&meta)
+            }
+        };
+        ids.into_iter().map(one).collect()
+    }
+
+    #[test]
+    fn sources_take_turns_and_a_title_shows_once_with_its_reason() {
+        let suggestions = take_turns([
+            found([3], Some("another name")),
+            found(1..=9, None),
+            found(20..=29, None),
+        ]);
+        let ids: Vec<_> = suggestions.iter().map(|s| s.matched.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["tt3", "tt1", "tt20", "tt2", "tt21", "tt22", "tt4", "tt23"]
+        );
+        // Also when the one with the reason comes second.
+        let suggestions = take_turns([found([3], None), found([3], Some("why")), Vec::new()]);
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].reason.as_deref(), Some("why"));
     }
 }

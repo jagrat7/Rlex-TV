@@ -140,7 +140,6 @@ impl WatchState {
         entry.updated = now();
     }
 
-
     /// Moves history after manual library-match fixes. `moves` pairs the old
     /// video id with the file's new identity. When the destination already
     /// has history, the newer position wins and watched is the OR of both.

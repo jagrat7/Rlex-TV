@@ -13,6 +13,7 @@ use crate::app::{App, DetailTarget};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::{LocalFile, LocalVideo};
 use rlex_core::state::{EngineStart, FoundStream, StreamResults};
+use rlex_core::torrent::is_hash_rejected;
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
 use rlex_player::{Launch, Player};
 
@@ -274,12 +275,18 @@ impl App {
 }
 
 /// The first stream worth playing without asking: direct links start
-/// faster than torrents, so they win.
+/// faster than torrents, so they win. A P2P one that turned out not to be a
+/// video earlier isn't tried again.
 pub fn pick_stream(results: &StreamResults) -> Option<&FoundStream> {
-    results
-        .playable()
+    let worth_trying = || results.playable().filter(|f| !is_rejected(f));
+    worth_trying()
         .find(|f| !f.stream.is_torrent())
-        .or_else(|| results.playable().next())
+        .or_else(|| worth_trying().next())
+}
+
+fn is_rejected(found: &FoundStream) -> bool {
+    let hash = found.stream.info_hash.as_deref();
+    hash.is_some_and(is_hash_rejected)
 }
 
 /// Why nothing could be picked, worded for a toast.
@@ -288,6 +295,8 @@ pub fn no_stream_reason(results: &StreamResults) -> anyhow::Error {
         anyhow!("Nothing on your computers, and no sources added. Add one in Settings.")
     } else if results.streams.is_empty() && !results.failures.is_empty() {
         anyhow!("Your sources didn't answer. Try again in a moment.")
+    } else if results.playable().any(is_rejected) {
+        anyhow!("What your sources have for this isn't a video.")
     } else {
         anyhow!("No source has a stream for this yet.")
     }
@@ -392,8 +401,9 @@ pub fn item_from_entry(entry: &WatchEntry) -> PlayItem {
 
 #[cfg(test)]
 mod tests {
-    use super::{latest_relevant, next_up};
+    use super::{latest_relevant, next_up, no_stream_reason, pick_stream};
     use rlex_core::addons::Meta;
+    use rlex_core::state::{FoundStream, StreamResults};
     use rlex_core::watch::{PlayItem, WatchState};
 
     fn show() -> Meta {
@@ -436,6 +446,35 @@ mod tests {
             video_id: video_id.into(),
             episode_label: None,
         }
+    }
+
+    #[test]
+    fn quick_play_skips_p2p_streams_that_werent_videos() {
+        let stream = |json| FoundStream {
+            source: "Source".into(),
+            stream: serde_json::from_value(json).unwrap(),
+        };
+        let (bad, good) = ("AB".repeat(20), "cd".repeat(20));
+        let mut results = StreamResults {
+            streams: vec![
+                stream(serde_json::json!({"infoHash": bad})),
+                stream(serde_json::json!({"infoHash": good})),
+            ],
+            asked: 1,
+            ..StreamResults::default()
+        };
+        let picked = |r: &StreamResults| pick_stream(r).and_then(|f| f.stream.info_hash.clone());
+        assert_eq!(picked(&results).as_ref(), Some(&bad));
+        rlex_core::torrent::reject_hash(&bad.to_lowercase());
+        assert_eq!(picked(&results).as_ref(), Some(&good));
+
+        results.streams.pop();
+        assert_eq!(picked(&results), None);
+        assert!(
+            no_stream_reason(&results)
+                .to_string()
+                .contains("isn't a video")
+        );
     }
 
     #[test]

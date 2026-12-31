@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::parse_tracks;
 
 #[test]
 fn reads_mpv_track_lists() {
@@ -12,6 +13,52 @@ fn reads_mpv_track_lists() {
     assert_eq!(tracks[0].lang.as_deref(), Some("eng"));
     assert!(tracks[0].selected);
     assert_eq!(tracks[1].title.as_deref(), Some("SDH"));
+}
+
+/// A libmpv that can only clear to black in ten bits fails at the first
+/// picture, not the first draw.
+#[test]
+fn ten_bits_give_way_to_eight_whenever_they_fail_and_for_good() {
+    let mut format = PixelFormat::Rgb30;
+    let mut tried = Vec::new();
+    assert_eq!(draw_in(&mut format, |_| Ok(())), Some(PixelFormat::Rgb30));
+    let drawn = draw_in(&mut format, |format| {
+        tried.push(format);
+        match format {
+            PixelFormat::Rgb30 => Err("unsupported".into()),
+            PixelFormat::Bgr0 => Ok(()),
+        }
+    });
+    assert_eq!(drawn, Some(PixelFormat::Bgr0));
+    assert_eq!(tried, [PixelFormat::Rgb30, PixelFormat::Bgr0]);
+
+    tried.clear();
+    let drawn = draw_in(&mut format, |format| {
+        tried.push(format);
+        Err("nothing works".into())
+    });
+    assert_eq!(drawn, None);
+    assert_eq!(tried, [PixelFormat::Bgr0]);
+}
+
+#[test]
+fn only_web_addresses_and_files_are_opened() {
+    for target in [
+        "edl://!/etc/passwd",
+        "lavfi://testsrc",
+        "file:///etc/passwd",
+        "httpx://example.test/a.mkv",
+    ] {
+        let launch = Launch {
+            target: target.into(),
+            token: None,
+            start: None,
+            volume: 100.0,
+            muted: false,
+        };
+        let opened = Player::open(&launch, || {});
+        assert!(opened.is_err_and(|err| err.to_string().contains("web address")));
+    }
 }
 
 mod live_tests {
@@ -152,9 +199,55 @@ mod live_tests {
     }
 
     #[test]
-    #[ignore = "needs libmpv"]
+    #[ignore = "needs libmpv and bubblewrap"]
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     fn live_another_computer_cant_send_mpv_elsewhere() {
+        check_stays_put(Some("key"));
+        let (elsewhere, asked) = serve_clip();
+        let (url, _) = serve(Vec::new(), Some(elsewhere));
+        let player = open_with(&url, None, Some("key"));
+        wait(&player, "the end", |s| s.ended.is_some() || !s.loading);
+        assert!(matches!(player.status().ended, Some(Err(_))));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    #[ignore = "needs libmpv"]
+    fn live_a_stream_cant_send_mpv_elsewhere() {
+        check_stays_put(None);
+    }
+
+    #[test]
+    #[ignore = "needs libmpv"]
+    fn live_an_hls_stream_plays_what_the_web_has_and_no_files() {
+        let (clip, _) = serve_clip();
+        let list = |segment: &str| {
+            let list = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\n{segment}\n#EXT-X-ENDLIST\n"
+            );
+            let (url, _) = serve(list.into(), None);
+            open(&url.replace("clip.mkv", "list.m3u8"), None)
+        };
+        wait(&list(&clip), "the stream", |s| {
+            !s.loading && s.position > 0.5
+        });
+        for local in [
+            format!("file://{CLIP}"),
+            CLIP.into(),
+            format!("concat:{CLIP}"),
+        ] {
+            let status = wait(&list(&local), "the refusal", |s| s.ended.is_some());
+            assert!(status.ended.unwrap().is_err(), "{local}");
+        }
+        let (url, _) = serve(format!("#EXTM3U\nfile://{CLIP}\n").into(), None);
+        let player = open(&url.replace("clip.mkv", "list.m3u8"), None);
+        let status = wait(&player, "the refusal", |s| s.ended.is_some());
+        assert!(status.ended.unwrap().is_err());
+    }
+
+    /// Playlists of every kind, served as a video, are refused, and what they
+    /// list is never asked for.
+    fn check_stays_put(token: Option<&str>) {
         let (elsewhere, asked) = serve_clip();
         for answer in [
             format!("#EXTM3U\n{elsewhere}\n"),
@@ -165,15 +258,10 @@ mod live_tests {
             format!("[playlist]\nFile1={elsewhere}\nNumberOfEntries=1\n"),
         ] {
             let (url, _) = serve(answer.clone().into(), None);
-            let player = open_with(&url, None, Some("key"));
+            let player = open_with(&url, None, token);
             let status = wait(&player, "the refusal", |s| s.ended.is_some());
             assert!(status.ended.unwrap().is_err(), "{answer}");
         }
-
-        let (url, _) = serve(Vec::new(), Some(elsewhere));
-        let player = open_with(&url, None, Some("key"));
-        wait(&player, "the end", |s| s.ended.is_some() || !s.loading);
-        assert!(matches!(player.status().ended, Some(Err(_))));
         assert_eq!(asked.load(Ordering::Relaxed), 0);
     }
 

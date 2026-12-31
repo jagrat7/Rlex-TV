@@ -14,7 +14,8 @@ use rlex_player::picture::picture;
 use rlex_player::{Status, Track, TrackKind};
 
 use super::{
-    Cmd, LARGE_ICON_INSET, SKIP_SECS, Screen, choice_key, choice_name, choices, has_choices,
+    Cmd, LARGE_ICON_INSET, Quality, SKIP_SECS, Screen, choice_key, choice_name, choices,
+    has_choices,
 };
 
 pub fn view(p: &Screen, full: bool, cx: &mut Cx<App>) -> El {
@@ -61,7 +62,7 @@ pub fn view(p: &Screen, full: bool, cx: &mut Cx<App>) -> El {
     root
 }
 
-fn video_pill(label: String, details: String) -> El {
+fn video_pill(quality: &Quality) -> El {
     row()
         .key("video-info")
         .h(20.0)
@@ -69,8 +70,12 @@ fn video_pill(label: String, details: String) -> El {
         .center()
         .radius(5.0)
         .fill(Color::WHITE.alpha(0.14))
-        .help(details)
-        .child(text(label).font(ty::TINY).color(Color::WHITE.alpha(0.78)))
+        .help(quality.details.clone())
+        .child(
+            text(&quality.label)
+                .font(ty::TINY)
+                .color(Color::WHITE.alpha(0.78)),
+        )
 }
 
 fn strip(key: &'static str, angle: f32) -> El {
@@ -168,8 +173,8 @@ fn bottom(p: &Screen, full: bool) -> El {
             .w(96.0),
         )
         .child(spacer());
-    if let Some(video) = &st.video {
-        buttons = buttons.child(video_pill(video.label(st.hdr), video.details(st.hdr)));
+    if let Some(quality) = &p.quality {
+        buttons = buttons.child(video_pill(quality));
     }
     if has_choices(&st.tracks) {
         buttons = buttons.child(control(

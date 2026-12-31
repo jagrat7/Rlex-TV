@@ -1,21 +1,16 @@
-//! Episode scores: where they come from, and the Ratings view of a series, a
-//! heatmap with a row per season.
+//! Episode scores: the Ratings view of a series, a heatmap with a row per
+//! season. They come from [`rlex_core::episode_ratings`].
 
-use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::FRAC_PI_2;
 
-use anyhow::Context as _;
 use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
-use serde_json::Value;
 
 use crate::app::detail::Detail;
 use crate::app::theme::{motion, t, ty};
 use crate::app::widgets::cover;
 use crate::app::{App, icons};
 use rlex_core::addons::{Meta, Video};
-use rlex_core::ratings::{http_client, is_imdb_id};
-
-const TVMAZE: &str = "https://api.tvmaze.com";
+use rlex_core::episode_ratings::EpisodeRatings;
 
 /// The season labels' column.
 const LABEL_W: f32 = 44.0;
@@ -35,54 +30,15 @@ pub enum EpisodesTab {
     Ratings,
 }
 
-/// Episode scores out of ten, by video id. Unrated episodes aren't listed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EpisodeScores {
-    pub source: String,
-    pub scores: HashMap<String, f32>,
-}
-
-impl EpisodeScores {
-    pub fn get(&self, video_id: &str) -> Option<f32> {
-        self.scores.get(video_id).copied().filter(|&s| s > 0.0)
-    }
-
-    /// Whether enough is rated to be worth a view of its own: at least half
-    /// of the aired episodes, specials aside.
-    pub fn covers(&self, meta: &Meta) -> bool {
-        let today = i64::try_from(rlex_core::store::now() / 86_400).unwrap_or(i64::MAX);
-        let aired = meta.videos.iter().filter(|v| {
-            v.season.is_some_and(|s| s > 0) && aired_day(v).is_none_or(|day| day <= today)
-        });
-        let (mut all, mut rated) = (0, 0);
-        for video in aired {
-            all += 1;
-            rated += usize::from(self.get(&video.id).is_some());
-        }
-        all > 0 && rated * 2 >= all
-    }
-}
-
-impl Detail {
-    pub fn score(&self, video_id: &str) -> Option<f32> {
-        self.scores.as_ref()?.get(video_id)
-    }
-}
-
 impl App {
-    /// Asks for a series' episode scores. The sheet does without if none come.
-    pub fn load_episode_scores(&mut self, id: u64, meta: &Meta) {
-        if !is_imdb_id(&meta.id) {
+    /// Refreshes a series' episode scores. The sheet does without if none come.
+    pub fn load_episode_ratings(&mut self, meta: &Meta) {
+        let Some(request) = self.core.episode_ratings_request(meta) else {
             return;
-        }
-        let work = tvmaze_scores(meta.id.clone(), meta.videos.clone());
-        self.bg.run(work, move |s, scores, _| match scores {
-            Ok(scores) => {
-                if let Some(d) = s.detail_mut(id) {
-                    d.scores = Some(scores);
-                }
-            }
-            Err(err) => log::warn!("episode ratings: {err:#}"),
+        };
+        let meta_id = meta.id.clone();
+        self.bg.run(request, move |s, result, _| {
+            s.core.episode_ratings_fetched(&meta_id, result)
         });
     }
 
@@ -103,144 +59,6 @@ impl App {
         tx.scroll_into_view(format!("ep-{video_id}"));
     }
 }
-
-// Where scores come from
-
-async fn tvmaze_scores(imdb_id: String, videos: Vec<Video>) -> anyhow::Result<EpisodeScores> {
-    let http = http_client();
-    let get = async |url: String| -> anyhow::Result<Value> {
-        Ok(http
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
-    };
-    let show = get(format!("{TVMAZE}/lookup/shows?imdb={imdb_id}")).await?;
-    let id = show["id"].as_u64().context("TVmaze gave no show id")?;
-    let list = get(format!("{TVMAZE}/shows/{id}/episodes?specials=1")).await?;
-    Ok(EpisodeScores {
-        source: "TVmaze".to_string(),
-        scores: align(&videos, &parse_tvmaze(&list)),
-    })
-}
-
-/// One episode as TVmaze lists it.
-struct Listed {
-    season: u32,
-    /// Specials have none.
-    number: Option<u32>,
-    day: Option<i64>,
-    /// 0 when nobody has rated it.
-    score: f32,
-}
-
-fn parse_tvmaze(body: &Value) -> Vec<Listed> {
-    let small = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
-    body.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| {
-            Some(Listed {
-                season: small(&e["season"])?,
-                number: small(&e["number"]),
-                day: e["airdate"].as_str().and_then(day_number),
-                score: e["rating"]["average"].as_f64().unwrap_or(0.0) as f32,
-            })
-        })
-        .collect()
-}
-
-/// Pairs the catalog's episodes with the listed ones. First by season and
-/// number, when their air dates are within a day. The two number long-running
-/// shows differently, so the rest pair by air date: a day's episodes go
-/// together when both sides have as many.
-fn align(videos: &[Video], listed: &[Listed]) -> HashMap<String, f32> {
-    let numbered: HashMap<(u32, u32), usize> = listed
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| Some(((e.season, e.number?), i)))
-        .collect();
-    let mut claimed = vec![false; listed.len()];
-    let mut pairs = Vec::new();
-    let mut rest = Vec::new();
-    for video in videos {
-        let day = aired_day(video);
-        let same = video
-            .season
-            .zip(video.episode_number())
-            .and_then(|key| numbered.get(&key).copied())
-            .filter(|&i| {
-                day.zip(listed[i].day)
-                    .is_none_or(|(a, b)| a.abs_diff(b) <= 1)
-            });
-        match same {
-            Some(i) => {
-                claimed[i] = true;
-                pairs.push((video, i));
-            }
-            None => rest.push(video),
-        }
-    }
-    // The same day first; then TVmaze's local date a day behind, or ahead.
-    for offset in [0, -1, 1] {
-        let mut days: BTreeMap<(bool, i64), Vec<&Video>> = BTreeMap::new();
-        for video in &rest {
-            if let Some(day) = aired_day(video) {
-                let special = video.season == Some(0);
-                days.entry((special, day)).or_default().push(video);
-            }
-        }
-        for ((special, day), mut group) in days {
-            let mut found: Vec<usize> = (0..listed.len())
-                .filter(|&i| {
-                    !claimed[i]
-                        && listed[i].number.is_none() == special
-                        && listed[i].day == Some(day + offset)
-                })
-                .collect();
-            if found.len() != group.len() {
-                continue;
-            }
-            group.sort_by_key(|v| (v.season, v.episode_number()));
-            found.sort_by_key(|&i| (listed[i].season, listed[i].number));
-            for (video, i) in group.into_iter().zip(found) {
-                claimed[i] = true;
-                pairs.push((video, i));
-                rest.retain(|v| v.id != video.id);
-            }
-        }
-    }
-    pairs
-        .into_iter()
-        .filter(|&(_, i)| listed[i].score > 0.0)
-        .map(|(video, i)| (video.id.clone(), listed[i].score))
-        .collect()
-}
-
-fn aired_day(video: &Video) -> Option<i64> {
-    video.released.as_deref().and_then(day_number)
-}
-
-/// Days from 1970-01-01 to the date `text` starts with (`2008-01-20…`).
-fn day_number(text: &str) -> Option<i64> {
-    let mut parts = text
-        .get(..10)?
-        .splitn(3, '-')
-        .map(|p| p.parse::<i64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Howard Hinnant's `days_from_civil`: years run from March.
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, of_era) = (year.div_euclid(400), year.rem_euclid(400));
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    Some(era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468)
-}
-
-// The view
 
 /// `Episodes | Ratings`, beside the Episodes heading.
 pub fn tabs(id: u64, current: EpisodesTab) -> El {
@@ -340,7 +158,7 @@ fn columns(avail: f32, longest: usize) -> (usize, f32) {
 
 /// The Ratings view: every season's episodes, coloured by score. `width` is
 /// the room it has.
-pub fn heatmap(s: &App, d: &Detail, meta: &Meta, width: f32) -> El {
+pub fn heatmap(s: &App, d: &Detail, meta: &Meta, ratings: &EpisodeRatings, width: f32) -> El {
     let th = t();
     let seasons: Vec<(u32, Vec<&Video>)> = meta
         .seasons()
@@ -348,7 +166,7 @@ pub fn heatmap(s: &App, d: &Detail, meta: &Meta, width: f32) -> El {
         .map(|n| (n, meta.episodes(n)))
         .collect();
     let all = || seasons.iter().flat_map(|(_, episodes)| episodes);
-    let Some(range) = Range::of(all().filter_map(|v| d.score(&v.id))) else {
+    let Some(range) = Range::of(all().filter_map(|v| ratings.get(&v.id))) else {
         return el();
     };
     let huge = all().count() > HUGE;
@@ -378,11 +196,9 @@ pub fn heatmap(s: &App, d: &Detail, meta: &Meta, width: f32) -> El {
                     .gap(GAP)
                     .center_y()
                     .child(season_label(season, i == 0))
-                    .children(
-                        chunk
-                            .iter()
-                            .map(|video| score_cell(s, d, video, range, cell)),
-                    )
+                    .children(chunk.iter().map(|video| {
+                        score_cell(s, d.id, video, ratings.get(&video.id), range, cell)
+                    }))
             })
             .collect()
     };
@@ -403,13 +219,14 @@ pub fn heatmap(s: &App, d: &Detail, meta: &Meta, width: f32) -> El {
             continue;
         }
         let open = d.expanded_season == Some(season);
-        grid = grid.child(summary_row(d, season, episodes, range, cell, open));
+        grid = grid.child(summary_row(
+            d.id, season, episodes, ratings, range, cell, open,
+        ));
         if open {
             grid = grid.child(numbers()).children(chunks(season, episodes));
         }
     }
 
-    let source = d.scores.as_ref().map_or("", |s| s.source.as_str());
     col()
         .key("ratings")
         .w_full()
@@ -429,7 +246,7 @@ pub fn heatmap(s: &App, d: &Detail, meta: &Meta, width: f32) -> El {
         )
         .child(grid)
         .child(
-            text(format!("Ratings from {source}"))
+            text(format!("Ratings from {}", ratings.source))
                 .font(ty::CAPTION)
                 .color(th.muted),
         )
@@ -466,16 +283,16 @@ fn season_label(season: u32, shown: bool) -> El {
 
 /// A season of a long show in one line: its average, and the way into it.
 fn summary_row(
-    d: &Detail,
+    id: u64,
     season: u32,
     episodes: &[&Video],
+    ratings: &EpisodeRatings,
     range: Range,
     cell: f32,
     open: bool,
 ) -> El {
     let th = t();
-    let id = d.id;
-    let scores: Vec<f32> = episodes.iter().filter_map(|v| d.score(&v.id)).collect();
+    let scores: Vec<f32> = episodes.iter().filter_map(|v| ratings.get(&v.id)).collect();
     let average = (!scores.is_empty()).then(|| scores.iter().sum::<f32>() / scores.len() as f32);
     let name = match season {
         0 => "Specials".to_string(),
@@ -533,9 +350,7 @@ fn score_box(score: Option<f32>, range: Range, width: f32) -> El {
     out.child(text(label).font(ty::TINY).color(ink))
 }
 
-fn score_cell(s: &App, d: &Detail, video: &Video, range: Range, width: f32) -> El {
-    let id = d.id;
-    let score = d.score(&video.id);
+fn score_cell(s: &App, id: u64, video: &Video, score: Option<f32>, range: Range, width: f32) -> El {
     let name = [
         video
             .season
@@ -572,117 +387,6 @@ fn score_cell(s: &App, d: &Detail, video: &Video, range: Range, width: f32) -> E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn videos(list: &[(u32, u32, &str)]) -> Vec<Video> {
-        let videos: Vec<Value> = list
-            .iter()
-            .map(|(season, episode, released)| {
-                json!({"id": format!("tt1:{season}:{episode}"), "season": season,
-                       "episode": episode, "released": released})
-            })
-            .collect();
-        serde_json::from_value(Value::Array(videos)).unwrap()
-    }
-
-    fn listed(list: &[(u32, Option<u32>, &str, Option<f64>)]) -> Vec<Listed> {
-        let list: Vec<Value> = list
-            .iter()
-            .map(|(season, number, airdate, average)| {
-                json!({"season": season, "number": number, "airdate": airdate,
-                       "rating": {"average": average}})
-            })
-            .collect();
-        parse_tvmaze(&Value::Array(list))
-    }
-
-    fn scored(aligned: &HashMap<String, f32>) -> Vec<(&str, f32)> {
-        let mut all: Vec<_> = aligned.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        all.sort_by(|a, b| a.0.cmp(b.0));
-        all
-    }
-
-    #[test]
-    fn dates_count_days_from_1970() {
-        assert_eq!(day_number("1970-01-01"), Some(0));
-        assert_eq!(day_number("2000-03-01T14:15:00.000Z"), Some(11_017));
-        assert_eq!(
-            day_number("2024-03-01").unwrap() - day_number("2024-02-28").unwrap(),
-            2
-        );
-        for bad in ["", "2024", "2024-13-01", "soon enough"] {
-            assert_eq!(day_number(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn episodes_align_by_number_within_a_day_and_skip_the_unrated() {
-        let ours = videos(&[
-            (1, 1, "2008-01-21T05:00:00.000Z"),
-            (1, 2, "2008-01-28T05:00:00.000Z"),
-            (1, 3, "2008-02-11T05:00:00.000Z"),
-        ]);
-        let theirs = listed(&[
-            (1, Some(1), "2008-01-20", Some(8.2)),
-            (1, Some(2), "2008-01-28", None),
-            // The same number, a season's break away: something else.
-            (1, Some(3), "2009-05-01", Some(5.0)),
-        ]);
-        assert_eq!(scored(&align(&ours, &theirs)), [("tt1:1:1", 8.2)]);
-    }
-
-    #[test]
-    fn differently_numbered_shows_align_by_air_date() {
-        let ours = videos(&[
-            (2, 1, "2001-03-07T14:15:00.000Z"),
-            (2, 2, "2001-03-14T14:15:00.000Z"),
-            // Two at once, a day after TVmaze's date.
-            (2, 3, "2001-03-22T01:00:00.000Z"),
-            (2, 4, "2001-03-22T01:00:00.000Z"),
-            // Two that day here, one there: no telling which.
-            (2, 5, "2001-04-04T14:15:00.000Z"),
-            (2, 6, "2001-04-04T14:15:00.000Z"),
-        ]);
-        let theirs = listed(&[
-            (2001, Some(40), "2001-03-07", Some(7.1)),
-            (2001, Some(41), "2001-03-14", Some(7.2)),
-            (2001, Some(43), "2001-03-21", Some(7.4)),
-            (2001, Some(42), "2001-03-21", Some(7.3)),
-            (2001, Some(44), "2001-04-04", Some(7.5)),
-            (2001, None, "2001-03-07", Some(1.0)),
-        ]);
-        assert_eq!(
-            scored(&align(&ours, &theirs)),
-            [
-                ("tt1:2:1", 7.1),
-                ("tt1:2:2", 7.2),
-                ("tt1:2:3", 7.3),
-                ("tt1:2:4", 7.4)
-            ]
-        );
-    }
-
-    #[test]
-    fn half_of_the_aired_episodes_must_be_rated() {
-        let meta: Meta = serde_json::from_value(json!({
-            "id": "tt1", "type": "series", "name": "Show",
-            "videos": [
-                {"id": "a", "season": 1, "episode": 1, "released": "2008-01-01"},
-                {"id": "b", "season": 1, "episode": 2, "released": "2008-01-08"},
-                {"id": "c", "season": 1, "episode": 3, "released": "2008-01-15"},
-                {"id": "later", "season": 2, "episode": 1, "released": "2999-01-01"},
-                {"id": "extra", "season": 0, "episode": 1, "released": "2008-01-01"},
-            ]
-        }))
-        .unwrap();
-        let with = |rated: &[(&str, f32)]| EpisodeScores {
-            source: "TVmaze".into(),
-            scores: rated.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
-        };
-        assert!(!with(&[("a", 8.0), ("b", 0.0), ("extra", 9.0)]).covers(&meta));
-        assert!(with(&[("a", 8.0), ("b", 7.0)]).covers(&meta));
-        assert_eq!(with(&[("a", 0.0)]).get("a"), None);
-    }
 
     #[test]
     fn every_colour_of_the_ramp_reads() {

@@ -1,9 +1,6 @@
 //! Find match and Fix match: pick the title that files on this computer are,
 //! when the scan found none or the wrong one.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-
 use rune::{Color, Cursor, El, Key, SurfaceFit, TextEdit, Transition, col, el, row, text};
 use rune_kit::TextInput;
 
@@ -12,12 +9,8 @@ use crate::app::images::px;
 use crate::app::theme::{float_shadow, t, ty};
 use crate::app::widgets::{Button, Size, Tone, Variant, busy, dotted, error_text, muted, tag};
 use crate::app::{App, DetailTarget, Load, icons};
-use rlex_core::library::{Library, LocalFile, Match, match_files};
-use rlex_core::ratings::is_imdb_id;
-use rlex_core::state::CatalogRow;
+use rlex_core::library::{Library, LocalFile, Match, MatchRule, MatchSuggestion, match_files};
 
-/// The most titles offered for one search.
-const MOST: usize = 8;
 /// A result's height, with the gap under it.
 const ROW_H: f32 = 72.0;
 
@@ -31,30 +24,17 @@ pub enum MatchDialog {
 
 pub struct MatchSearch {
     pub query: TextEdit,
-    pub found: Load<Vec<MatchCandidate>>,
+    pub found: Load<Vec<MatchSuggestion>>,
     /// Which request is wanted, so a late answer to an earlier one is dropped.
     asked: u64,
     /// Whether the automatic match is being looked up.
     pub applying: bool,
 }
 
-/// A title the files could be.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MatchCandidate {
-    pub id: String,
-    pub kind: String,
-    pub name: String,
-    pub year: Option<String>,
-    pub poster: Option<String>,
-    pub background: Option<String>,
-    /// Why it looks like the one.
-    pub reason: Option<String>,
-}
-
 /// What the files are to be matched with.
 #[derive(Clone, Debug)]
 pub enum MatchChoice {
-    Title(MatchCandidate),
+    Title(Match),
     /// Leave them as their names say, and don't look them up again.
     Unmatched,
     /// Whatever a scan would find.
@@ -137,13 +117,20 @@ impl App {
             return;
         }
         search.found = Load::Loading;
-        let work = self.core.search(&query);
-        self.bg.run(work, move |s, rows, _| {
+        let work = self.core.suggest_matches(&query, Some(&kind));
+        self.bg.run(work, move |s, found, _| {
             if let Some(search) = s.match_search_mut(id)
                 && search.asked == asked
             {
-                let found = rows.map(|rows| candidates(rows, &kind, parsed.as_ref()));
-                search.found = Load::from_result(found);
+                search.found = Load::from_result(found.map(|mut found| {
+                    if let Some((title, year)) = &parsed {
+                        found
+                            .iter_mut()
+                            .filter(|f| f.reason.is_none())
+                            .for_each(|f| f.reason = reason(&f.matched, title, *year));
+                    }
+                    found
+                }));
             }
         });
     }
@@ -164,7 +151,8 @@ impl App {
         let Some(d) = self.nav.details.iter().find(|d| d.id == id) else {
             return;
         };
-        let files: Vec<LocalFile> = self.own_files(&d.target.id).into_iter().cloned().collect();
+        let meta_id = d.target.id.clone();
+        let files: Vec<LocalFile> = self.own_files(&meta_id).into_iter().cloned().collect();
         if files.is_empty() {
             return;
         }
@@ -173,32 +161,18 @@ impl App {
             self.toast_info("The library is being scanned. Try again when it's done.");
             return;
         }
-        match choice {
-            MatchChoice::Title(found) => {
-                let matched = Match {
-                    id: found.id,
-                    kind: found.kind,
-                    name: found.name,
-                    poster: found.poster,
-                    background: found.background,
-                    year: found.year,
-                };
-                let changes = files
-                    .into_iter()
-                    .map(|f| (f.path, Some(matched.clone())))
-                    .collect();
-                self.set_matches(id, changes, &HashSet::new());
-            }
-            MatchChoice::Unmatched => {
-                let misses = files.iter().map(|f| f.cluster.clone()).collect();
-                let changes = files.into_iter().map(|f| (f.path, None)).collect();
-                self.set_matches(id, changes, &misses);
-            }
-            MatchChoice::Automatic => self.look_up_match(id, files),
-        }
+        let to = match choice {
+            MatchChoice::Title(found) => Some(found),
+            MatchChoice::Unmatched => None,
+            MatchChoice::Automatic => return self.look_up_match(id, files),
+        };
+        let rules = self.core.new_match_rules(&meta_id, to.as_ref());
+        let applied = self.core.apply_match_rules(rules);
+        self.matched(id, &files, applied);
     }
 
-    /// Asks Cinemeta about the files as a first scan would.
+    /// Asks about the files as a first scan would, leaving out what the user
+    /// chose for them.
     fn look_up_match(&mut self, id: u64, files: Vec<LocalFile>) {
         let asked = self.next_id();
         let Some(search) = self.match_search_mut(id) else {
@@ -227,49 +201,41 @@ impl App {
             if s.core.scanning {
                 return s.toast_info("The library is being scanned. Try again when it's done.");
             }
-            // Only files Cinemeta answered about: a lookup that failed
-            // leaves its file as it was.
-            let Library { files, misses, .. } = trial;
-            let changes: Vec<_> = files
-                .into_iter()
-                .filter(|f| f.matched.is_some() || misses.contains(&f.cluster))
-                .map(|f| (f.path, f.matched))
-                .collect();
-            if changes.is_empty() {
-                return s.toast_error("Couldn't look up an automatic match.");
-            }
-            s.set_matches(id, changes, &misses);
+            s.use_automatic_match(id, trial);
         });
     }
 
-    /// Writes each file's match into the library. `misses` are the clusters
-    /// scans shouldn't look up again.
-    fn set_matches(
-        &mut self,
-        id: u64,
-        changes: Vec<(PathBuf, Option<Match>)>,
-        misses: &HashSet<String>,
-    ) {
-        let mut library = self.core.library.clone();
-        for (path, matched) in &changes {
-            let Some(file) = library.files.iter_mut().find(|f| f.path == *path) else {
-                continue;
-            };
-            file.matched = matched.clone();
-            if misses.contains(&file.cluster) {
-                library.misses.insert(file.cluster.clone());
-            } else {
-                library.misses.remove(&file.cluster);
-            }
+    /// Takes what an automatic lookup of a sheet's files came to, in place of
+    /// the user's own choice.
+    pub(crate) fn use_automatic_match(&mut self, id: u64, trial: Library) {
+        let Some(d) = self.nav.details.iter().find(|d| d.id == id) else {
+            return;
+        };
+        let meta_id = d.target.id.clone();
+        // A lookup that failed is neither a match nor a miss.
+        let answered = |f: &LocalFile| f.matched.is_some() || trial.knows_no_match(f);
+        if !trial.files.iter().any(answered) {
+            return self.toast_error("Couldn't look up an automatic match.");
         }
-        if let Err(err) = self.core.save_and_set_library(library) {
+        let applied = self.core.clear_match_rules(&meta_id).and_then(|_| {
+            let mut library = self.core.library.clone();
+            library.take_matches(&trial);
+            self.core.save_and_set_library(library)
+        });
+        self.matched(id, &trial.files, applied);
+    }
+
+    /// Shows what the files now belong to, or why they don't.
+    fn matched(&mut self, id: u64, files: &[LocalFile], applied: anyhow::Result<()>) {
+        if let Err(err) = applied {
             // The dialog stays, to try again.
             return self.toast_error(format!("Couldn't save the match: {err:#}"));
         }
-        let target = changes
+        let library = &self.core.library;
+        let target = files
             .first()
-            .and_then(|(path, _)| self.core.library.files.iter().find(|f| f.path == *path))
-            .and_then(|f| self.core.library_title(&f.meta_id()))
+            .and_then(|file| library.files.iter().find(|f| f.path == file.path))
+            .and_then(|f| library.title(&f.meta_id()))
             .map(|title| DetailTarget::from_title(&title));
         self.close_match_dialog(id);
         if let Some(target) = target {
@@ -292,48 +258,17 @@ impl App {
     }
 }
 
-/// Cinemeta's movies and series from a search, taking turns, the title's own
-/// kind first. `parsed` is the title and year the file names give.
-fn candidates(
-    mut rows: Vec<CatalogRow>,
-    kind: &str,
-    parsed: Option<&(String, Option<u16>)>,
-) -> Vec<MatchCandidate> {
-    rows.sort_by_key(|row| row.items.first().is_none_or(|m| m.kind != kind));
-    let longest = rows.iter().map(|r| r.items.len()).max().unwrap_or(0);
-    let mut seen = HashSet::new();
-    (0..longest)
-        .flat_map(|i| rows.iter().filter_map(move |row| row.items.get(i)))
-        .filter(|m| is_imdb_id(&m.id) && matches!(m.kind.as_str(), "movie" | "series"))
-        .filter(|m| seen.insert(m.id.clone()))
-        .take(MOST)
-        .map(|m| {
-            let year = m.year_label().map(str::to_string);
-            MatchCandidate {
-                reason: parsed
-                    .and_then(|(title, wanted)| reason(&m.name, year.as_deref(), title, *wanted)),
-                id: m.id.clone(),
-                kind: m.kind.clone(),
-                name: m.name.clone(),
-                year,
-                poster: m.poster.clone(),
-                background: m.background.clone(),
-            }
-        })
-        .collect()
-}
-
 /// What a result has in common with the file names.
-fn reason(name: &str, year: Option<&str>, title: &str, wanted: Option<u16>) -> Option<String> {
+fn reason(found: &Match, title: &str, wanted: Option<u16>) -> Option<String> {
     let plain = |s: &str| {
         s.chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect::<String>()
     };
-    let same_name = plain(name) == plain(title);
-    let same_year =
-        wanted.is_some() && year.and_then(|y| y.get(..4)).and_then(|y| y.parse().ok()) == wanted;
+    let year = || found.year.as_deref()?.get(..4)?.parse().ok();
+    let same_name = plain(&found.name) == plain(title);
+    let same_year = wanted.is_some() && year() == wanted;
     let reason = match (same_name, same_year) {
         (true, true) => "Same title and year",
         (true, false) => "Same title",
@@ -341,6 +276,15 @@ fn reason(name: &str, year: Option<&str>, title: &str, wanted: Option<u16>) -> O
         (false, false) => return None,
     };
     Some(reason.to_string())
+}
+
+/// What the user chose for a title's files before, if anything.
+fn chosen(rules: &[MatchRule]) -> Option<String> {
+    let newest = rules.iter().max_by_key(|rule| rule.at)?;
+    Some(match &newest.to {
+        Some(title) => format!("You matched this with {}.", title.name),
+        None => "You chose to keep this unmatched.".to_string(),
+    })
 }
 
 /// "Find match" on a title that matched nothing, "Fix match" on one that did;
@@ -401,7 +345,7 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
         .grow(1.0);
 
     // Room for the rows there are, scrolling past what the window holds.
-    let room = |rows: usize| (rows as f32 * ROW_H).min((window_h - 260.0).max(ROW_H));
+    let room = |rows: usize| (rows as f32 * ROW_H).min((window_h - 290.0).max(ROW_H));
     let results = match &search.found {
         _ if applying => busy("Looking up the automatic match…"),
         Load::Loading => busy("Searching…"),
@@ -486,6 +430,10 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
                     .build(),
             ),
         )
+        .children(
+            chosen(&s.core.rules_for_title(&d.target.id))
+                .map(|chosen| text(chosen).font(ty::CAPTION).color(th.muted)),
+        )
         .child(results)
         .child(footer);
     Some(
@@ -499,8 +447,9 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
 }
 
 /// One candidate: pressing it matches the files with it.
-fn candidate_row(s: &App, id: u64, found: &MatchCandidate, scale: f32) -> El {
+fn candidate_row(s: &App, id: u64, suggestion: &MatchSuggestion, scale: f32) -> El {
     let th = t();
+    let found = &suggestion.matched;
     let (w, h) = (40.0, 60.0);
     let mut poster = el()
         .w(w)
@@ -522,7 +471,7 @@ fn candidate_row(s: &App, id: u64, found: &MatchCandidate, scale: f32) -> El {
         "series" => ("Series", Tone::Info),
         _ => ("Movie", Tone::Neutral),
     };
-    let facts = dotted([found.year.clone(), found.reason.clone()]);
+    let facts = dotted([found.year.clone(), suggestion.reason.clone()]);
     let choice = MatchChoice::Title(found.clone());
     row()
         .key(format!("match-{}", found.id))
@@ -558,60 +507,55 @@ fn candidate_row(s: &App, id: u64, found: &MatchCandidate, scale: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rlex_core::addons::Meta;
 
-    fn metas(list: &[(&str, &str, &str, &str)]) -> CatalogRow {
-        let items: Vec<Meta> = list
-            .iter()
-            .map(|(id, kind, name, year)| {
-                serde_json::from_value(serde_json::json!({
-                    "id": id, "type": kind, "name": name, "releaseInfo": year
-                }))
-                .unwrap()
-            })
-            .collect();
-        CatalogRow {
-            title: String::new(),
-            items,
+    fn title(name: &str, year: Option<&str>) -> Match {
+        Match {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            name: name.into(),
+            poster: None,
+            background: None,
+            year: year.map(String::from),
         }
     }
 
     #[test]
-    fn candidates_take_turns_with_the_titles_own_kind_first() {
-        let movies = metas(&[
-            ("tt1", "movie", "Dune", "2021"),
-            ("tt2", "movie", "Dune", "1984"),
-            ("kitsu:3", "movie", "Elsewhere", "2000"),
-        ]);
-        let series = metas(&[
-            ("tt4", "series", "Dune: Prophecy", "2024–"),
-            ("tt1", "movie", "Dune", "2021"),
-        ]);
-        let parsed = ("dune".to_string(), Some(2021));
-        let found = candidates(vec![series, movies], "movie", Some(&parsed));
-        let shown: Vec<_> = found
-            .iter()
-            .map(|c| (c.id.as_str(), c.reason.as_deref()))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("tt1", Some("Same title and year")),
-                ("tt4", None),
-                ("tt2", Some("Same title")),
-            ]
-        );
+    fn a_result_says_what_it_shares_with_the_file() {
+        for (name, year, wanted, says) in [
+            (
+                "Dune",
+                Some("2021"),
+                Some(2021),
+                Some("Same title and year"),
+            ),
+            ("DUNE!", Some("1984"), Some(2021), Some("Same title")),
+            ("Dune", None, None, Some("Same title")),
+            (
+                "Dune: Prophecy",
+                Some("2021–"),
+                Some(2021),
+                Some("Same year"),
+            ),
+            ("Arrival", Some("2016"), None, None),
+        ] {
+            let said = reason(&title(name, year), "dune", wanted);
+            assert_eq!(said.as_deref(), says, "{name}");
+        }
     }
 
     #[test]
-    fn at_most_eight_are_offered() {
-        let many: Vec<(String, String)> = (0..20)
-            .map(|i| (format!("tt{i}"), format!("Title {i}")))
-            .collect();
-        let many: Vec<_> = many
-            .iter()
-            .map(|(id, name)| (id.as_str(), "movie", name.as_str(), "2000"))
-            .collect();
-        assert_eq!(candidates(vec![metas(&many)], "movie", None).len(), MOST);
+    fn the_newest_choice_is_the_one_shown() {
+        let rule = |at, to: Option<Match>| MatchRule {
+            at,
+            ..MatchRule::new("/films".into(), "Dune", to)
+        };
+        assert_eq!(chosen(&[]), None);
+        let rules = [rule(1, None), rule(2, Some(title("Dune", None)))];
+        assert_eq!(
+            chosen(&rules).as_deref(),
+            Some("You matched this with Dune.")
+        );
+        let kept = chosen(&rules[..1]).unwrap();
+        assert!(kept.contains("unmatched"));
     }
 }

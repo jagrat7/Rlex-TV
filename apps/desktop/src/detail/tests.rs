@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use rune::{Key, Runtime};
 
 use crate::app::detail::Info;
-use crate::app::detail::episode_ratings::{EpisodeScores, EpisodesTab};
-use crate::app::detail::match_dialog::{MatchCandidate, MatchDialog};
+use crate::app::detail::episode_ratings::EpisodesTab;
+use crate::app::detail::match_dialog::MatchDialog;
 use crate::app::{App, DetailTarget, Load};
 use crate::tests::{key, press, runtime, settle};
 use rlex_core::addons::Meta;
-use rlex_core::library::{LocalFile, parse_name};
+use rlex_core::episode_ratings::EpisodeRatings;
+use rlex_core::library::{Library, LocalFile, Match, MatchSuggestion, parse_name};
 
 /// A series with `seasons` seasons of `episodes` each.
 fn show(seasons: u32, episodes: u32) -> Meta {
@@ -59,10 +60,11 @@ fn rate(rt: &mut Runtime<App>) {
             .enumerate()
             .map(|(i, v)| (v.id.clone(), 6.0 + (i % 30) as f32 / 10.0))
             .collect();
-        d.scores = Some(EpisodeScores {
+        let ratings = EpisodeRatings {
             source: "TVmaze".into(),
             scores,
-        });
+        };
+        s.core.episode_ratings_fetched("tt1", Ok(Some(ratings)));
     });
     settle(rt);
 }
@@ -270,17 +272,13 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
         let MatchDialog::Open(search) = &mut s.nav.details[0].match_dialog else {
             panic!("the dialog is open");
         };
-        search.found = Load::Ready(vec![MatchCandidate {
-            id: "tt7".into(),
-            kind: "movie".into(),
-            name: "Home Video".into(),
-            year: Some("2010".into()),
-            poster: None,
-            background: None,
-            reason: None,
+        search.found = Load::Ready(vec![MatchSuggestion {
+            matched: home_video(),
+            reason: Some("TVmaze lists it by another name".into()),
         }]);
     });
     settle(&mut rt);
+    assert!(says(&rt, "another name"), "why it's offered");
     press(&mut rt, "match-tt7");
     assert_eq!(rt.state.nav.details.len(), 1);
     assert_eq!(rt.state.nav.details[0].target.id, "tt7");
@@ -298,10 +296,61 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     settle(&mut rt);
     press(&mut rt, "match");
     press(&mut rt, "Keep unmatched");
-    let library = &rt.state.core.library;
-    assert!(library.files[0].matched.is_none());
-    assert!(library.misses.contains("movie:homevideo"));
+    assert!(rt.state.core.library.files[0].matched.is_none());
     assert_eq!(rt.state.nav.details[0].target.id, "local:movie:homevideo");
+    let rules = rt.state.core.rules_for_title("local:movie:homevideo");
+    assert!(rules.len() == 1 && rules[0].to.is_none());
+
+    // The dialog says so, and an automatic match takes the choice back.
+    press(&mut rt, "match");
+    assert!(says(&rt, "You chose to keep this unmatched"));
+    rt.update(|s, _| {
+        let mut trial = Library {
+            files: s.core.library.files.clone(),
+            ..Library::default()
+        };
+        trial.files[0].matched = Some(home_video());
+        let id = s.nav.details[0].id;
+        s.use_automatic_match(id, trial);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.nav.details[0].target.id, "tt7");
+    assert!(rt.state.core.library.rules.is_empty());
+}
+
+#[test]
+fn an_automatic_lookup_that_fails_leaves_the_users_choice() {
+    let mut rt = library_sheet(vec![file("/films/Home Video.mkv", "movie:homevideo")]);
+    press(&mut rt, "match");
+    press(&mut rt, "Keep unmatched");
+    rt.update(|s, _| {
+        let trial = Library {
+            files: s.core.library.files.clone(),
+            ..Library::default()
+        };
+        let id = s.nav.details[0].id;
+        s.use_automatic_match(id, trial);
+    });
+    settle(&mut rt);
+    assert!(says(&rt, "Couldn't look up an automatic match"));
+    assert_eq!(rt.state.core.library.rules.len(), 1);
+}
+
+fn home_video() -> Match {
+    Match {
+        id: "tt7".into(),
+        kind: "movie".into(),
+        name: "Home Video".into(),
+        year: Some("2010".into()),
+        poster: None,
+        background: None,
+    }
+}
+
+fn says(rt: &Runtime<App>, words: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.text.as_deref().is_some_and(|t| t.contains(words)))
 }
 
 #[test]
@@ -328,12 +377,9 @@ fn a_match_that_cant_be_saved_changes_nothing() {
     let mut rt = library_sheet(vec![unsaveable]);
     press(&mut rt, "match");
     press(&mut rt, "Keep unmatched");
-    assert!(rt.state.core.library.misses.is_empty());
+    assert!(rt.state.core.library.rules.is_empty());
     assert!(has(&rt, "match-dialog"));
-    assert!(rt.elements().iter().any(|e| {
-        let text = e.text.as_deref();
-        text.is_some_and(|t| t.starts_with("Couldn't save the match"))
-    }));
+    assert!(says(&rt, "Couldn't save the match"));
 }
 
 #[test]

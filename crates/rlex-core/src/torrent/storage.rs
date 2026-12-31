@@ -3,36 +3,53 @@
 //! librqbit's storage callback does not expose the torrent's selected files,
 //! and its `output_folder` is crate-private. Rlex therefore plans the same
 //! output folder itself before adding a torrent and remembers it in the
-//! session folder. Restored torrents use that plan; a legacy torrent without
-//! one falls back to treating every valid video as selected, but never uses a
-//! non-video or unsafe torrent path on disk.
+//! session folder, with the files it made there. Restored torrents use that
+//! plan; a legacy torrent without one falls back to treating every valid video
+//! as selected and as its own, but never uses a non-video or unsafe torrent
+//! path on disk.
+//!
+//! A file Rlex didn't make is somebody's: it's never written to or removed.
 //!
 //! Bytes belonging to unselected or non-video files are still needed to hash
 //! boundary pieces. They go into sparse per-file fragments under the data
 //! directory instead of being materialized under torrent-supplied names.
 
+use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result, ensure};
-use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
+use librqbit::storage::filesystem::FilesystemStorageFactory;
+use librqbit::storage::{BoxStorageFactory, StorageFactory, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 use serde::{Deserialize, Serialize};
 
 use super::TorrentFile;
+use super::contain::{resolve, resolve_with_parents};
+use crate::media_verify;
 
 #[derive(Serialize, Deserialize)]
 struct StoredLayout {
     sub_folder: String,
     selected: HashSet<usize>,
+    #[serde(default)]
+    ours: HashSet<usize>,
 }
 
 pub(super) struct LayoutEntry {
     pub sub_folder: String,
     pub selected: RwLock<HashSet<usize>>,
+    /// The files this torrent made, which are its to write to and remove.
+    ours: RwLock<HashSet<usize>>,
+}
+
+impl LayoutEntry {
+    fn is_ours(&self, index: usize) -> bool {
+        self.ours.read().unwrap().contains(&index)
+    }
 }
 
 /// Torrent output-folder and selection plans, shared with storage instances.
@@ -62,6 +79,7 @@ impl Layouts {
                             safe_component(&stored.sub_folder)
                         },
                         selected: RwLock::new(stored.selected),
+                        ours: RwLock::new(stored.ours),
                     }),
                 )
             })
@@ -74,25 +92,12 @@ impl Layouts {
         })
     }
 
-
     pub fn get(&self, hash: &str) -> Option<Arc<LayoutEntry>> {
         self.entries.lock().unwrap().get(hash).cloned()
     }
 
-    pub fn output(&self, entry: &LayoutEntry) -> PathBuf {
-        self.output_for(&entry.sub_folder)
-    }
-
-    fn output_for(&self, sub_folder: &str) -> PathBuf {
-        if sub_folder.is_empty() {
-            self.root.clone()
-        } else {
-            self.root.join(sub_folder)
-        }
-    }
-
-    /// Plans where a new torrent goes. A pre-existing selected video is never
-    /// overwritten: that torrent gets a hash-qualified folder instead.
+    /// Plans where a new torrent goes. When its video's place is taken, or is
+    /// somewhere a link leads, it gets a hash-qualified folder instead.
     pub fn plan(
         &self,
         hash: &str,
@@ -100,15 +105,22 @@ impl Layouts {
         files: &[TorrentFile],
         index: usize,
     ) -> Arc<LayoutEntry> {
-        if let Some(entry) = self.entries.lock().unwrap().get(hash) {
-            return entry.clone();
+        if let Some(entry) = self.get(hash) {
+            // Left by a time it couldn't be added, maybe for another file.
+            *entry.selected.write().unwrap() = HashSet::from([index]);
+            self.save();
+            return entry;
         }
         let folder = folder_name(torrent_name, files);
-        let normal_sub = if files.len() < 2 { String::new() } else { folder.clone() };
-        let target = files.get(index).map(|file| {
-            self.output_for(&normal_sub).join(&file.path)
+        let normal_sub = if files.len() < 2 {
+            String::new()
+        } else {
+            folder.clone()
+        };
+        let collides = files.get(index).is_some_and(|file| {
+            resolve(&self.root, &Path::new(&normal_sub).join(&file.path))
+                .map_or(true, |path| path.symlink_metadata().is_ok())
         });
-        let collides = target.is_some_and(|path| path.symlink_metadata().is_ok());
         let sub_folder = if collides {
             let short = hash.get(..8).unwrap_or(hash);
             format!("{folder} ({short})")
@@ -118,6 +130,7 @@ impl Layouts {
         let entry = Arc::new(LayoutEntry {
             sub_folder,
             selected: RwLock::new(HashSet::from([index])),
+            ours: RwLock::default(),
         });
         self.entries
             .lock()
@@ -139,8 +152,12 @@ impl Layouts {
             return entry.clone();
         }
         let folder = folder_name(torrent_name, files);
-        let sub_folder = if files.len() < 2 { String::new() } else { folder };
-        let selected = files
+        let sub_folder = if files.len() < 2 {
+            String::new()
+        } else {
+            folder
+        };
+        let selected: HashSet<usize> = files
             .iter()
             .enumerate()
             .filter(|(_, file)| file.valid_video())
@@ -148,6 +165,7 @@ impl Layouts {
             .collect();
         let entry = Arc::new(LayoutEntry {
             sub_folder,
+            ours: RwLock::new(selected.clone()),
             selected: RwLock::new(selected),
         });
         self.entries
@@ -166,15 +184,33 @@ impl Layouts {
         }
     }
 
-    pub fn fragment(&self, hash: &str, index: usize) -> PathBuf {
+    /// Forgets a removed torrent, so adding it again plans it afresh.
+    fn forget(&self, hash: &str) {
+        self.entries.lock().unwrap().remove(hash);
+        self.save();
+    }
+
+    fn mark(&self, entry: &LayoutEntry, index: usize, ours: bool) {
+        let mut files = entry.ours.write().unwrap();
+        let changed = if ours {
+            files.insert(index)
+        } else {
+            files.remove(&index)
+        };
+        drop(files);
+        if changed {
+            self.save();
+        }
+    }
+
+    fn fragment(&self, hash: &str, index: usize) -> PathBuf {
         self.fragments.join(format!("{hash}-{index}.part"))
     }
 
     fn save(&self) {
-        let stored: HashMap<String, StoredLayout> = self
-            .entries
-            .lock()
-            .unwrap()
+        // Held until it's written, so an older list never replaces a newer one.
+        let entries = self.entries.lock().unwrap();
+        let stored: HashMap<String, StoredLayout> = entries
             .iter()
             .map(|(hash, entry)| {
                 (
@@ -182,6 +218,7 @@ impl Layouts {
                     StoredLayout {
                         sub_folder: entry.sub_folder.clone(),
                         selected: entry.selected.read().unwrap().clone(),
+                        ours: entry.ours.read().unwrap().clone(),
                     },
                 )
             })
@@ -227,13 +264,7 @@ fn safe_component(name: &str) -> String {
     if clean.is_empty() {
         clean = "torrent".into();
     }
-    let base = clean.split('.').next().unwrap_or(&clean).to_ascii_uppercase();
-    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (base.len() == 4
-            && (base.starts_with("COM") || base.starts_with("LPT"))
-            && base.as_bytes()[3].is_ascii_digit()
-            && base.as_bytes()[3] != b'0')
-    {
+    if media_verify::is_windows_device(&clean) {
         clean.insert(0, '_');
     }
     clean
@@ -265,25 +296,100 @@ impl VideoOnly {
         }
     }
 
+    fn entry(&self, hash: &str, index: usize) -> Result<(Arc<LayoutEntry>, Arc<Mutex<OpenEntry>>)> {
+        let layout = self.layouts.get(hash);
+        let controls = self.controls.lock().unwrap();
+        let open = controls.get(hash).and_then(|entries| entries.get(index));
+        layout
+            .zip(open.cloned())
+            .context("file is not open in P2P storage")
+    }
+
     /// Closes and removes one torrent file and its boundary fragment. This is
     /// used after first-byte verification rejects a file in an existing
     /// torrent; deleting through the open entries matters on Windows.
     pub fn remove_file(&self, hash: &str, index: usize) -> Result<()> {
-        let entry = self
-            .controls
-            .lock()
-            .unwrap()
-            .get(hash)
-            .and_then(|entries| entries.get(index).cloned())
-            .context("file is not open in torrent storage")?;
-        remove_entry(&entry)
+        let (layout, open) = self.entry(hash, index)?;
+        open.lock().unwrap().remove(index, &layout, &self.layouts)
+    }
+
+    /// Makes one more file a selected one. Boundary pieces may already have put
+    /// part of it in its fragment, and the engine won't fetch those again, so
+    /// that part moves into place first. Nothing reads or writes in between.
+    pub fn select(&self, hash: &str, index: usize) -> Result<()> {
+        let (layout, open) = self.entry(hash, index)?;
+        let mut open = open.lock().unwrap();
+        if open.valid && open.fragment.symlink_metadata().is_ok() {
+            open.fragment_file = None;
+            let real = resolve_with_parents(&open.root, &open.relative)?;
+            if move_into(&open.fragment, &real)? {
+                self.layouts.mark(&layout, index, true);
+            }
+        }
+        layout.selected.write().unwrap().insert(index);
+        drop(open);
+        self.layouts.save();
+        Ok(())
+    }
+
+    pub fn forget(&self, hash: &str) {
+        self.controls.lock().unwrap().remove(hash);
+        self.layouts.forget(hash);
     }
 }
 
-impl StorageFactory for VideoOnly {
-    type Storage = Storage;
+/// Moves a sparse file to `to`, unless something is already there.
+fn move_into(from: &Path, to: &Path) -> Result<bool> {
+    // Unlike renaming, this can't replace what's there.
+    match fs::hard_link(from, to) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        // Another drive, or one without hard links.
+        Err(_) => {
+            let into = match File::create_new(to) {
+                Ok(into) => into,
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
+                Err(err) => {
+                    return Err(err).with_context(|| format!("couldn't create {}", to.display()));
+                }
+            };
+            if let Err(err) = copy_sparse(from, into) {
+                fs::remove_file(to).ok();
+                return Err(err).with_context(|| format!("couldn't fill {}", to.display()));
+            }
+        }
+    }
+    fs::remove_file(from).ok();
+    Ok(true)
+}
 
-    fn create(&self, shared: &ManagedTorrentShared, metadata: &TorrentMetadata) -> Result<Storage> {
+/// Copies what isn't zeros, leaving holes for the rest.
+fn copy_sparse(from: &Path, mut into: File) -> std::io::Result<()> {
+    let mut from = File::open(from)?;
+    let mut chunk = vec![0; 1 << 20];
+    let mut at = 0u64;
+    loop {
+        let n = from.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        if chunk[..n].iter().any(|b| *b != 0) {
+            into.seek(SeekFrom::Start(at))?;
+            into.write_all(&chunk[..n])?;
+        }
+        at += n as u64;
+    }
+    into.set_len(at)
+}
+
+impl StorageFactory for VideoOnly {
+    type Storage = Box<dyn TorrentStorage>;
+
+    fn create(
+        &self,
+        shared: &ManagedTorrentShared,
+        metadata: &TorrentMetadata,
+    ) -> Result<Self::Storage> {
         let hash = shared.info_hash.as_string();
         let files = metadata
             .file_infos
@@ -298,16 +404,16 @@ impl StorageFactory for VideoOnly {
         let layout = self
             .layouts
             .entry_for(&hash, torrent_name.as_deref(), &files);
-        let output = self.layouts.output(&layout);
+        let output = PathBuf::from(&layout.sub_folder);
         let entries = files
             .iter()
             .enumerate()
             .map(|(index, file)| {
                 Arc::new(Mutex::new(OpenEntry {
-                    real: output.join(&file.path),
+                    root: self.layouts.root.clone(),
+                    relative: output.join(&file.path),
                     fragment: self.layouts.fragment(&hash, index),
                     valid: file.valid_video(),
-                    touched_real: false,
                     real_file: None,
                     fragment_file: None,
                 }))
@@ -317,109 +423,121 @@ impl StorageFactory for VideoOnly {
             .lock()
             .unwrap()
             .insert(hash.clone(), entries.clone());
-        Ok(Storage {
+        Ok(Box::new(Storage {
             open: RwLock::new(true),
             output,
             entries: Arc::new(entries),
             layout,
-        })
+            layouts: self.layouts.clone(),
+        }))
+    }
+
+    /// The engine only remembers torrents kept in its own plain-file storage,
+    /// since it opens them with the session's default the next time. That is
+    /// this one, and what it needs to know is in [`Layouts`].
+    fn is_type_id(&self, id: TypeId) -> bool {
+        id == TypeId::of::<FilesystemStorageFactory>() || id == TypeId::of::<Self>()
     }
 
     fn clone_box(&self) -> BoxStorageFactory {
-        self.clone().boxed()
+        Box::new(self.clone())
     }
 }
 
 struct OpenEntry {
-    real: PathBuf,
+    root: PathBuf,
+    /// Where it goes under `root`.
+    relative: PathBuf,
     fragment: PathBuf,
     valid: bool,
-    touched_real: bool,
     real_file: Option<File>,
     fragment_file: Option<File>,
 }
 
-#[derive(Clone, Copy)]
-enum Target {
-    Real,
-    Fragment,
+fn existing() -> fs::OpenOptions {
+    let mut options = File::options();
+    options.read(true).write(true);
+    options
 }
 
 impl OpenEntry {
-    fn path(&self, target: Target) -> &Path {
-        match target {
-            Target::Real => &self.real,
-            Target::Fragment => &self.fragment,
+    /// The video under its own name; `None` when that's somebody else's file,
+    /// which then stays as it is.
+    fn real(
+        &mut self,
+        index: usize,
+        create: bool,
+        layout: &LayoutEntry,
+        layouts: &Layouts,
+    ) -> Result<Option<&mut File>> {
+        if self.real_file.is_none() {
+            let path = resolve(&self.root, &self.relative)?;
+            if !layout.is_ours(index) && path.symlink_metadata().is_ok() {
+                return Ok(None);
+            }
+            let opened = match existing().open(&path) {
+                Err(err) if err.kind() == ErrorKind::NotFound && create => {
+                    let path = resolve_with_parents(&self.root, &self.relative)?;
+                    // Fails if something got there first.
+                    match existing().create_new(true).open(&path) {
+                        Ok(file) => {
+                            layouts.mark(layout, index, true);
+                            Ok(file)
+                        }
+                        Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(None),
+                        Err(err) => Err(err),
+                    }
+                }
+                opened => opened,
+            };
+            self.real_file =
+                Some(opened.with_context(|| format!("couldn't open {}", path.display()))?);
         }
+        Ok(self.real_file.as_mut())
     }
 
-    fn handle(&mut self, target: Target, create: bool) -> Result<&mut File> {
-        let path = self.path(target).to_path_buf();
-        let slot = match target {
-            Target::Real => &mut self.real_file,
-            Target::Fragment => &mut self.fragment_file,
-        };
-        if slot.is_none() {
-            if create && let Some(parent) = path.parent() {
+    fn fragment(&mut self, create: bool) -> Result<&mut File> {
+        if self.fragment_file.is_none() {
+            if create && let Some(parent) = self.fragment.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let file = File::options()
-                .read(true)
-                .write(true)
+            let file = existing()
                 .create(create)
                 .truncate(false)
-                .open(&path)
-                .with_context(|| format!("couldn't open {}", path.display()))?;
-            if create && matches!(target, Target::Real) {
-                self.touched_real = true;
-            }
-            *slot = Some(file);
-        } else if create && matches!(target, Target::Real) {
-            self.touched_real = true;
+                .open(&self.fragment)
+                .with_context(|| format!("couldn't open {}", self.fragment.display()))?;
+            self.fragment_file = Some(file);
         }
-        Ok(slot.as_mut().unwrap())
+        Ok(self.fragment_file.as_mut().expect("opened above"))
     }
-}
 
-fn remove_entry(entry: &Arc<Mutex<OpenEntry>>) -> Result<()> {
-    let (real, fragment, touched) = {
-        let mut open = entry.lock().unwrap();
-        open.real_file = None;
-        open.fragment_file = None;
-        (open.real.clone(), open.fragment.clone(), open.touched_real)
-    };
-    if touched && real.symlink_metadata().is_ok() {
-        fs::remove_file(&real).with_context(|| format!("couldn't remove {}", real.display()))?;
+    fn remove(&mut self, index: usize, layout: &LayoutEntry, layouts: &Layouts) -> Result<()> {
+        self.real_file = None;
+        self.fragment_file = None;
+        let remove = |path: &Path| match fs::remove_file(path) {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("couldn't remove {}", path.display()))
+            }
+            _ => Ok(()),
+        };
+        if layout.is_ours(index) {
+            remove(&resolve(&self.root, &self.relative)?)?;
+            layouts.mark(layout, index, false);
+        }
+        remove(&self.fragment)
     }
-    if fragment.symlink_metadata().is_ok() {
-        fs::remove_file(&fragment)
-            .with_context(|| format!("couldn't remove {}", fragment.display()))?;
-    }
-    Ok(())
 }
 
 pub(super) struct Storage {
     open: RwLock<bool>,
+    /// The torrent's own folder under the download folder, if it has one.
     output: PathBuf,
     entries: Arc<Vec<Arc<Mutex<OpenEntry>>>>,
     layout: Arc<LayoutEntry>,
+    layouts: Arc<Layouts>,
 }
 
 impl Storage {
-    fn target(&self, index: usize) -> Result<Target> {
-        let entry = self.entries.get(index).context("invalid torrent file")?;
-        let open = entry.lock().unwrap();
-        // A path that existed before this torrent touched it is someone's
-        // file, not partial torrent data. Keep using the fragment rather than
-        // overwriting it, even when the file is selected later.
-        let real_is_safe = open.touched_real || !open.real.symlink_metadata().is_ok();
-        Ok(if open.valid && real_is_safe && self.layout.selected.read().unwrap().contains(&index) {
-            Target::Real
-        } else {
-            Target::Fragment
-        })
-    }
-
     fn with_file<R>(
         &self,
         index: usize,
@@ -427,17 +545,21 @@ impl Storage {
         use_file: impl FnOnce(&mut File) -> Result<R>,
     ) -> Result<R> {
         ensure!(*self.open.read().unwrap(), "storage closed");
-        let target = self.target(index)?;
-        let entry = self.entries.get(index).context("invalid torrent file")?;
+        let entry = self.entries.get(index).context("invalid P2P file")?;
         let mut open = entry.lock().unwrap();
-        let file = open.handle(target, create)?;
-        use_file(file)
+        if open.valid
+            && self.layout.selected.read().unwrap().contains(&index)
+            && let Some(file) = open.real(index, create, &self.layout, &self.layouts)?
+        {
+            return use_file(file);
+        }
+        use_file(open.fragment(create)?)
     }
 }
 
 impl TorrentStorage for Storage {
     fn init(&mut self, _: &ManagedTorrentShared, _: &TorrentMetadata) -> Result<()> {
-        fs::create_dir_all(&self.output)?;
+        fs::create_dir_all(resolve(&self.layouts.root, &self.output)?)?;
         let selected = self.layout.selected.read().unwrap().clone();
         for (index, entry) in self.entries.iter().enumerate() {
             let valid = entry.lock().unwrap().valid;
@@ -465,12 +587,19 @@ impl TorrentStorage for Storage {
     }
 
     fn remove_file(&self, index: usize, _: &Path) -> Result<()> {
-        let entry = self.entries.get(index).context("invalid torrent file")?;
-        remove_entry(entry)
+        let entry = self.entries.get(index).context("invalid P2P file")?;
+        let mut open = entry.lock().unwrap();
+        open.remove(index, &self.layout, &self.layouts)
     }
 
     fn remove_directory_if_empty(&self, path: &Path) -> Result<()> {
-        let path = self.output.join(path);
+        // On its own first: `path` can't climb out into the download folder.
+        resolve(&self.layouts.root.join(&self.output), path)?;
+        let path = resolve(&self.layouts.root, &self.output.join(path))?;
+        // The download folder itself is the user's.
+        if path == self.layouts.root {
+            return Ok(());
+        }
         if path.is_dir() && fs::read_dir(&path)?.next().is_none() {
             fs::remove_dir(path)?;
         }
@@ -493,70 +622,10 @@ impl TorrentStorage for Storage {
             output: self.output.clone(),
             entries: self.entries.clone(),
             layout: self.layout.clone(),
+            layouts: self.layouts.clone(),
         }))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn folder_names_are_safe_on_windows_too() {
-        assert_eq!(safe_component("Show: A/B\\C"), "Show- A-B-C");
-        assert_eq!(safe_component("CON"), "_CON");
-        assert_eq!(safe_component("name...  "), "name");
-        assert_eq!(safe_component(" \u{202e} "), "-");
-    }
-
-    #[test]
-    fn an_existing_unrelated_file_is_never_touched() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output = tmp.path().join("downloads");
-        fs::create_dir_all(&output).unwrap();
-        let real = output.join("film.mkv");
-        fs::write(&real, b"mine").unwrap();
-        let entry = Arc::new(LayoutEntry {
-            sub_folder: String::new(),
-            selected: RwLock::new(HashSet::from([0])),
-        });
-        let open_entry = Arc::new(Mutex::new(OpenEntry {
-            real: real.clone(),
-            fragment: tmp.path().join("fragment.part"),
-            valid: true,
-            touched_real: false,
-            real_file: None,
-            fragment_file: None,
-        }));
-        let storage = Storage {
-            open: RwLock::new(true),
-            output,
-            entries: Arc::new(vec![open_entry]),
-            layout: entry,
-        };
-        storage.pwrite_all(0, 0, b"torrent").unwrap();
-        assert_eq!(fs::read(&real).unwrap(), b"mine");
-        assert_eq!(fs::read(tmp.path().join("fragment.part")).unwrap(), b"torrent");
-    }
-
-    #[test]
-    fn colliding_plans_get_a_hash_suffix() {
-        let tmp = tempfile::tempdir().unwrap();
-        let session = tmp.path().join("session");
-        let layouts = Layouts::load(tmp.path().join("downloads"), &session);
-        let files = vec![TorrentFile {
-            path: PathBuf::from("film.mkv"),
-            len: 10,
-            symlink: false,
-        }];
-        fs::create_dir_all(tmp.path().join("downloads")).unwrap();
-        fs::write(tmp.path().join("downloads/film.mkv"), b"mine").unwrap();
-        let entry = layouts.plan(
-            "0123456789abcdef0123456789abcdef01234567",
-            Some("film"),
-            &files,
-            0,
-        );
-        assert_eq!(entry.sub_folder, "film (01234567)");
-    }
-}
+mod tests;

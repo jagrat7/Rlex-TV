@@ -4,15 +4,15 @@
 //!
 //! The computer that shares isn't trusted: it may be full of viruses. All that's
 //! taken from it is its name and private addresses, a list of videos
-//! ([`LocalFile::distrusted`]), and what mpv plays, held to `ONLY_THE_VIDEO`
-//! in [`crate::player`]. None of it is saved as a file.
+//! ([`LocalFile::distrusted`]), and what mpv plays, held to
+//! [`crate::media_verify::mpv_stream_options`]. None of it is saved as a file.
 
 use std::net::Ipv4Addr;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
-use futures::FutureExt as _;
+use futures::stream::{FuturesUnordered, StreamExt as _};
 use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig as _};
 use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -77,17 +77,26 @@ pub struct Remote {
     pub token: String,
 }
 
-pub(crate) static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) static HTTP: LazyLock<reqwest::Client> =
+    LazyLock::new(|| client(Duration::from_secs(20)));
+
+/// For [`ask`], where silence only means that somebody is walking over to the
+/// other computer: [`ANSWER_WITHIN`], and a moment for its answer to arrive.
+static ASKING: LazyLock<reqwest::Client> =
+    LazyLock::new(|| client(ANSWER_WITHIN + Duration::from_secs(10)));
+
+/// Gives up after hearing nothing for `silence`.
+fn client(silence: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .read_timeout(Duration::from_secs(20))
+        .read_timeout(silence)
         // These are the user's own computers, never behind a proxy.
         .no_proxy()
         // Nor do they send this one elsewhere.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("HTTP client")
-});
+}
 
 /// The shared client for computer-to-computer HTTPS requests.
 pub fn http_client() -> &'static reqwest::Client {
@@ -161,11 +170,8 @@ pub async fn ask(computer: &Nearby, number: u16) -> anyhow::Result<Computer> {
         "http://{address}/ask?number={number}&name={}",
         urlencoding::encode(&computer_name())
     );
-    let request = HTTP
-        .post(url)
-        .timeout(ANSWER_WITHIN + Duration::from_secs(10));
-    let answer = request.send().await.map_err(|err| {
-        log::warn!("asking {name}: {err:?}");
+    let answer = ASKING.post(url).send().await.map_err(|err| {
+        log::warn!("asking {name}: {:?}", err.without_url());
         anyhow!("{name} stopped answering. Check that Rlex is still open and sharing there.")
     })?;
     match answer.status() {
@@ -192,7 +198,8 @@ pub async fn pair(address: &str, code: &str) -> anyhow::Result<Computer> {
         urlencoding::encode(&computer_name())
     );
     let answer = HTTP.post(url).send().await.map_err(|err| {
-        log::warn!("pairing: {err:?}");
+        // The address holds the code.
+        log::warn!("pairing: {:?}", err.without_url());
         anyhow!("Nothing answered at {typed}. Check that Rlex is open and sharing there, that both computers are on the same network, and that no VPN or firewall is in the way on either.")
     })?;
     match answer.status() {
@@ -246,35 +253,48 @@ fn let_in(address: &str, paired: Paired) -> anyhow::Result<Computer> {
     })
 }
 
-/// The files `computer` shares, from whichever of its addresses answers first.
-pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
-    let tries = computer.addresses.iter().map(|address| {
-        async move {
-            let answer = HTTP
-                .get(format!("http://{address}/library"))
+/// The list `computer` shares, from whichever of its addresses gives it first.
+/// Another computer may have one of them by now, so a refusal only counts once
+/// they've all answered.
+async fn list(computer: &Computer) -> anyhow::Result<Option<Response>> {
+    let mut tries: FuturesUnordered<_> = computer
+        .addresses
+        .iter()
+        .map(|address| {
+            HTTP.get(format!("http://{address}/library"))
                 .bearer_auth(&computer.token)
                 .timeout(Duration::from_secs(60))
                 .send()
-                .await?;
-            anyhow::Ok(answer)
+        })
+        .collect();
+    let mut refusals = Vec::new();
+    while let Some(answer) = tries.next().await {
+        match answer {
+            Ok(answer) if answer.status() == StatusCode::OK => return Ok(Some(answer)),
+            Ok(answer) => refusals.push(answer.status()),
+            Err(err) => log::debug!("{}: {:?}", computer.name, err.without_url()),
         }
-        .boxed()
-    });
-    let (answer, _) = futures::future::select_ok(tries).await.map_err(|err| {
-        log::debug!("{}: {err:?}", computer.name);
-        anyhow!("Can't reach it. Is Rlex open and sharing there?")
-    })?;
-    if answer.status() == StatusCode::UNAUTHORIZED {
+    }
+    if refusals.contains(&StatusCode::UNAUTHORIZED) {
         bail!(
             "It no longer lets this computer in. Remove it here, then connect again with a new code."
         );
     }
-    if answer.status() == StatusCode::NOT_FOUND {
+    // Let in, but with nothing to share yet.
+    if refusals.contains(&StatusCode::NOT_FOUND) {
+        return Ok(None);
+    }
+    match refusals.first() {
+        Some(status) => bail!("It couldn't list its videos ({status})"),
+        None => bail!("Can't reach it. Is Rlex open and sharing there?"),
+    }
+}
+
+/// The files `computer` shares.
+pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
+    let Some(answer) = list(computer).await? else {
         return Ok(Vec::new());
-    }
-    if answer.status() != StatusCode::OK {
-        bail!("It couldn't list its videos ({})", answer.status());
-    }
+    };
     // Pin playback to the peer that actually supplied the list, even when
     // we found it by name. A later DNS answer can't redirect the key.
     let peer = answer
@@ -398,6 +418,82 @@ mod tests {
         let computer = let_in("192.168.0.9:7575", paired("ab".repeat(32))).unwrap();
         assert_eq!(computer.addresses, ["192.168.0.9:7575", "192.168.0.5:7575"]);
         assert!(let_in("192.168.0.9:7575", paired("a\r\nHost: x".into())).is_err());
+    }
+
+    /// Answers every request with `answer`, after `wait`.
+    fn answering(answer: String, wait: Duration) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _request = stream.read(&mut [0; 4096]);
+                std::thread::sleep(wait);
+                stream.write_all(answer.as_bytes()).ok();
+            }
+        });
+        address
+    }
+
+    fn refusing(status: &str) -> String {
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    fn giving(body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn an_old_address_doesnt_hide_the_computer_behind_another() {
+        let now = Duration::ZERO;
+        let library = json!({"files": [{
+            "path": "/a/Heat.mkv", "size": 1, "modified": 0, "matched": null,
+            "parsed": { "title": "Heat" },
+        }]});
+        let slower = Duration::from_millis(300);
+        let den = || answering(giving(&library.to_string()), slower);
+        let list = |addresses: Vec<String>| {
+            let computer = Computer {
+                name: "Den".into(),
+                addresses,
+                token: "key".into(),
+            };
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(files(&computer))
+        };
+        for stale in ["401 Unauthorized", "404 Not Found", "302 Found"] {
+            let found = list(vec![answering(refusing(stale), now), den()]).unwrap();
+            assert_eq!(found.len(), 1, "{stale}");
+        }
+        // On their own, they say what's wrong.
+        let refused = list(vec![
+            answering(refusing("404 Not Found"), now),
+            answering(refusing("401 Unauthorized"), slower),
+        ]);
+        assert!(refused.unwrap_err().to_string().contains("no longer lets"));
+        assert!(
+            list(vec![answering(refusing("404 Not Found"), now)])
+                .unwrap()
+                .is_empty()
+        );
+        let gone = list(vec!["127.0.0.1:9".into()]).unwrap_err();
+        assert!(gone.to_string().contains("Can't reach it"));
+    }
+
+    /// Longer than a stalled download gets: `cargo test -p rlex-core -- --ignored slow_ask`.
+    #[test]
+    #[ignore = "takes 25 seconds"]
+    fn slow_ask_waits_for_somebody_to_press_allow() {
+        let paired = json!({"name": "Den", "token": "ab".repeat(32), "addresses": []});
+        let den = Nearby {
+            id: 1,
+            name: "Den".into(),
+            address: answering(giving(&paired.to_string()), Duration::from_secs(25)),
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert_eq!(runtime.block_on(ask(&den, 1234)).unwrap().name, "Den");
     }
 
     #[test]

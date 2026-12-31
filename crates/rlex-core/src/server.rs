@@ -10,11 +10,11 @@
 //!
 //! It also answers [`WHO`], broadcast over UDP by computers looking for one that shares.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context as _;
 use axum::extract::{Query, Request, State};
@@ -58,9 +58,19 @@ pub struct Server {
 struct Shared {
     name: String,
     library: PathBuf,
+    listed: Mutex<Listed>,
     guests: Mutex<Guests>,
     asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
     tell: Box<dyn Fn(Event) + Send + Sync>,
+}
+
+/// The videos in `library.json`. A player asks for many parts of one, and
+/// reading the whole file for each would hold them all up.
+#[derive(Default)]
+struct Listed {
+    /// When the file they're from was written, and its length.
+    from: Option<(SystemTime, u64)>,
+    videos: HashSet<PathBuf>,
 }
 
 /// What the interface hears of, on another thread.
@@ -115,6 +125,7 @@ impl Server {
         let shared = Arc::new(Shared {
             name,
             library,
+            listed: Mutex::default(),
             guests: Mutex::new(Guests {
                 devices,
                 code: new_code(),
@@ -299,9 +310,7 @@ async fn video(
     if !s.lets_in(request.headers()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let library = tokio::fs::read(&s.library).await.unwrap_or_default();
-    let library: Library = serde_json::from_slice(&library).unwrap_or_default();
-    if !library.files.iter().any(|f| f.path == wanted.path) {
+    if !s.lists(&wanted.path).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     send(ServeFile::new(&wanted.path), request).await
@@ -334,6 +343,28 @@ impl Shared {
         };
         (self.tell)(Event::LetIn(device));
         Json(paired).into_response()
+    }
+
+    /// Whether `library.json` has `video` in it, reading it again only once it
+    /// has changed.
+    async fn lists(&self, video: &Path) -> bool {
+        // Looked at first, so a change while it's read shows the next time.
+        let from = tokio::fs::metadata(&self.library)
+            .await
+            .and_then(|file| Ok((file.modified()?, file.len())))
+            .ok();
+        {
+            let listed = self.listed.lock().unwrap();
+            if from.is_some() && listed.from == from {
+                return listed.videos.contains(video);
+            }
+        }
+        let library = tokio::fs::read(&self.library).await.unwrap_or_default();
+        let library: Library = serde_json::from_slice(&library).unwrap_or_default();
+        let videos: HashSet<PathBuf> = library.files.into_iter().map(|file| file.path).collect();
+        let listed = videos.contains(video);
+        *self.listed.lock().unwrap() = Listed { from, videos };
+        listed
     }
 
     fn lets_in(&self, headers: &HeaderMap) -> bool {
@@ -650,6 +681,36 @@ mod tests {
                     "{unlisted}"
                 );
             }
+        });
+    }
+
+    #[test]
+    fn a_changed_library_changes_what_is_shared() {
+        let device = Device {
+            name: "Couch".into(),
+            token: "key".into(),
+        };
+        let s = Shared::start(vec![device]);
+        std::fs::write(s.dir.join("new.mkv"), "new").unwrap();
+        let list = |name: &str| {
+            let file = serde_json::json!({
+                "path": s.dir.join(name), "size": 1, "modified": 0,
+                "parsed": crate::library::parse_name(name),
+            });
+            let library = serde_json::json!({ "files": [file] });
+            std::fs::write(s.dir.join("library.json"), library.to_string()).unwrap();
+        };
+        on_tokio(async {
+            let answers = async || {
+                let ask = |name| status(s.file(name).bearer_auth("key"));
+                (ask("a b&é.mkv").await, ask("new.mkv").await)
+            };
+            assert_eq!(answers().await, (200, 404));
+            assert_eq!(answers().await, (200, 404));
+            list("new.mkv");
+            assert_eq!(answers().await, (404, 200));
+            std::fs::remove_file(s.dir.join("library.json")).unwrap();
+            assert_eq!(answers().await, (404, 404));
         });
     }
 

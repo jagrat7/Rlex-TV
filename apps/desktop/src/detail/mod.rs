@@ -25,7 +25,7 @@ use crate::app::ratings::badges;
 use crate::app::theme::{float_shadow, motion, space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, icons};
-use episode_ratings::{EpisodeScores, EpisodesTab};
+use episode_ratings::EpisodesTab;
 use match_dialog::MatchDialog;
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
@@ -49,8 +49,6 @@ pub struct Detail {
     pub show_sources: bool,
     /// A series' episodes as a list, or their scores.
     pub tab: EpisodesTab,
-    /// Its episodes' scores, once they've come.
-    pub scores: Option<EpisodeScores>,
     /// The season unfolded in a long show's scores.
     pub expanded_season: Option<u32>,
     /// Find match or Fix match, over the sheet.
@@ -128,7 +126,6 @@ impl App {
             streams: None,
             show_sources: false,
             tab: EpisodesTab::default(),
-            scores: None,
             expanded_season: None,
             match_dialog: MatchDialog::default(),
             cast: None,
@@ -160,7 +157,7 @@ impl App {
             .and_then(|v| v.season)
             .or_else(|| series.then(|| meta.seasons().first().copied()).flatten());
         if series {
-            self.load_episode_scores(id, &meta);
+            self.load_episode_ratings(&meta);
         } else {
             self.load_streams(id, meta.id.clone());
         }

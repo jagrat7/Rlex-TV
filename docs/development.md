@@ -50,8 +50,10 @@ Windows).
 | `state.rs` | The backend: settings, library, history, sources, ratings and the engine; slow work comes back as futures |
 | `addons.rs` | Stremio addon protocol client and types; Cinemeta |
 | `cast.rs` | A title's cast, characters and portraits, from TVmaze and Wikidata |
-| `ratings.rs` | A title's scores |
-| `library/` | The library's types, folder scanning, release-name and quality parsing, Cinemeta matching |
+| `ratings.rs`, `episode_ratings.rs` | A title's scores, and its episodes' |
+| `tvmaze.rs` | The one TVmaze client, and its rate limit |
+| `media_verify.rs` | Whether a download is a video, and what mpv may open for a stream |
+| `library/` | The library's types, folder scanning, release-name and quality parsing, Cinemeta and TVmaze matching, matches made by hand |
 | `torrent/` | librqbit session, the localhost streaming server and the stream cache |
 | `sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
 | `server.rs` | Sends this library to them |
@@ -61,6 +63,7 @@ Windows).
 | `runtime.rs` | The Tokio runtime |
 | **`crates/rlex-player/src/`** | |
 | `lib.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
+| `events.rs`, `seeks.rs` | What mpv says happened, and which seeks are over |
 | `mpv.rs` | The parts of libmpv's C API that Rlex uses, and loading it |
 | `picture.rs` | The video's way from mpv to the screen |
 | `remote.rs`, `stream.rs` | [Isolated playback](features/other-computers.md#decoder-isolation) and HTTP range reads |

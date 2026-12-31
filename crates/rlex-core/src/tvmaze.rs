@@ -30,7 +30,6 @@ impl Default for Client {
     }
 }
 
-
 /// The process-wide client, so separate features share one rate limiter.
 pub fn shared() -> Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -110,7 +109,7 @@ impl Client {
     /// Every episode TVmaze lists, including specials with no episode number.
     pub async fn show_episodes(&self, show_id: u64) -> anyhow::Result<Vec<Episode>> {
         Ok(self
-            .get(&format!("/shows/{show_id}/episodes"))
+            .get(&format!("/shows/{show_id}/episodes?specials=1"))
             .await?
             .unwrap_or_default())
     }
@@ -137,11 +136,7 @@ impl Show {
     }
 
     pub fn year(&self) -> Option<u16> {
-        self.premiered
-            .as_deref()?
-            .get(..4)?
-            .parse()
-            .ok()
+        self.premiered.as_deref()?.get(..4)?.parse().ok()
     }
 }
 

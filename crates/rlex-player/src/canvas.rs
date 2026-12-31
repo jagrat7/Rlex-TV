@@ -21,10 +21,11 @@ impl Canvas {
                 self.ptr = std::ptr::null_mut();
                 self.len = 0;
             }
-            // SAFETY: `layout` is valid. Allocation failure aborts through
-            // `handle_alloc_error`; otherwise the memory is uninitialized and
-            // owned by this struct.
-            self.ptr = unsafe { std::alloc::alloc(layout) };
+            // Zeroed, since mpv leaves each row's padding alone and all of it
+            // is copied to the GPU.
+            // SAFETY: `layout` has a size above zero. Failure aborts through
+            // `handle_alloc_error`; otherwise this struct owns the memory.
+            self.ptr = unsafe { std::alloc::alloc_zeroed(layout) };
             if self.ptr.is_null() {
                 std::alloc::handle_alloc_error(layout);
             }
@@ -50,6 +51,23 @@ impl Drop for Canvas {
                 .expect("the frame used the same layout rules");
             // SAFETY: `ptr` was allocated with `layout` by this struct.
             unsafe { std::alloc::dealloc(self.ptr, layout) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Canvas;
+
+    #[test]
+    fn memory_starts_zeroed_at_every_size() {
+        let mut canvas = Canvas::default();
+        for len in [4096, 256, 8192] {
+            let memory = canvas.memory(len);
+            // SAFETY: the canvas holds `len` bytes until it's next resized.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(memory, len) };
+            assert!(bytes.iter().all(|b| *b == 0), "{len}");
+            bytes.fill(0xff);
         }
     }
 }

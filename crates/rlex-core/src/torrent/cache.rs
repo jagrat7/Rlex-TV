@@ -213,12 +213,16 @@ impl Lease {
         self.cache.root.join(&self.key)
     }
 
+    /// Whether this very file was found to be a video. It stays so once its
+    /// first piece is evicted, since the hash in the key fixes what's in it.
     fn verified(&self) -> bool {
-        self.dir().join("verified").is_file()
+        fs::read(self.dir().join("verified")).is_ok_and(|key| key == self.key.as_bytes())
     }
 
     fn mark_verified(&self) -> Result<()> {
-        fs::write(self.dir().join("verified"), b"")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(self.dir())?;
+        tmp.write_all(self.key.as_bytes())?;
+        tmp.persist(self.dir().join("verified"))?;
         Ok(())
     }
 
@@ -421,15 +425,22 @@ impl Cache {
         filename: Option<&str>,
         trackers: &[String],
     ) -> Result<(String, Playback)> {
+        let hash = hash.to_ascii_lowercase();
+        super::unless_rejected(&hash, self.checked_stream(&hash, file, filename, trackers)).await
+    }
+
+    async fn checked_stream(
+        self: Arc<Self>,
+        hash: &str,
+        file: Option<usize>,
+        filename: Option<&str>,
+        trackers: &[String],
+    ) -> Result<(String, Playback)> {
         use librqbit::{
             AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Session,
             SessionOptions,
         };
 
-        let hash = hash.to_ascii_lowercase();
-        if super::is_hash_rejected(&hash) {
-            anyhow::bail!("This torrent was rejected as unsafe earlier in this session")
-        }
         let session = Session::new_with_opts(
             self.root.clone(),
             SessionOptions {
@@ -447,9 +458,9 @@ impl Cache {
             maintenance: None,
             lease: None,
         };
-        let source = match self.metadata(&hash) {
+        let source = match self.metadata(hash) {
             Some(bytes) => AddTorrent::from_bytes(bytes),
-            None => AddTorrent::from_url(super::magnet(&hash, trackers)),
+            None => AddTorrent::from_url(super::magnet(hash, trackers)),
         };
         let AddTorrentResponse::ListOnly(list) = session
             .add_torrent(
@@ -495,11 +506,8 @@ impl Cache {
             .context("Couldn't open the cached P2P video")?;
         handle.wait_until_initialized().await?;
         if !playback.lease.as_ref().is_some_and(Lease::verified) {
-            let verified = super::verify_head(&handle, index, &files[index].path).await;
+            let verified = super::verify_head(&handle, index, &files[index]).await;
             if let Err(err) = verified {
-                if err.downcast_ref::<crate::media_verify::Rejected>().is_some() {
-                    super::reject_hash(&hash);
-                }
                 if let Some(lease) = playback.lease.take() {
                     lease.discard_unverified();
                     drop(lease);

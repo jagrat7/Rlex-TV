@@ -4,13 +4,13 @@
 //! scales and coverage, so a source is used only when at least half of its
 //! aired episodes can be aligned confidently with Cinemeta's episode list.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::addons::Meta;
+use crate::addons::{Meta, Video};
 use crate::ratings::{TTL_SECS, is_imdb_id};
 use crate::store;
 
@@ -21,6 +21,29 @@ use crate::store;
 pub struct EpisodeRatings {
     pub source: String,
     pub scores: HashMap<String, f32>,
+}
+
+impl EpisodeRatings {
+    /// `None` when nobody has rated it.
+    pub fn get(&self, video_id: &str) -> Option<f32> {
+        self.scores.get(video_id).copied().filter(|&s| s > 0.0)
+    }
+
+    /// Whether enough is rated to be worth a view of its own: at least half
+    /// of the aired episodes, specials aside.
+    pub fn covers(&self, meta: &Meta) -> bool {
+        let today = today();
+        let (mut aired, mut rated) = (0, 0);
+        for video in &meta.videos {
+            let day = video.released.as_deref().and_then(parse_date);
+            if video.season.unwrap_or(0) == 0 || day.is_some_and(|day| day > today) {
+                continue;
+            }
+            aired += 1;
+            rated += usize::from(self.get(&video.id).is_some());
+        }
+        aired > 0 && rated * 2 >= aired
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -105,6 +128,12 @@ struct SourceEpisode {
     number: Option<u32>,
     airdate: Option<i32>,
     rating: Option<f32>,
+}
+
+impl SourceEpisode {
+    fn is_special(&self) -> bool {
+        self.number.is_none() || self.season == Some(0)
+    }
 }
 
 /// Fetches the best consistent episode-ratings source for `meta`. OMDb is
@@ -266,95 +295,107 @@ fn cinemeta(meta: &Meta) -> Option<EpisodeRatings> {
     })
 }
 
-/// Aligns source episodes onto Cinemeta videos. Air dates win (±1 day); a
-/// season/number pair is used only when that season has the same episode
-/// count in both lists. Below 50% alignment the whole source is rejected.
-fn align(meta: &Meta, episodes: &[SourceEpisode]) -> Option<HashMap<String, f32>> {
-    let today = (store::now() / 86_400) as i32;
-    let candidates: Vec<usize> = episodes
-        .iter()
-        .enumerate()
-        .filter(|(_, episode)| episode.airdate.is_none_or(|date| date <= today))
-        .map(|(index, _)| index)
-        .collect();
-    if candidates.is_empty() {
-        return None;
-    }
+fn today() -> i32 {
+    i32::try_from(store::now() / 86_400).unwrap_or(i32::MAX)
+}
 
-    let cinemeta_dates: Vec<Option<i32>> = meta
+/// Pairs the source's aired episodes with Cinemeta's videos, and drops the
+/// whole source unless at least half of them have one. Episodes to come say
+/// nothing about how well the two agree, so they don't count.
+///
+/// A season and number are the same episode when they aired within a day. The
+/// two number long-running shows differently, so the rest pair by air date: a
+/// day's episodes go together when both have as many. What's left pairs by
+/// number, in seasons with as many episodes in both.
+fn align(meta: &Meta, episodes: &[SourceEpisode]) -> Option<HashMap<String, f32>> {
+    let today = today();
+    let number_of = |video: &Video| Some((video.season?, video.episode_number()?));
+    let videos: Vec<(&Video, Option<i32>)> = meta
         .videos
         .iter()
-        .map(|video| video.released.as_deref().and_then(parse_date))
+        .map(|video| (video, video.released.as_deref().and_then(parse_date)))
         .collect();
-    let mut used_videos = HashSet::new();
-    let mut aligned = vec![false; episodes.len()];
-    let mut scores = HashMap::new();
+    let mut aired: Vec<(&SourceEpisode, i32)> = episodes
+        .iter()
+        .filter_map(|episode| Some((episode, episode.airdate?)))
+        .filter(|(_, date)| *date <= today)
+        .collect();
+    aired.sort_by_key(|(episode, date)| (*date, episode.season, episode.number));
 
-    // One-to-one airdate matches first, exact dates before neighbours.
-    for &episode_index in &candidates {
-        let episode = &episodes[episode_index];
-        let Some(airdate) = episode.airdate else {
-            continue;
-        };
-        let best = meta
-            .videos
-            .iter()
-            .enumerate()
-            .filter(|(video_index, _)| !used_videos.contains(video_index))
-            .filter_map(|(video_index, video)| {
-                let distance = (cinemeta_dates[video_index]? - airdate).abs();
-                (distance <= 1).then_some((distance, video_index, video))
-            })
-            .min_by_key(|(distance, video_index, _)| (*distance, *video_index));
-        if let Some((_, video_index, video)) = best {
-            used_videos.insert(video_index);
-            aligned[episode_index] = true;
-            if let Some(rating) = episode.rating {
-                scores.insert(video.id.clone(), rating);
+    // The video each aired episode is, and the videos that are taken.
+    let mut pairs: Vec<Option<usize>> = vec![None; aired.len()];
+    let mut taken = vec![false; videos.len()];
+    let by_number = |pairs: &mut Vec<Option<usize>>,
+                     taken: &mut Vec<bool>,
+                     fits: &dyn Fn(&SourceEpisode, i32, Option<i32>) -> bool| {
+        for (pair, (episode, date)) in pairs.iter_mut().zip(&aired) {
+            let key = episode.season.zip(episode.number);
+            if pair.is_some() || key.is_none() {
+                continue;
+            }
+            let same = (0..videos.len()).find(|&v| {
+                let (video, released) = videos[v];
+                !taken[v] && number_of(video) == key && fits(episode, *date, released)
+            });
+            if let Some(v) = same {
+                *pair = Some(v);
+                taken[v] = true;
+            }
+        }
+    };
+    by_number(&mut pairs, &mut taken, &|_, date, released| {
+        released.is_some_and(|released| (released - date).abs() <= 1)
+    });
+
+    // The same day first; then the source's local date a day behind, or ahead.
+    for offset in [0, -1, 1] {
+        let mut days: BTreeMap<(bool, i32), Vec<usize>> = BTreeMap::new();
+        for (v, (video, released)) in videos.iter().enumerate() {
+            if let Some(released) = released.filter(|_| !taken[v]) {
+                let special = video.season == Some(0);
+                days.entry((special, released)).or_default().push(v);
+            }
+        }
+        for ((special, released), mut group) in days {
+            let there: Vec<usize> = (0..aired.len())
+                .filter(|&e| {
+                    pairs[e].is_none()
+                        && aired[e].0.is_special() == special
+                        && aired[e].1 == released + offset
+                })
+                .collect();
+            if there.len() != group.len() {
+                continue;
+            }
+            group.sort_by_key(|&v| number_of(videos[v].0));
+            for (e, v) in there.into_iter().zip(group) {
+                pairs[e] = Some(v);
+                taken[v] = true;
             }
         }
     }
 
-    let source_counts = season_counts(
-        episodes
-            .iter()
-            .filter_map(|episode| Some((episode.season?, episode.number?))),
-    );
-    let cinemeta_counts = season_counts(
-        meta.videos
-            .iter()
-            .filter_map(|video| Some((video.season?, video.episode_number()?))),
-    );
-    for &episode_index in &candidates {
-        if aligned[episode_index] {
-            continue;
-        }
-        let episode = &episodes[episode_index];
-        let (Some(season), Some(number)) = (episode.season, episode.number) else {
-            continue;
-        };
-        if source_counts.get(&season) != cinemeta_counts.get(&season) {
-            continue;
-        }
-        if let Some((video_index, video)) = meta
-            .videos
-            .iter()
-            .enumerate()
-            .filter(|(video_index, _)| !used_videos.contains(video_index))
-            .find(|(_, video)| {
-                video.season == Some(season) && video.episode_number() == Some(number)
-            })
-        {
-            used_videos.insert(video_index);
-            aligned[episode_index] = true;
-            if let Some(rating) = episode.rating {
-                scores.insert(video.id.clone(), rating);
-            }
-        }
-    }
+    let source_seasons = season_counts(episodes.iter().filter_map(|e| e.season.zip(e.number)));
+    let video_seasons = season_counts(meta.videos.iter().filter_map(number_of));
+    by_number(&mut pairs, &mut taken, &|episode, _, _| {
+        episode
+            .season
+            .is_some_and(|s| source_seasons.get(&s) == video_seasons.get(&s))
+    });
 
-    let aligned_count = candidates.iter().filter(|index| aligned[**index]).count();
-    (aligned_count * 2 >= candidates.len() && !scores.is_empty()).then_some(scores)
+    // Specials are listed too differently to judge a source by.
+    let judged = |e: &usize| !aired[*e].0.is_special();
+    let all = (0..aired.len()).filter(judged).count();
+    let paired = (0..aired.len())
+        .filter(judged)
+        .filter(|&e| pairs[e].is_some())
+        .count();
+    let scores: HashMap<String, f32> = pairs
+        .iter()
+        .zip(&aired)
+        .filter_map(|(pair, (episode, _))| Some((videos[(*pair)?].0.id.clone(), episode.rating?)))
+        .collect();
+    (paired * 2 >= all && !scores.is_empty()).then_some(scores)
 }
 
 fn season_counts(pairs: impl IntoIterator<Item = (u32, u32)>) -> HashMap<u32, usize> {
@@ -448,7 +489,6 @@ mod tests {
         assert_eq!(scores["tt1:1:1"], 8.1);
     }
 
-
     #[test]
     fn airdate_alignment_wins_over_episode_numbers() {
         let meta = meta(&["2020-01-02", "2020-01-09"]);
@@ -463,11 +503,112 @@ mod tests {
 
     #[test]
     fn season_numbers_are_used_only_when_counts_match() {
+        // Without dates of its own, there's nothing else to go by.
+        let meta = meta(&["", ""]);
+        let first = source(1, 1, Some("2020-01-02"), 8.1);
+        let both = [first.clone(), source(1, 2, Some("2020-01-09"), 8.2)];
+        assert!(align(&meta, &both).is_some());
+        assert!(align(&meta, &[first]).is_none());
+    }
+
+    #[test]
+    fn episodes_to_come_dont_count_against_a_source() {
         let meta = meta(&["2020-01-02", "2020-01-09"]);
-        let episodes = vec![source(1, 1, None, 8.1), source(1, 2, None, 8.2)];
-        assert!(align(&meta, &episodes).is_some());
-        let short_source = vec![source(1, 1, None, 8.1)];
-        assert!(align(&meta, &short_source).is_none());
+        let mut episodes = vec![
+            source(1, 1, Some("2020-01-02"), 8.1),
+            source(1, 2, Some("2020-01-09"), 8.2),
+        ];
+        // Next season: with dates to come, and without any.
+        episodes.extend((1..=6).map(|n| source(2, n, Some("2999-01-01"), 9.9)));
+        episodes.extend((7..=9).map(|n| source(2, n, None, 9.9)));
+        let scores = align(&meta, &episodes).unwrap();
+        assert_eq!(scores.len(), 2);
+        // Aired ones that aren't in the list still do.
+        episodes.extend((1..=3).map(|n| source(3, n, Some("2021-01-01"), 9.9)));
+        assert!(align(&meta, &episodes).is_none());
+    }
+
+    #[test]
+    fn a_days_episodes_pair_in_order_and_only_when_both_have_as_many() {
+        let shown: Meta = serde_json::from_value(json!({
+            "id": "tt1", "type": "series", "name": "Show",
+            "videos": [
+                {"id": "special", "season": 0, "episode": 1, "released": "2001-03-07"},
+                {"id": "a", "season": 2, "episode": 1, "released": "2001-03-07T14:15:00.000Z"},
+                // Two at once, a day after the source's date.
+                {"id": "c", "season": 2, "episode": 4, "released": "2001-03-22T01:00:00.000Z"},
+                {"id": "b", "season": 2, "episode": 3, "released": "2001-03-22T01:00:00.000Z"},
+                // Two that day here, one there: no telling which.
+                {"id": "d", "season": 2, "episode": 5, "released": "2001-04-04"},
+                {"id": "e", "season": 2, "episode": 6, "released": "2001-04-04"},
+            ]
+        }))
+        .unwrap();
+        let special = SourceEpisode {
+            number: None,
+            ..source(2001, 0, Some("2001-03-07"), 1.0)
+        };
+        let scores = align(
+            &shown,
+            &[
+                source(2001, 40, Some("2001-03-07"), 7.1),
+                source(2001, 43, Some("2001-03-21"), 7.4),
+                source(2001, 42, Some("2001-03-21"), 7.3),
+                source(2001, 44, Some("2001-04-04"), 7.5),
+                special,
+            ],
+        )
+        .unwrap();
+        let mut scores: Vec<_> = scores.iter().map(|(id, s)| (id.as_str(), *s)).collect();
+        scores.sort_by_key(|(id, _)| *id);
+        assert_eq!(
+            scores,
+            [("a", 7.1), ("b", 7.3), ("c", 7.4), ("special", 1.0)]
+        );
+    }
+
+    #[test]
+    fn a_whole_season_on_one_day_pairs_by_number() {
+        // Out of order, as a list can be.
+        let shown: Meta = serde_json::from_value(json!({
+            "id": "tt1", "type": "series", "name": "Show",
+            "videos": [
+                {"id": "two", "season": 1, "episode": 2, "released": "2020-01-02"},
+                {"id": "three", "season": 1, "episode": 3, "released": "2020-01-02"},
+                {"id": "one", "season": 1, "episode": 1, "released": "2020-01-02"},
+            ]
+        }))
+        .unwrap();
+        let all: Vec<_> = (1..=3u8)
+            .map(|n| source(1, n.into(), Some("2020-01-02"), n.into()))
+            .collect();
+        let scores = align(&shown, &all).unwrap();
+        assert_eq!(
+            (scores["one"], scores["two"], scores["three"]),
+            (1.0, 2.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn half_of_the_aired_episodes_must_be_rated() {
+        let meta: Meta = serde_json::from_value(json!({
+            "id": "tt1", "type": "series", "name": "Show",
+            "videos": [
+                {"id": "a", "season": 1, "episode": 1, "released": "2008-01-01"},
+                {"id": "b", "season": 1, "episode": 2, "released": "2008-01-08"},
+                {"id": "c", "season": 1, "episode": 3, "released": "2008-01-15"},
+                {"id": "later", "season": 2, "episode": 1, "released": "2999-01-01"},
+                {"id": "extra", "season": 0, "episode": 1, "released": "2008-01-01"},
+            ]
+        }))
+        .unwrap();
+        let with = |rated: &[(&str, f32)]| EpisodeRatings {
+            source: "TVmaze".into(),
+            scores: rated.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
+        };
+        assert!(!with(&[("a", 8.0), ("b", 0.0), ("extra", 9.0)]).covers(&meta));
+        assert!(with(&[("a", 8.0), ("b", 7.0)]).covers(&meta));
+        assert_eq!(with(&[("a", 0.0)]).get("a"), None);
     }
 
     #[test]
@@ -488,7 +629,6 @@ mod tests {
         assert_eq!(parse_date("1970-01-02T00:00:00Z"), Some(1));
         assert_eq!(parse_date("2020-02-29"), Some(18_321));
     }
-
 
     #[test]
     fn cache_entries_expire_after_a_week() {

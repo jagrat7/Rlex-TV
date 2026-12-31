@@ -5,7 +5,10 @@
 //! reads first, so playback starts long before the download finishes.
 
 pub mod cache;
+mod contain;
 mod storage;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -17,10 +20,9 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow, bail};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::http_api::{HttpApi, HttpApiOptions};
-use librqbit::storage::StorageFactoryExt as _;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session,
-    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, DhtSessionConfig, ListOnlyResponse,
+    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 use librqbit_dualstack_sockets::{BindOpts, TcpListener};
 use tokio::io::AsyncReadExt as _;
@@ -47,6 +49,24 @@ pub fn reject_hash(hash: &str) {
         .lock()
         .unwrap()
         .insert(hash.to_ascii_lowercase());
+}
+
+/// Runs `work` unless the hash was rejected before, and rejects it for the rest
+/// of the session if it turns out not to hold a safe video.
+async fn unless_rejected<T>(
+    hash: &str,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    if is_hash_rejected(hash) {
+        bail!("This P2P stream turned out not to be a safe video earlier");
+    }
+    let result = work.await;
+    if let Err(err) = &result
+        && err.downcast_ref::<Rejected>().is_some()
+    {
+        reject_hash(hash);
+    }
+    result
 }
 
 #[derive(Clone, Debug)]
@@ -93,10 +113,15 @@ impl Engine {
     /// Starts the session (resuming torrents from last time) and the local
     /// streaming server. Must run on the Tokio runtime.
     pub async fn start(download_dir: PathBuf) -> anyhow::Result<Arc<Self>> {
-        Self::start_in(download_dir, session_dir()).await
+        Self::start_in(download_dir, session_dir(), true).await
     }
 
-    async fn start_in(download_dir: PathBuf, session_dir: PathBuf) -> anyhow::Result<Arc<Self>> {
+    /// `online` finds peers; without it, only those a torrent comes with.
+    async fn start_in(
+        download_dir: PathBuf,
+        session_dir: PathBuf,
+        online: bool,
+    ) -> anyhow::Result<Arc<Self>> {
         std::fs::create_dir_all(&download_dir)
             .with_context(|| format!("can't create {}", download_dir.display()))?;
         let layouts = Layouts::load(download_dir.clone(), &session_dir);
@@ -108,7 +133,10 @@ impl Engine {
                 persistence: Some(SessionPersistenceConfig::Json {
                     folder: Some(session_dir),
                 }),
-                default_storage_factory: Some(storage.clone().boxed()),
+                default_storage_factory: Some(Box::new(storage.clone())),
+                dht: online.then(DhtSessionConfig::default),
+                disable_trackers: !online,
+                disable_local_service_discovery: !online,
                 ..Default::default()
             },
         )
@@ -124,7 +152,9 @@ impl Engine {
         }))
     }
 
-    pub(super) fn serve(session: &Arc<Session>) -> anyhow::Result<(u16, tokio::task::JoinHandle<()>)> {
+    pub(super) fn serve(
+        session: &Arc<Session>,
+    ) -> anyhow::Result<(u16, tokio::task::JoinHandle<()>)> {
         let listener = TcpListener::bind_tcp(
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             BindOpts {
@@ -163,12 +193,26 @@ impl Engine {
         trackers: &[String],
     ) -> anyhow::Result<String> {
         let info_hash = info_hash.to_lowercase();
-        if is_hash_rejected(&info_hash) {
-            bail!("This torrent was rejected as unsafe earlier in this session");
-        }
-        let (handle, added) = match self.find(&info_hash) {
+        unless_rejected(
+            &info_hash,
+            self.checked_stream(&info_hash, file_idx, file_name, trackers),
+        )
+        .await
+    }
+
+    async fn checked_stream(
+        &self,
+        info_hash: &str,
+        file_idx: Option<usize>,
+        file_name: Option<&str>,
+        trackers: &[String],
+    ) -> anyhow::Result<String> {
+        let (handle, added) = match self.find(info_hash) {
             Some(handle) => (handle, false),
-            None => (self.add(&info_hash, file_idx, file_name, trackers).await?, true),
+            None => (
+                self.add(info_hash, file_idx, file_name, trackers).await?,
+                true,
+            ),
         };
         handle.wait_until_initialized().await?;
 
@@ -183,15 +227,12 @@ impl Engine {
                 .collect::<Vec<_>>()
         })?;
         let index = pick_file(&files, file_idx, file_name)?;
-        self.select(&handle, &files, index).await?;
+        self.select(&handle, index).await?;
         if handle.is_paused() {
             self.session.unpause(&handle).await?;
         }
 
-        if let Err(err) = verify_head(&handle, index, &files[index].path).await {
-            if err.downcast_ref::<Rejected>().is_some() {
-                reject_hash(&info_hash);
-            }
+        if let Err(err) = verify_head(&handle, index, &files[index]).await {
             self.cleanup_failed_file(&handle, index, added).await;
             return Err(err);
         }
@@ -212,12 +253,7 @@ impl Engine {
     /// Selects one more file. `only_files == None` is treated as no selection,
     /// never as every file: a legacy torrent must not start downloading its
     /// whole contents merely because one stream was requested.
-    async fn select(
-        &self,
-        handle: &Arc<ManagedTorrent>,
-        files: &[TorrentFile],
-        index: usize,
-    ) -> anyhow::Result<()> {
+    async fn select(&self, handle: &Arc<ManagedTorrent>, index: usize) -> anyhow::Result<()> {
         let mut selected: HashSet<usize> = handle
             .only_files()
             .map(|only| only.into_iter().collect())
@@ -225,45 +261,16 @@ impl Engine {
         if !selected.insert(index) {
             return Ok(());
         }
-        self.migrate_fragment(handle, files, index);
-        self.session.update_only_files(handle, &selected).await?;
-        self.layouts
-            .set_selected(handle.info_hash().as_string().as_str(), selected);
-        Ok(())
+        self.storage
+            .select(handle.info_hash().as_string().as_str(), index)?;
+        self.session.update_only_files(handle, &selected).await
     }
 
-    /// Boundary pieces may already have part of a newly selected video in its
-    /// fragment. Move that sparse file into place when the real name is free.
-    fn migrate_fragment(&self, handle: &Arc<ManagedTorrent>, files: &[TorrentFile], index: usize) {
-        let hash = handle.info_hash().as_string();
-        let Some(entry) = self.layouts.get(&hash) else { return };
-        let real = self.layouts.output(&entry).join(&files[index].path);
-        let fragment = self.layouts.fragment(&hash, index);
-        if !fragment.symlink_metadata().is_ok() || real.symlink_metadata().is_ok() {
-            return;
-        }
-        let result = (|| -> anyhow::Result<()> {
-            if let Some(parent) = real.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::rename(&fragment, &real)?;
-            Ok(())
-        })();
-        if let Err(err) = result {
-            log::warn!("couldn't move torrent fragment into place: {err:#}");
-        }
-    }
-
-    async fn cleanup_failed_file(
-        &self,
-        handle: &Arc<ManagedTorrent>,
-        index: usize,
-        added: bool,
-    ) {
+    async fn cleanup_failed_file(&self, handle: &Arc<ManagedTorrent>, index: usize, added: bool) {
         let hash = handle.info_hash().as_string();
         if added {
-            if let Err(err) = self.session.delete(TorrentIdOrHash::Id(handle.id()), true).await {
-                log::warn!("couldn't delete rejected torrent: {err:#}");
+            if let Err(err) = self.remove(handle.id(), true).await {
+                log::warn!("couldn't delete rejected P2P transfer: {err:#}");
             }
             return;
         }
@@ -273,11 +280,11 @@ impl Engine {
             .unwrap_or_default();
         selected.remove(&index);
         if let Err(err) = self.session.update_only_files(handle, &selected).await {
-            log::warn!("couldn't deselect rejected torrent file: {err:#}");
+            log::warn!("couldn't deselect rejected P2P file: {err:#}");
         }
         self.layouts.set_selected(&hash, selected);
         if let Err(err) = self.storage.remove_file(&hash, index) {
-            log::warn!("couldn't delete rejected torrent file: {err:#}");
+            log::warn!("couldn't delete rejected P2P file: {err:#}");
         }
     }
 
@@ -312,8 +319,18 @@ impl Engine {
             )
             .await?;
         let AddTorrentResponse::ListOnly(listed) = listed else {
-            bail!("the engine didn't list the torrent's files");
+            bail!("the engine didn't list the P2P source's files");
         };
+        self.add_listed(listed, file_idx, file_name, trackers).await
+    }
+
+    async fn add_listed(
+        &self,
+        listed: ListOnlyResponse,
+        file_idx: Option<usize>,
+        file_name: Option<&str>,
+        trackers: &[String],
+    ) -> anyhow::Result<Arc<ManagedTorrent>> {
         let files: Vec<TorrentFile> = listed
             .info
             .iter_file_details()
@@ -326,7 +343,9 @@ impl Engine {
         let index = pick_file(&files, file_idx, file_name)?;
         let hash = listed.info_hash.as_string();
         let torrent_name = listed.info.name().map(|name| name.into_owned());
-        let layout = self.layouts.plan(&hash, torrent_name.as_deref(), &files, index);
+        let layout = self
+            .layouts
+            .plan(&hash, torrent_name.as_deref(), &files, index);
 
         let response = self
             .session
@@ -341,8 +360,11 @@ impl Engine {
                     ..Default::default()
                 }),
             )
-            .await?;
-        response
+            .await;
+        if response.is_err() {
+            self.storage.forget(&hash);
+        }
+        response?
             .into_handle()
             .context("the engine didn't start the P2P transfer")
     }
@@ -391,9 +413,13 @@ impl Engine {
     }
 
     pub async fn remove(&self, id: usize, delete_files: bool) -> anyhow::Result<()> {
-        self.session
+        let hash = self.handle(id)?.info_hash().as_string();
+        let removed = self
+            .session
             .delete(TorrentIdOrHash::Id(id), delete_files)
-            .await
+            .await;
+        self.storage.forget(&hash);
+        removed
     }
 
     fn handle(&self, id: usize) -> anyhow::Result<Arc<ManagedTorrent>> {
@@ -408,9 +434,10 @@ impl Engine {
 async fn verify_head(
     handle: &Arc<ManagedTorrent>,
     index: usize,
-    path: &std::path::Path,
+    file: &TorrentFile,
 ) -> anyhow::Result<()> {
-    let ext = path
+    let ext = file
+        .path
         .extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase);
@@ -431,6 +458,11 @@ async fn verify_head(
     let head = tokio::time::timeout(std::time::Duration::from_secs(45), read)
         .await
         .map_err(|_| anyhow!("No one is sharing this right now"))??;
+    // Short of the file's own length, there's no telling what it is.
+    let expected = file.len.min(media_verify::INSPECT_LEN as u64);
+    if (head.len() as u64) < expected {
+        bail!("The start of this video couldn't be read");
+    }
     media_verify::container(&head, ext.as_deref())?;
     Ok(())
 }
@@ -493,101 +525,4 @@ pub(super) fn pick_file(
         .max_by_key(|(_, file)| file.len)
         .map(|(index, _)| index)
         .ok_or(Rejected::NoVideo)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(path: &str, len: u64) -> TorrentFile {
-        TorrentFile {
-            path: PathBuf::from(path),
-            len,
-            symlink: false,
-        }
-    }
-
-    #[test]
-    fn picks_only_valid_video_files() {
-        let files = vec![
-            file("Show/S01E01.mkv", 900),
-            file("Show/S01E02.mkv", 1000),
-            file("Show/extras.iso", 5000),
-            file("Show/readme.nfo", 1),
-        ];
-        assert_eq!(pick_file(&files, Some(0), None), Ok(0));
-        assert_eq!(pick_file(&files, Some(9), Some("s01e01.mkv")), Ok(0));
-        assert_eq!(pick_file(&files, None, None), Ok(1));
-        assert_eq!(pick_file(&[], None, None), Err(Rejected::NoVideo));
-    }
-
-    #[test]
-    fn an_explicit_non_video_or_unsafe_path_is_rejected_without_fallback() {
-        let files = vec![file("Show/S01E01.mkv", 900), file("Show/setup.exe", 5000)];
-        assert_eq!(pick_file(&files, Some(1), None), Err(Rejected::UnsafePath));
-        assert_eq!(
-            pick_file(&[file("../S01E01.mkv", 900), file("good.mkv", 1)], Some(0), None),
-            Err(Rejected::UnsafePath)
-        );
-    }
-
-    #[test]
-    fn symlink_entries_reject_the_torrent() {
-        let mut files = vec![file("Show/S01E01.mkv", 900)];
-        files[0].symlink = true;
-        assert_eq!(pick_file(&files, None, None), Err(Rejected::Symlink));
-    }
-}
-
-/// Streams Big Buck Bunny (Blender Foundation, CC BY 3.0; the WebTorrent
-/// sample torrent) through the engine: `cargo test -p rlex-core -- --ignored live_stream`.
-#[cfg(test)]
-mod live_tests {
-    use super::*;
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "joins a public BitTorrent swarm"]
-    async fn live_stream() {
-        let dir = std::env::temp_dir().join(format!("rlex-live-{}", std::process::id()));
-        let engine = Engine::start_in(dir.join("downloads"), dir.join("session"))
-            .await
-            .unwrap();
-        let trackers = [
-            "udp://tracker.opentrackr.org:1337/announce".to_string(),
-            "wss://tracker.webtorrent.dev".to_string(),
-        ];
-        let url = tokio::time::timeout(
-            Duration::from_secs(120),
-            engine.stream(
-                "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c",
-                None,
-                None,
-                &trackers,
-            ),
-        )
-        .await
-        .expect("metadata within 2 minutes")
-        .unwrap();
-        assert!(url.ends_with("/Big%20Buck%20Bunny.mp4"), "{url}");
-
-        let response = tokio::time::timeout(
-            Duration::from_secs(120),
-            reqwest::Client::new()
-                .get(&url)
-                .header("Range", "bytes=0-65535")
-                .send(),
-        )
-        .await
-        .expect("first bytes within 2 minutes")
-        .unwrap();
-        assert_eq!(response.status(), 206);
-        let bytes = response.bytes().await.unwrap();
-        assert_eq!(bytes.len(), 65536);
-        assert_eq!(&bytes[4..8], b"ftyp", "an MP4 starts with an ftyp box");
-
-        let listed = engine.torrents();
-        assert_eq!(listed.len(), 1);
-        engine.remove(listed[0].id, true).await.unwrap();
-        std::fs::remove_dir_all(dir).ok();
-    }
 }

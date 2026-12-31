@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::matching::{normalize, own_name};
-use super::{Library, LocalFile, Match};
+use super::{LocalFile, Match};
 
 pub const MATCHES_FILE: &str = "matches.json";
 
@@ -24,7 +24,7 @@ impl MatchRule {
     pub fn new(folder: PathBuf, own_name: &str, to: Option<Match>) -> Self {
         Self {
             folder,
-            name: normalized_name(own_name),
+            name: normalize(own_name),
             to,
             at: crate::store::now(),
         }
@@ -35,31 +35,28 @@ impl MatchRule {
     }
 }
 
-pub fn normalized_name(name: &str) -> String {
-    normalize(name)
-}
-
 /// Applies manual rules over automatic matches. The longest folder prefix
 /// wins; ties inside one folder use the newest rule.
-pub fn apply_rules(library: &mut Library, rules: &[MatchRule]) {
-    if rules.is_empty() {
-        return;
-    }
-    for file in &mut library.files {
-        let rule = rules
-            .iter()
-            .filter(|rule| rule.applies_to(file))
-            .max_by_key(|rule| (rule.folder.components().count(), rule.at));
-        if let Some(rule) = rule {
+pub fn apply_rules(files: &mut [LocalFile], rules: &[MatchRule]) {
+    for file in files {
+        if let Some(rule) = rule_for(file, rules) {
             file.matched = rule.to.clone();
         }
     }
 }
 
+/// The rule that decides `file`, if any does.
+pub(crate) fn rule_for<'a>(file: &LocalFile, rules: &'a [MatchRule]) -> Option<&'a MatchRule> {
+    rules
+        .iter()
+        .filter(|rule| rule.applies_to(file))
+        .max_by_key(|rule| (rule.folder.components().count(), rule.at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{Parsed, Quality};
+    use crate::library::{Library, Parsed, Quality};
 
     fn file(path: &str, title: &str) -> LocalFile {
         LocalFile {
@@ -90,10 +87,7 @@ mod tests {
 
     #[test]
     fn the_longest_newest_rule_wins() {
-        let mut library = Library {
-            files: vec![file("/tv/Show/Spinoff/Spinoff - 01.mkv", "Spinoff")],
-            ..Default::default()
-        };
+        let mut files = [file("/tv/Show/Spinoff/Spinoff - 01.mkv", "Spinoff")];
         let outer = MatchRule {
             folder: "/tv".into(),
             name: normalize("Spinoff"),
@@ -112,8 +106,8 @@ mod tests {
             to: named_match("tt1", "Right"),
             at: 2,
         };
-        apply_rules(&mut library, &[outer, wrong, right]);
-        assert_eq!(library.files[0].matched.as_ref().unwrap().name, "Right");
+        apply_rules(&mut files, &[outer, wrong, right]);
+        assert_eq!(files[0].matched.as_ref().unwrap().name, "Right");
     }
 
     #[test]

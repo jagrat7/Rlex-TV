@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use super::context::{context, folder_has_release_evidence, own_base_title};
-use super::matching::{normalize, triage};
+use super::matching::{is_in_full, names_more_than, normalize, triage};
 use super::parse::{parse_in_folder, split_name};
 use super::quality::quality_of_path_in;
 use super::{Library, LocalFile, MATCHER_VERSION, is_video};
@@ -74,14 +74,19 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
                 parsed.extra = Some(stem);
                 let series = context.series_hint
                     || context.season.is_some()
-                    || context.show.as_ref().is_some_and(|show| show.season.is_some())
+                    || context
+                        .show
+                        .as_ref()
+                        .is_some_and(|show| show.season.is_some())
                     || !context.movie_hint;
                 if series {
                     parsed.season = Some(0);
                 }
             }
             if let Some(show) = &context.show {
-                parsed.year = parsed.year.or(show.year);
+                if normalize(&parsed.title).is_empty() || is_in_full(&show.title, &parsed.title) {
+                    parsed.year = parsed.year.or(show.year);
+                }
                 let folder_name = context
                     .folder
                     .as_deref()
@@ -90,11 +95,8 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
                     .unwrap_or_default();
                 let (_, show_quality) = split_name(&folder_name);
                 if !show.title.is_empty()
-                    && folder_has_release_evidence(
-                        &folder_name,
-                        show,
-                        &show_quality,
-                    )
+                    && !names_more_than(parsed.own_name(), &show.title)
+                    && folder_has_release_evidence(&folder_name, show, &show_quality)
                 {
                     parsed.folder_hint = Some(show.title.clone());
                 }
@@ -137,7 +139,10 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
         .map(|(folder, _)| folder)
         .collect();
     for (file, show_folder) in files.iter_mut().zip(&show_folders) {
-        if show_folder.as_ref().is_some_and(|folder| disagreed.contains(folder)) {
+        if show_folder
+            .as_ref()
+            .is_some_and(|folder| disagreed.contains(folder))
+        {
             file.parsed.folder_hint = None;
         }
     }
@@ -166,15 +171,9 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
     }
     triage(&mut files);
     if !previous.rules.is_empty() {
-        let mut library = Library {
-            files,
-            ..Default::default()
-        };
-        super::apply_rules(&mut library, &previous.rules);
-        library.files
-    } else {
-        files
+        super::apply_rules(&mut files, &previous.rules);
     }
+    files
 }
 
 /// The same file however it's reached, hard links included: its inode on Unix, its volume
