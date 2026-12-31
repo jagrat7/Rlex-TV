@@ -1,0 +1,299 @@
+//! Details sheets driven headlessly.
+
+use std::collections::HashMap;
+
+use rune::{Key, Runtime};
+
+use crate::app::detail::Info;
+use crate::app::detail::episode_ratings::{EpisodeScores, EpisodesTab};
+use crate::app::detail::match_dialog::{MatchCandidate, MatchDialog};
+use crate::app::{App, DetailTarget, Load};
+use crate::tests::{key, press, runtime, settle};
+use rlex_core::addons::Meta;
+use rlex_core::library::{LocalFile, parse_name};
+
+/// A series with `seasons` seasons of `episodes` each.
+fn show(seasons: u32, episodes: u32) -> Meta {
+    let videos: Vec<_> = (1..=seasons)
+        .flat_map(|s| (1..=episodes).map(move |e| (s, e)))
+        .map(|(s, e)| {
+            serde_json::json!({
+                "id": format!("tt1:{s}:{e}"), "season": s, "episode": e,
+                "title": format!("Part {e}"), "released": "2008-01-20"
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "id": "tt1", "type": "series", "name": "Show", "videos": videos
+    }))
+    .unwrap()
+}
+
+/// `meta`'s sheet, as if it had just loaded, in a window tall enough to
+/// show all of a short one.
+fn opened(meta: Meta) -> Runtime<App> {
+    let mut rt = runtime();
+    rt.set_viewport((1280.0, 2400.0), 1.0);
+    open(&mut rt, meta);
+    rt
+}
+
+fn open(rt: &mut Runtime<App>, meta: Meta) {
+    rt.update(move |s, tx| {
+        s.open_detail(DetailTarget::from_meta(&meta));
+        let id = s.nav.details.last().unwrap().id;
+        s.meta_loaded(id, meta, tx);
+    });
+    settle(rt);
+}
+
+/// Scores every video of the open sheet, climbing from 6.0.
+fn rate(rt: &mut Runtime<App>) {
+    rt.update(|s, _| {
+        let d = s.nav.details.last_mut().unwrap();
+        let scores: HashMap<_, _> = d
+            .meta()
+            .unwrap()
+            .videos
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.id.clone(), 6.0 + (i % 30) as f32 / 10.0))
+            .collect();
+        d.scores = Some(EpisodeScores {
+            source: "TVmaze".into(),
+            scores,
+        });
+    });
+    settle(rt);
+}
+
+fn file(path: &str, cluster: &str) -> LocalFile {
+    let name = path.rsplit('/').next().unwrap();
+    LocalFile {
+        path: path.into(),
+        size: 1,
+        modified: 0,
+        parsed: parse_name(name),
+        quality: Default::default(),
+        cluster: cluster.into(),
+        matched: None,
+        remote: None,
+    }
+}
+
+/// The sheet of the library's one title, with `files` on this computer.
+fn library_sheet(files: Vec<LocalFile>) -> Runtime<App> {
+    let mut rt = runtime();
+    rt.set_viewport((1280.0, 1400.0), 1.0);
+    rt.update(move |s, _| {
+        s.core.library.files = files;
+        let title = s.core.library.titles().remove(0);
+        s.open_detail(DetailTarget::from_title(&title));
+    });
+    settle(&mut rt);
+    rt
+}
+
+fn has(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+/// Everything on screen that names marking as watched.
+fn watched_controls(rt: &Runtime<App>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .flat_map(|e| [e.label, e.text])
+        .flatten()
+        .filter(|s| s == "Watched" || s.contains("Mark watched") || s.contains("unmark"))
+        .collect()
+}
+
+#[test]
+fn a_show_never_watched_opens_at_the_top_of_its_first_season() {
+    let mut rt = runtime();
+    open(&mut rt, show(3, 18));
+    let d = &rt.state.nav.details[0];
+    assert_eq!(d.season, Some(1));
+    assert_eq!(d.scrolled.get(), 0.0);
+    assert!(has(&rt, "ep-tt1:1:1") && !has(&rt, "ep-tt1:3:1"));
+}
+
+#[test]
+fn no_detail_offers_to_mark_anything_watched() {
+    // A movie with its sources out, and a finished entry that once read
+    // "Watched".
+    let movie: Meta =
+        serde_json::from_value(serde_json::json!({"id": "tt2", "type": "movie", "name": "Film"}))
+            .unwrap();
+    let mut rt = runtime();
+    rt.update(|s, _| {
+        let target = DetailTarget::from_meta(&movie);
+        s.core
+            .watch
+            .record(&crate::app::play::play_item(&target, None), 99.0, 100.0);
+    });
+    open(&mut rt, movie);
+    rt.update(|s, _| s.nav.details.last_mut().unwrap().show_sources = true);
+    settle(&mut rt);
+    assert!(has(&rt, "sources"));
+    assert_eq!(watched_controls(&rt), Vec::<String>::new());
+
+    // A series, with an episode's sources folded out.
+    let mut rt = opened(show(1, 3));
+    rt.update(|s, _| {
+        let id = s.nav.details[0].id;
+        s.select_episode(id, "tt1:1:2".into());
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "ep-tt1:1:2-open"));
+    assert_eq!(watched_controls(&rt), Vec::<String>::new());
+
+    // Files that matched nothing: a movie, then a show.
+    for (path, cluster) in [
+        ("/films/Home Video.mkv", "movie:homevideo"),
+        ("/shows/Trip S01E01.mkv", "series:trip"),
+    ] {
+        let rt = library_sheet(vec![file(path, cluster)]);
+        assert!(has(&rt, "local"));
+        assert_eq!(watched_controls(&rt), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn the_heatmap_takes_the_lists_place_and_a_cell_goes_back_to_it() {
+    let mut rt = opened(show(2, 12));
+    // Nothing to switch to until there are scores.
+    assert!(!has(&rt, "episode-tabs"));
+    rate(&mut rt);
+    press(&mut rt, "tab-ratings");
+    assert!(has(&rt, "heatmap") && has(&rt, "cell-tt1:2:12"));
+    assert!(!has(&rt, "ep-tt1:1:1") && !has(&rt, "seasons"));
+
+    press(&mut rt, "cell-tt1:2:5");
+    let d = &rt.state.nav.details[0];
+    assert_eq!(d.tab, EpisodesTab::List);
+    assert_eq!(d.season, Some(2));
+    assert!(d.episode.is_none() && d.streams.is_none());
+    assert!(has(&rt, "ep-tt1:2:5") && !has(&rt, "heatmap"));
+
+    // In a window too short for the list, it scrolls to the episode.
+    rt.set_viewport((1280.0, 800.0), 1.0);
+    rt.update(|s, tx| {
+        let id = s.nav.details[0].id;
+        s.reveal_episode(id, "tt1:2:12".into(), tx);
+    });
+    settle(&mut rt);
+    let sheet = format!("detail-{}", rt.state.nav.details[0].id);
+    let rect = |key: &str| {
+        let elements = rt.elements();
+        let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("{key} is built")).rect
+    };
+    let ([_, top, _, height], [_, y, _, h]) = (rect(&sheet), rect("ep-tt1:2:12"));
+    assert!(
+        y >= top && y + h <= top + height,
+        "{y}+{h} in {top}+{height}"
+    );
+}
+
+#[test]
+fn a_long_shows_seasons_stay_folded_until_pressed() {
+    let mut rt = opened(show(3, 70));
+    rate(&mut rt);
+    press(&mut rt, "tab-ratings");
+    assert!(has(&rt, "summary-1") && has(&rt, "summary-3"));
+    assert!(!has(&rt, "cell-tt1:1:1"));
+
+    press(&mut rt, "summary-2");
+    assert!(has(&rt, "cell-tt1:2:70"));
+    assert!(!has(&rt, "cell-tt1:1:1") && !has(&rt, "cell-tt1:3:1"));
+
+    press(&mut rt, "summary-2");
+    assert!(!has(&rt, "cell-tt1:2:1"));
+}
+
+#[test]
+fn find_match_searches_and_escape_closes_it() {
+    let mut rt = library_sheet(vec![file(
+        "/films/Home Video (2010).mkv",
+        "movie:homevideo",
+    )]);
+    press(&mut rt, "match");
+    assert!(has(&rt, "match-dialog"));
+    let MatchDialog::Open(search) = &rt.state.nav.details[0].match_dialog else {
+        panic!("the dialog is open");
+    };
+    assert_eq!(search.query.text, "Home Video");
+    assert!(matches!(search.found, Load::Loading));
+
+    // Esc is the dialog's, not the sheet's, with the keyboard in the box.
+    key(&mut rt, Key::Escape);
+    assert!(!has(&rt, "match-dialog"));
+    assert_eq!(rt.state.nav.details.len(), 1);
+
+    // And with it elsewhere.
+    press(&mut rt, "match");
+    key(&mut rt, Key::Tab);
+    key(&mut rt, Key::Escape);
+    assert!(!has(&rt, "match-dialog"));
+    assert_eq!(rt.state.nav.details.len(), 1);
+}
+
+#[test]
+fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
+    let mut rt = library_sheet(vec![file(
+        "/films/Home Video (2010).mkv",
+        "movie:homevideo",
+    )]);
+    press(&mut rt, "match");
+    rt.update(|s, _| {
+        let MatchDialog::Open(search) = &mut s.nav.details[0].match_dialog else {
+            panic!("the dialog is open");
+        };
+        search.found = Load::Ready(vec![MatchCandidate {
+            id: "tt7".into(),
+            kind: "movie".into(),
+            name: "Home Video".into(),
+            year: Some("2010".into()),
+            poster: None,
+            background: None,
+            reason: None,
+        }]);
+    });
+    settle(&mut rt);
+    press(&mut rt, "match-tt7");
+    assert_eq!(rt.state.nav.details.len(), 1);
+    assert_eq!(rt.state.nav.details[0].target.id, "tt7");
+    assert!(!has(&rt, "match-dialog"));
+    let matched = rt.state.core.library.files[0].matched.as_ref();
+    assert_eq!(matched.map(|m| m.id.as_str()), Some("tt7"));
+
+    // The matched movie's sources offer to fix it.
+    rt.update(|s, _| {
+        let d = &mut s.nav.details[0];
+        let meta = serde_json::json!({"id": "tt7", "type": "movie", "name": "Home Video"});
+        d.info = Info::Ready(Box::new(serde_json::from_value(meta).unwrap()));
+        d.show_sources = true;
+    });
+    settle(&mut rt);
+    press(&mut rt, "match");
+    press(&mut rt, "Keep unmatched");
+    let library = &rt.state.core.library;
+    assert!(library.files[0].matched.is_none());
+    assert!(library.misses.contains("movie:homevideo"));
+    assert_eq!(rt.state.nav.details[0].target.id, "local:movie:homevideo");
+}
+
+#[test]
+fn files_on_other_computers_alone_have_no_match_button() {
+    let mut rt = runtime();
+    rt.update(|s, _| {
+        s.core.library.shared = vec![file("/films/Theirs.mkv", "movie:theirs")];
+        let title = s.core.library.titles().remove(0);
+        s.open_detail(DetailTarget::from_title(&title));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "local") && !has(&rt, "match"));
+}

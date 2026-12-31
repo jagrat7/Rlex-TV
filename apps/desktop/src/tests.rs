@@ -28,7 +28,7 @@ pub(crate) fn settle(rt: &mut Runtime<App>) {
     }
 }
 
-fn key(rt: &mut Runtime<App>, key: Key) {
+pub(crate) fn key(rt: &mut Runtime<App>, key: Key) {
     rt.key(KeyEvent {
         key,
         mods: Mods::default(),

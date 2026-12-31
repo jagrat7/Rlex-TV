@@ -6,6 +6,8 @@
 use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::app::detail::Detail;
+use crate::app::detail::episode_ratings::{EpisodesTab, heatmap, tabs};
+use crate::app::detail::match_dialog;
 use crate::app::format::{
     fmt_bytes, fmt_clock, fmt_date, fmt_minutes, fmt_time_left, runtime_minutes,
 };
@@ -22,7 +24,9 @@ use rlex_core::library::LocalFile;
 use rlex_core::state::{FoundStream, StreamResults};
 use rlex_core::watch::PlayItem;
 
-pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
+pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El {
+    let rated = d.scores.as_ref().is_some_and(|scores| scores.covers(meta));
+    let ratings = rated && d.tab == EpisodesTab::Ratings;
     let seasons = meta.seasons();
     let season = d.season.or_else(|| seasons.first().copied());
     let next = next_up(meta, &s.core.watch).map(|v| v.id.clone());
@@ -45,6 +49,7 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
         picker = picker.child(season_pill(d.id, Some(n), !local && season == Some(n)));
     }
     let list = match season {
+        _ if ratings => heatmap(s, d, meta, width),
         _ if local => local_body(s, d),
         None => muted("No episodes listed yet."),
         Some(n) => col().key(format!("season-{n}")).w_full().gap(4.0).children(
@@ -60,19 +65,24 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
             }),
         ),
     };
+    let mut header = row()
+        .gap(24.0)
+        .center_y()
+        .flex_wrap()
+        .child(heading("Episodes"));
+    if rated {
+        header = header.child(tabs(d.id, d.tab));
+    }
+    // The heatmap shows every season at once.
+    if !ratings {
+        header = header.child(picker);
+    }
     col()
         .key("episodes")
         .w_full()
         .gap(16.0)
         .pt(12.0)
-        .child(
-            row()
-                .gap(24.0)
-                .center_y()
-                .flex_wrap()
-                .child(heading("Episodes"))
-                .child(picker),
-        )
+        .child(header)
         .child(list)
 }
 
@@ -141,7 +151,8 @@ fn episode_row(
         (Some(total), None) => Some(fmt_minutes(((total / 60.0).round() as u32).max(1))),
         (None, _) => runtime.map(fmt_minutes),
     };
-    let subtitle = dotted([video.released.as_deref().map(fmt_date), length]);
+    let rating = d.score(&video.id).map(|score| format!("★ {score:.1}"));
+    let subtitle = dotted([video.released.as_deref().map(fmt_date), length, rating]);
 
     let (w, h) = (176.0, 99.0);
     let mut thumb = el()
@@ -241,7 +252,6 @@ fn episode_row(
     let no_source = files.is_empty() && s.core.sources().is_empty();
     let play = item.clone();
     let video_id = video.id.clone();
-    let toggle = item.clone();
     let row_el = row()
         .key(format!("ep-{}", video.id))
         .w_full()
@@ -278,40 +288,18 @@ fn episode_row(
         .child(thumb)
         .child(details)
         .child(
-            row()
-                .gap(4.0)
-                .child(
-                    Button::icon(
-                        if watched {
-                            &icons::CIRCLE_CHECK
-                        } else {
-                            &icons::CIRCLE
-                        },
-                        if watched {
-                            "Watched. Click to unmark"
-                        } else {
-                            "Mark watched"
-                        },
-                    )
-                    .variant(Variant::Ghost)
-                    .ink(if watched { th.success } else { th.muted })
-                    .on_press(move |s: &mut App, _| s.set_watched(&toggle, !watched))
-                    .build(),
-                )
-                .child(
-                    Button::icon(
-                        if expanded {
-                            &icons::CHEVRON_DOWN
-                        } else {
-                            &icons::CHEVRON_RIGHT
-                        },
-                        "Choose a source",
-                    )
-                    .variant(Variant::Ghost)
-                    .ink(th.muted)
-                    .on_press(move |s: &mut App, _| s.select_episode(id, video_id.clone()))
-                    .build(),
-                ),
+            Button::icon(
+                if expanded {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                "Choose a source",
+            )
+            .variant(Variant::Ghost)
+            .ink(th.muted)
+            .on_press(move |s: &mut App, _| s.select_episode(id, video_id.clone()))
+            .build(),
         );
     if !expanded {
         return row_el;
@@ -341,13 +329,18 @@ fn episode_row(
 /// A movie's sources, folded out under the hero.
 pub fn movie_sources(s: &App, d: &Detail, meta: &Meta) -> El {
     let files = s.core.local_files(&meta.id, None);
-    col().w_full().pt(16.0).child(sources_section(
-        s,
-        d,
-        &files,
-        Some(&meta.id),
-        play_item(&d.target, None),
-    ))
+    col()
+        .w_full()
+        .pt(16.0)
+        .gap(12.0)
+        .children(match_dialog::button(s, d))
+        .child(sources_section(
+            s,
+            d,
+            &files,
+            Some(&meta.id),
+            play_item(&d.target, None),
+        ))
 }
 
 /// A title that matched nothing online: its own files, and nothing else.
@@ -361,6 +354,7 @@ pub fn local_body(s: &App, d: &Detail) -> El {
     if d.target.is_local() {
         out = out.child(muted("This title didn't match anything online, so there are no details or streams. Its files are below."));
     }
+    out = out.children(match_dialog::button(s, d));
     if videos.is_empty() {
         return out.child(muted("No files found for this title."));
     }
@@ -402,12 +396,13 @@ pub fn local_body(s: &App, d: &Detail) -> El {
     out
 }
 
-/// Play (the best local copy, resuming where the history says) and the
-/// watched toggle.
+/// Play: the best local copy, resuming where the history says.
 fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
-    let entry = s.core.watch.get(&item.video_id);
-    let watched = entry.is_some_and(|e| e.watched);
-    let resume = entry.and_then(|e| e.resume_position());
+    let resume = s
+        .core
+        .watch
+        .get(&item.video_id)
+        .and_then(|e| e.resume_position());
     let mut out = row().gap(10.0).center_y();
     if let Some(best) = files.first().cloned() {
         let key = best.target();
@@ -417,27 +412,17 @@ fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
             (false, Some(position)) => format!("Resume from {}", fmt_clock(position)),
             (false, None) => "Play".to_string(),
         };
-        let play = item.clone();
         out = out.child(
             Button::new(label)
                 .with_icon(&icons::PLAY)
                 .variant(Variant::Accent)
                 .busy(starting)
                 .disabled(s.starting.is_some() && !starting)
-                .on_press(move |s: &mut App, _| s.play_file(best.clone(), play.clone()))
+                .on_press(move |s: &mut App, _| s.play_file(best.clone(), item.clone()))
                 .build(),
         );
     }
-    out.child(
-        Button::new(if watched { "Watched" } else { "Mark watched" })
-            .with_icon(if watched {
-                &icons::CIRCLE_CHECK
-            } else {
-                &icons::CIRCLE
-            })
-            .on_press(move |s: &mut App, _| s.set_watched(&item, !watched))
-            .build(),
-    )
+    out
 }
 
 /// Everything that can play one video: copies on the user's computers, then addon
@@ -461,7 +446,7 @@ fn sources_section(
             .map(|(_, r)| r);
         list = list.child(match results {
             None | Some(Load::Loading) => {
-                busy("Looking for streams… torrents can take a few seconds.")
+                busy("Looking for streams… P2P streams can take a few seconds.")
             }
             Some(Load::Failed(err)) => error_text(format!("Couldn't look for streams: {err}")),
             Some(Load::Ready(results)) => stream_list(s, results, files.is_empty(), &item),
@@ -564,7 +549,7 @@ fn stream_row(s: &App, i: usize, found: &FoundStream, item: &PlayItem) -> El {
         title = title.child(tag(quality, Tone::Neutral));
     }
     title = title.child(if found.stream.is_torrent() {
-        tag("Torrent", Tone::Warning)
+        tag("P2P", Tone::Warning)
     } else {
         tag("Direct", Tone::Success)
     });

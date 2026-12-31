@@ -4,8 +4,12 @@
 //! goes back. "More like this" opens another sheet on top.
 
 pub mod cast;
+pub mod episode_ratings;
+pub mod match_dialog;
 pub mod ratings;
 pub mod sources;
+#[cfg(test)]
+mod tests;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,6 +25,8 @@ use crate::app::ratings::badges;
 use crate::app::theme::{float_shadow, motion, space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, icons};
+use episode_ratings::{EpisodeScores, EpisodesTab};
+use match_dialog::MatchDialog;
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
 use rlex_core::state::StreamResults;
@@ -41,6 +47,14 @@ pub struct Detail {
     pub streams: Option<(String, Load<StreamResults>)>,
     /// Whether a movie's source list is folded out.
     pub show_sources: bool,
+    /// A series' episodes as a list, or their scores.
+    pub tab: EpisodesTab,
+    /// Its episodes' scores, once they've come.
+    pub scores: Option<EpisodeScores>,
+    /// The season unfolded in a long show's scores.
+    pub expanded_season: Option<u32>,
+    /// Find match or Fix match, over the sheet.
+    pub match_dialog: MatchDialog,
     /// Who is in it, once asked for.
     pub cast: Option<Load<Vec<Person>>>,
     /// Popular titles sharing the first genre, once asked for.
@@ -113,6 +127,10 @@ impl App {
             episode: None,
             streams: None,
             show_sources: false,
+            tab: EpisodesTab::default(),
+            scores: None,
+            expanded_season: None,
+            match_dialog: MatchDialog::default(),
             cast: None,
             similar: None,
             preselect: None,
@@ -134,14 +152,16 @@ impl App {
             return;
         }
         let series = meta.kind == "series";
-        // A series opens on the season you're watching.
+        // A series opens on the season you're watching, else its first.
         let relevant = series
             .then(|| latest_relevant(&meta, &self.core.watch))
             .flatten();
         let season = relevant
             .and_then(|v| v.season)
-            .or_else(|| series.then(|| meta.seasons().last().copied()).flatten());
-        if !series {
+            .or_else(|| series.then(|| meta.seasons().first().copied()).flatten());
+        if series {
+            self.load_episode_scores(id, &meta);
+        } else {
             self.load_streams(id, meta.id.clone());
         }
         self.load_ratings(&meta.id);
@@ -299,7 +319,7 @@ impl App {
 /// The sheet: a panel over a dimmed, blurred page.
 pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
     let th = t();
-    let [window_w, _] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
+    let [window_w, window_h] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
     let width = (window_w - 96.0).clamp(720.0, 1100.0);
     let scale = cx.env().scale;
 
@@ -316,7 +336,8 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
                 .px(space::PAGE)
                 .pt(8.0)
                 .pb(8.0)
-                .child(body(s, d, scale)),
+                // Inside the panel's border and the page margins.
+                .child(body(s, d, width - 2.0 * space::PAGE - 2.0, scale)),
         );
     // Under the episodes, so they stay where Play left off.
     if let Some(cast) = cast::section(s, d, scale) {
@@ -384,6 +405,7 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
         .backdrop_blur(10.0)
         .transition(Transition::opacity())
         .child(panel)
+        .children(match_dialog::dialog(s, d, window_h, scale))
 }
 
 /// The title under its artwork: logo or name, scores, facts, the story,
@@ -526,8 +548,7 @@ fn resume_line(s: &App, d: &Detail) -> Option<El> {
     )
 }
 
-/// Play (the best source, resuming), then for a movie the watched toggle
-/// and the source list.
+/// Play (the best source, resuming), then for a movie the source list.
 fn actions(s: &App, d: &Detail) -> El {
     let id = d.id;
     let primary = s.primary(d);
@@ -562,35 +583,8 @@ fn actions(s: &App, d: &Detail) -> El {
         None if matches!(d.info, Info::Loading) => out = out.child(skeleton(Some(150.0), 46.0)),
         None => {}
     }
-    let movie = d.target.kind != "series";
-    if !movie || matches!(d.info, Info::Loading | Info::Failed(_)) {
-        return out;
-    }
-    let item = match &d.info {
-        Info::Local => s.core.library_title(&d.target.id).and_then(|t| {
-            t.videos()
-                .first()
-                .map(|v| crate::app::play::local_item(&d.target, v))
-        }),
-        _ => Some(play_item(&d.target, None)),
-    };
-    if let Some(item) = item {
-        let watched = s.core.watch.get(&item.video_id).is_some_and(|e| e.watched);
-        out = out.child(
-            Button::new(if watched { "Watched" } else { "Mark watched" })
-                .with_icon(if watched {
-                    &icons::CIRCLE_CHECK
-                } else {
-                    &icons::CIRCLE
-                })
-                .variant(Variant::Glass)
-                .size(Size::Large)
-                .key("watched")
-                .on_press(move |s: &mut App, _| s.set_watched(&item, !watched))
-                .build(),
-        );
-    }
-    if !d.target.is_local() && !matches!(primary, Some((Primary::NoSource, _))) {
+    let movie = d.target.kind != "series" && matches!(d.info, Info::Ready(_));
+    if movie && !matches!(primary, Some((Primary::NoSource, _))) {
         let found = match &d.streams {
             Some((_, Load::Ready(results))) => results.playable().count(),
             _ => 0,
@@ -621,7 +615,7 @@ fn actions(s: &App, d: &Detail) -> El {
     out
 }
 
-fn body(s: &App, d: &Detail, scale: f32) -> El {
+fn body(s: &App, d: &Detail, width: f32, scale: f32) -> El {
     match &d.info {
         Info::Loading => col()
             .w_full()
@@ -634,7 +628,7 @@ fn body(s: &App, d: &Detail, scale: f32) -> El {
         Info::Failed(err) => error_text(format!("Couldn't load details: {err}")),
         Info::Local => crate::app::sources::local_body(s, d),
         Info::Ready(meta) if meta.kind == "series" => {
-            crate::app::sources::episodes(s, d, meta, scale)
+            crate::app::sources::episodes(s, d, meta, width, scale)
         }
         Info::Ready(meta) => match d.show_sources {
             true => crate::app::sources::movie_sources(s, d, meta),
