@@ -128,14 +128,14 @@ fn another_query_starts_at_the_top() {
     rt.update(|s, tx| {
         s.search.edit.replace_text("something else");
         s.search_changed(tx);
-    });
-    settle(&mut rt);
-    rt.update(|s, _| {
+        assert!(s.search.latest.is_pending());
         let rows = vec![CatalogRow {
             title: "Movies".into(),
             items: titles("movie", 60),
         }];
         s.search.show("something else", Ok(rows));
+        // Regression: #40, the search under way later replaced what's shown.
+        assert!(!s.search.latest.is_busy());
     });
     settle(&mut rt);
     assert_eq!(cards(&rt)[0], top);
