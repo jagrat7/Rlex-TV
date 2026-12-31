@@ -240,11 +240,24 @@ pub struct Video {
     pub overview: Option<String>,
     #[serde(default, deserialize_with = "lenient_string")]
     pub description: Option<String>,
+    /// Cinemeta's own episode score (`imdbRating` in its JSON).
+    #[serde(default, alias = "imdbRating", deserialize_with = "lenient_string")]
+    pub rating: Option<String>,
 }
 
 impl Video {
     pub fn episode_number(&self) -> Option<u32> {
         self.episode.or(self.number)
+    }
+
+    /// This episode's score as a number; zero and non-positive placeholders
+    /// mean no rating.
+    pub fn rating_value(&self) -> Option<f32> {
+        self.rating
+            .as_deref()?
+            .parse::<f32>()
+            .ok()
+            .filter(|rating| *rating > 0.0)
     }
 
     pub fn title(&self) -> Option<&str> {

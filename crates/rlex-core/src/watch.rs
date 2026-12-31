@@ -140,6 +140,49 @@ impl WatchState {
         entry.updated = now();
     }
 
+
+    /// Moves history after manual library-match fixes. `moves` pairs the old
+    /// video id with the file's new identity. When the destination already
+    /// has history, the newer position wins and watched is the OR of both.
+    /// The old entry is removed only when no remaining file still uses it.
+    pub fn move_progress(
+        &mut self,
+        moves: impl IntoIterator<Item = (String, PlayItem)>,
+        still_used: &std::collections::HashSet<String>,
+    ) -> bool {
+        let mut changed = false;
+        for (old, item) in moves {
+            if old == item.video_id {
+                continue;
+            }
+            let Some(source) = self.entries.get(&old).cloned() else {
+                continue;
+            };
+            if let Some(destination) = self.entries.get_mut(&item.video_id) {
+                if source.updated > destination.updated {
+                    destination.position = source.position;
+                    destination.duration = source.duration;
+                }
+                destination.watched |= source.watched;
+                destination.updated = destination.updated.max(source.updated);
+            } else {
+                let mut moved = source.clone();
+                moved.meta_id = item.meta_id;
+                moved.kind = item.kind;
+                moved.name = item.name;
+                moved.poster = item.poster;
+                moved.video_id = item.video_id.clone();
+                moved.episode_label = item.episode_label;
+                self.entries.insert(item.video_id, moved);
+            }
+            if !still_used.contains(&old) {
+                self.entries.remove(&old);
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// The most recent unfinished video of each title, newest first.
     pub fn continue_watching(&self) -> Vec<WatchEntry> {
         let mut latest: HashMap<&str, &WatchEntry> = HashMap::new();
@@ -204,5 +247,40 @@ mod tests {
         state.set_watched(&episode(3), true);
         state.started(&episode(3));
         assert!(!state.get("tt0903747:1:3").unwrap().watched);
+    }
+
+    #[test]
+    fn manual_match_moves_and_merges_progress() {
+        let mut state = WatchState::default();
+        let mut old = episode(1);
+        old.video_id = "local:show:1:1".into();
+        state.record(&old, 400.0, 1000.0);
+        state.entries.get_mut("local:show:1:1").unwrap().updated = 10;
+        let mut new = episode(1);
+        new.video_id = "tt1:1:1".into();
+        state.record(&new, 100.0, 1000.0);
+        state.entries.get_mut("tt1:1:1").unwrap().updated = 5;
+
+        assert!(state.move_progress(
+            [("local:show:1:1".into(), new)],
+            &std::collections::HashSet::new(),
+        ));
+        let merged = state.get("tt1:1:1").unwrap();
+        assert_eq!(merged.position, 400.0);
+        assert!(state.get("local:show:1:1").is_none());
+    }
+
+    #[test]
+    fn move_keeps_old_key_while_another_file_uses_it() {
+        let mut state = WatchState::default();
+        let mut old = episode(1);
+        old.video_id = "local:show:1:1".into();
+        state.record(&old, 400.0, 1000.0);
+        let mut new = episode(1);
+        new.video_id = "tt1:1:1".into();
+        let still = std::collections::HashSet::from(["local:show:1:1".to_string()]);
+        assert!(state.move_progress([("local:show:1:1".into(), new)], &still));
+        assert!(state.get("tt1:1:1").is_some());
+        assert!(state.get("local:show:1:1").is_some());
     }
 }

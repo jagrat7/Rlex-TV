@@ -126,7 +126,7 @@ pub(super) fn name_of(path: Option<&Path>) -> String {
 }
 
 /// Folder and file names that say nothing about the title.
-fn is_generic(title: &str) -> bool {
+pub(super) fn is_generic(title: &str) -> bool {
     const GENERIC: &[&str] = &[
         "",
         "tv",
@@ -152,7 +152,7 @@ fn is_generic(title: &str) -> bool {
     GENERIC.contains(&normalize(title).as_str())
 }
 
-fn season_of_folder(name: &str) -> Option<u32> {
+pub(super) fn season_of_folder(name: &str) -> Option<u32> {
     let caps = SEASON_FOLDER.captures(name.trim())?;
     if caps.get(2).is_some() {
         return Some(0);
@@ -247,6 +247,7 @@ pub(super) fn split_name(name: &str) -> (Parsed, Quality) {
         episode,
         extra,
         alt_title: None,
+        folder_hint: None,
         shared_arc: None,
     };
     (parsed, quality)

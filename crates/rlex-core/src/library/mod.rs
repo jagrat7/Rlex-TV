@@ -1,10 +1,13 @@
 //! The local library: video files in the user's folders, named the way
 //! release groups and Plex users name them, matched to Cinemeta titles.
 
+mod context;
 mod matching;
 mod parse;
 mod quality;
+mod rules;
 mod scan;
+mod suggest;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +23,8 @@ use crate::sharing::Remote;
 use matching::normalize;
 pub use matching::{match_files, triage};
 pub use parse::parse_name;
+pub use rules::{MATCHES_FILE, MatchRule, apply_rules, normalized_name};
+pub use suggest::{MatchSuggestion, suggest_matches};
 pub use scan::scan;
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
@@ -40,12 +45,21 @@ pub struct Parsed {
     /// title came from the show folder, or the other way round). Looked up
     /// when `title` finds nothing.
     pub alt_title: Option<String>,
+    /// A trustworthy show-folder title with release evidence, used only as a
+    /// fallback match clue.
+    #[serde(default)]
+    pub folder_hint: Option<String>,
     /// Derived on receipt before dropping the peer's alternate title.
     #[serde(skip)]
-    shared_arc: Option<String>,
+    pub(crate) shared_arc: Option<String>,
 }
 
 impl Parsed {
+    /// The file-derived title before any show-folder replacement.
+    pub fn own_name(&self) -> &str {
+        self.alt_title.as_deref().unwrap_or(&self.title)
+    }
+
     fn arc_key(&self) -> Option<String> {
         if self.season.is_some() || self.episode.is_none() {
             return None;
@@ -371,19 +385,52 @@ impl LibraryTitle {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub const MATCHER_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
     pub files: Vec<LocalFile>,
     /// Files on the user's other computers, listed with this one's.
     #[serde(skip)]
     pub shared: Vec<LocalFile>,
-    /// Clusters Cinemeta had no answer for, so rescans don't keep asking.
+    /// Resolution keys Cinemeta had no answer for, so rescans don't keep asking.
     pub misses: HashSet<String>,
+    /// Automatic-matcher behavior version. Missing in old files means 0.
+    #[serde(default)]
+    pub matcher: u32,
+    /// Manual rules are kept in matches.json, never in the library file served
+    /// raw to LAN peers. They ride along in memory so scans can apply them.
+    #[serde(skip)]
+    pub rules: Vec<MatchRule>,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            shared: Vec::new(),
+            misses: HashSet::new(),
+            matcher: MATCHER_VERSION,
+            rules: Vec::new(),
+        }
+    }
 }
 
 impl Library {
     pub const FILE: &str = "library.json";
+
+    /// Old automatic answers were made by cluster alone. Drop them once so a
+    /// spin-off doesn't inherit the main show's match; manual rules are kept.
+    pub fn upgrade_matcher(&mut self) {
+        if self.matcher < MATCHER_VERSION {
+            self.misses.clear();
+            for file in &mut self.files {
+                file.matched = None;
+            }
+            self.matcher = MATCHER_VERSION;
+        }
+    }
 
     /// A formerly unmatched video can gain a new local key during scanning,
     /// then an IMDb key during lookup. Move its progress only when all surviving
@@ -506,7 +553,7 @@ impl Library {
             .chain(&self.shared)
             .filter(|f| match video_id {
                 Some(video_id) => f.video_id() == video_id,
-                None => f.meta_id() == meta_id,
+                None => f.meta_id() == meta_id && f.parsed.extra.is_none(),
             })
             .cloned()
             .collect();

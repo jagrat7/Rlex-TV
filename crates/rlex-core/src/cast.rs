@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-
 use anyhow::bail;
 use serde_json::Value;
 
@@ -15,7 +14,6 @@ use crate::ratings::{http_client, is_imdb_id};
 
 /// The most people shown for a title.
 const MOST: usize = 20;
-const TVMAZE: &str = "https://api.tvmaze.com";
 const WIKIDATA: &str = "https://query.wikidata.org/sparql";
 /// Wide enough for a landscape photo to fill a portrait card. Commons serves
 /// a few fixed widths; this is one of them.
@@ -60,11 +58,11 @@ async fn get(url: &str) -> anyhow::Result<Option<Value>> {
 }
 
 async fn tvmaze(imdb_id: &str) -> anyhow::Result<Vec<Person>> {
-    let show = get(&format!("{TVMAZE}/lookup/shows?imdb={imdb_id}")).await?;
-    let Some(id) = show.as_ref().and_then(|s| s["id"].as_u64()) else {
+    let client = crate::tvmaze::shared();
+    let Some(show) = client.lookup_by_imdb(imdb_id).await? else {
         return Ok(Vec::new());
     };
-    let cast = get(&format!("{TVMAZE}/shows/{id}/cast")).await?;
+    let cast = client.show_cast(show.id).await?;
     Ok(parse_tvmaze(&cast.unwrap_or_default()))
 }
 

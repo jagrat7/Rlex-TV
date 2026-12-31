@@ -52,6 +52,7 @@ pub struct Server {
     runtime: Option<Runtime>,
     shared: Arc<Shared>,
     id: u64,
+    port: u16,
 }
 
 struct Shared {
@@ -130,6 +131,7 @@ impl Server {
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
             .with_context(|| format!("Can't share on port {port}"))?;
+        let port = listener.local_addr()?.port();
         let app = Router::new()
             .route("/ask", post(ask))
             .route("/pair", post(pair))
@@ -152,12 +154,18 @@ impl Server {
             runtime: Some(runtime),
             shared,
             id,
+            port,
         })
     }
 
     /// Its [`Here::id`].
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The port it is listening on (useful when started with port 0).
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// The user's answer to an [`Ask`].
@@ -442,22 +450,20 @@ mod tests {
             });
             let library = serde_json::json!({ "files": [file] });
             std::fs::write(dir.join("library.json"), library.to_string()).unwrap();
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .and_then(|l| l.local_addr())
-                .unwrap()
-                .port();
             let (tell, told) = mpsc::channel();
             let server = Server::start(
-                port,
+                0,
                 "Den".into(),
                 devices,
                 dir.join("library.json"),
                 move |event| drop(tell.send(event)),
-            );
+            )
+            .unwrap();
+            let port = server.port();
             Self {
                 dir,
                 port,
-                server: Some(server.unwrap()),
+                server: Some(server),
                 told,
             }
         }

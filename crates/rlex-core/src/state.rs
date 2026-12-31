@@ -15,7 +15,8 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared, join_all};
 
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
-use crate::library::{Library, LibraryTitle, LocalFile};
+use crate::episode_ratings::EpisodeRatingsState;
+use crate::library::{Library, LibraryTitle, LocalFile, MATCHES_FILE};
 use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
 use crate::sharing::{Computer, Sharing};
 use crate::store::{self, Settings};
@@ -86,15 +87,19 @@ pub struct Core {
     pub client: addons::Client,
     engine_start: Option<EngineStart>,
     ratings: RatingsState,
+    pub(crate) episode_ratings: EpisodeRatingsState,
 }
 
 impl Core {
     /// Everything saved last time.
     pub fn load() -> Self {
+        let mut library: Library = store::load(Library::FILE);
+        library.upgrade_matcher();
+        library.rules = store::load(MATCHES_FILE);
         Self {
             settings: store::load(SETTINGS_FILE),
             sharing: store::load(Sharing::FILE),
-            library: store::load(Library::FILE),
+            library,
             watch: store::load(WatchState::FILE),
             tracks: store::load(TrackChoices::FILE),
             engine: EngineStatus::Off,
@@ -102,6 +107,7 @@ impl Core {
             client: addons::Client::new(),
             engine_start: None,
             ratings: RatingsState::new(),
+            episode_ratings: EpisodeRatingsState::new(),
         }
     }
 
@@ -127,6 +133,7 @@ impl Core {
                 in_flight: HashSet::new(),
                 key_error: None,
             },
+            episode_ratings: EpisodeRatingsState::empty(),
         }
     }
 
@@ -203,7 +210,12 @@ impl Core {
     }
 
     /// Takes the result of a scan. Other computers' files stay as they are.
-    pub fn set_library(&mut self, library: Library) {
+    pub fn set_library(&mut self, mut library: Library) {
+        if library.rules.is_empty() {
+            library.rules = self.library.rules.clone();
+        }
+        let rules = library.rules.clone();
+        crate::library::apply_rules(&mut library, &rules);
         if library.carry_progress(&self.library, &mut self.watch) {
             self.save_watch();
         }
@@ -483,7 +495,11 @@ impl Core {
                 match result {
                     Ok(streams) => {
                         for stream in streams {
-                            if seen.insert(stream.dedupe_key()) {
+                            let rejected = stream
+                                .info_hash
+                                .as_deref()
+                                .is_some_and(crate::torrent::is_hash_rejected);
+                            if !rejected && seen.insert(stream.dedupe_key()) {
                                 out.streams.push(FoundStream {
                                     source: addon.name().to_string(),
                                     stream,
@@ -672,6 +688,10 @@ impl Core {
         self.ratings.in_flight.clear();
         self.ratings.cache.drop_incomplete();
         self.ratings.cache.save();
+        // A new key can promote a Cinemeta fallback to OMDb on the next view.
+        self.episode_ratings.cache.entries.clear();
+        self.episode_ratings.cache.save();
+        self.episode_ratings.in_flight.clear();
         self.save_settings()
     }
 
@@ -714,7 +734,7 @@ impl Core {
         }
     }
 
-    fn own_omdb_key(&self) -> Option<String> {
+    pub(crate) fn own_omdb_key(&self) -> Option<String> {
         self.settings
             .omdb_api_key
             .as_deref()
