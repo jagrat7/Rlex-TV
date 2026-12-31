@@ -1,6 +1,6 @@
 # Watching from a computer you don't trust
 
-Keep **Start sharing** off on the PC you watch on. Pair by typing the laptop's IPv4 address
+Leave **Share this library** (Settings → Computers) off on the PC you watch on. Pair by typing the laptop's IPv4 address
 and code. Discovery uses a UDP broadcast and the answer can be blocked, including on Windows.
 You don't need an incoming exception for Rlex on the watching PC. It starts the TCP connection
 to the laptop (normally port 7575), and a stateful firewall lets the replies through.

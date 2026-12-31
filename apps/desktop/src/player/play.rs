@@ -119,7 +119,7 @@ impl App {
     }
 
     /// A claimed stream: played directly when it's a URL, through the
-    /// torrent engine when it's a torrent.
+    /// P2P engine when it's a P2P source.
     fn stream(&mut self, found: FoundStream, item: PlayItem) {
         let stream = found.stream;
         let Some(info_hash) = stream.info_hash.clone() else {
@@ -167,13 +167,13 @@ impl App {
         });
     }
 
-    /// The torrent engine, starting it if it isn't running.
+    /// The P2P engine, starting it if it isn't running.
     pub fn start_engine(&mut self) -> EngineStart {
         let (start, began) = self.core.start_engine();
         if began {
             self.bg.run(start.clone(), |s, result, _| {
                 if let Err(err) = &result {
-                    log::error!("torrent engine: {err}");
+                    log::error!("P2P engine: {err}");
                     s.toast_error(format!("P2P engine didn't start: {err}"));
                 }
                 s.core.engine_started(&result);

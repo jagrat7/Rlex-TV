@@ -15,7 +15,8 @@ watched near the end.
 - `play-hdr` shows HDR10 and HLG videos with their highlights, brought down to an SDR screen's range.
 - `play-progress` saves the position while the video plays.
 - `play-resume` starts from the saved position, also after Rlex restarts.
-- `play-watched` marks a movie or episode watched, and unmarks it, by hand.
+- `play-watched` counts a movie or episode as watched once it's past 90%, and ticks a finished
+  episode in the list.
 
 ## How to get to it (user POV)
 
@@ -23,7 +24,6 @@ watched near the end.
 - **Play** on a poster, shown while the pointer is over it.
 - **Play** on Home's large title.
 - **Continue watching** on Home, once something is in progress.
-- **Mark watched** in a movie's details, or on an episode's row.
 - In the player: the controls, a click (pause), a double click (full screen), and the keys in the
   README.
 
@@ -54,9 +54,9 @@ Preconditions: the baseline.
 - **Resume.** `$R key Escape`, `$R restart`, `$R click "My Library"`, `$R click "Zorbl Quux"`. The
   button reads `Resume from 5:` and some seconds. `$R click "Resume from" --has --role button`,
   `$R wait "Pause"`, and `$R tree ":"` is at that time or just after. `$R key Escape`.
-- **Mark watched.** `$R click Close`, `$R click "Inception"`, `$R click "Mark watched"`. The button
-  reads `Watched` and `$R data watch.json` has `"watched": true` for `tt1375666`. Press it again
-  and it's `false`.
+- **Watched.** Play `S1 E1`, `$R click Seek`, then `$R key Right` 25 times, which is past 90%.
+  `$R key Escape`. `$R data watch.json` has `"watched": true` for it, and `$R tree Watched` finds the
+  tick on its row. There's nothing to press to set or clear it.
 
 ## Gotchas
 
@@ -64,8 +64,7 @@ Preconditions: the baseline.
   `$R point` first, or pause: they stay while paused.
 - Positions under 30 seconds aren't offered for resuming. Play for longer than that, or seek.
 - There's no sound device on the hidden desktop, so sound isn't proven, only the track choice.
-- Passing 90% also marks a video watched, and closes nothing. The unit tests in `crates/rlex-core/src/watch.rs`
-  cover that.
+- Passing 90% closes nothing. The unit tests in `crates/rlex-core/src/watch.rs` cover the threshold.
 - `Play` appears several times on most screens. Check `$R tree Play` and choose with `--nth`.
 
 ## When a video stutters

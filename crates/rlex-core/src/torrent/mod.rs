@@ -71,7 +71,7 @@ impl Engine {
             },
         )
         .await
-        .context("couldn't start the torrent engine")?;
+        .context("couldn't start the P2P engine")?;
 
         let (port, _) = Self::serve(&session)?;
         Ok(Arc::new(Self { session, port }))
@@ -130,7 +130,8 @@ impl Engine {
                 .map(|f| (f.relative_filename.clone(), f.len))
                 .collect::<Vec<_>>()
         })?;
-        let index = pick_file(&files, file_idx, file_name).context("the torrent has no files")?;
+        let index =
+            pick_file(&files, file_idx, file_name).context("the P2P source has no files")?;
 
         let mut selected: HashSet<usize> = handle
             .only_files()
@@ -190,7 +191,7 @@ impl Engine {
                     )
                     .await?;
                 let AddTorrentResponse::ListOnly(listed) = listed else {
-                    bail!("the engine didn't list the torrent's files");
+                    bail!("the engine didn't list the P2P source's files");
                 };
                 let files: Vec<(PathBuf, u64)> = listed
                     .info
@@ -198,7 +199,7 @@ impl Engine {
                     .map(|f| (f.filename.to_pathbuf(), f.len))
                     .collect();
                 let index =
-                    pick_file(&files, None, file_name).context("the torrent has no files")?;
+                    pick_file(&files, None, file_name).context("the P2P source has no files")?;
                 (AddTorrent::from_bytes(listed.torrent_bytes), vec![index])
             }
         };
@@ -216,7 +217,7 @@ impl Engine {
             .await?;
         response
             .into_handle()
-            .context("the engine didn't start the torrent")
+            .context("the engine didn't start the P2P transfer")
     }
 
     pub fn torrents(&self) -> Vec<TorrentInfo> {
@@ -271,7 +272,7 @@ impl Engine {
     fn handle(&self, id: usize) -> anyhow::Result<Arc<ManagedTorrent>> {
         self.session
             .get(TorrentIdOrHash::Id(id))
-            .context("no such torrent")
+            .context("no such P2P transfer")
     }
 }
 

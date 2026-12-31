@@ -125,6 +125,17 @@ fn season_pill(id: u64, n: Option<u32>, selected: bool) -> El {
         .child(text(label).font(ty::SMALL_STRONG).color(ink))
 }
 
+/// Says an episode has been finished. Only says: there's nothing to press.
+fn watched_mark() -> El {
+    let th = t();
+    row()
+        .key("watched")
+        .gap(4.0)
+        .center_y()
+        .child(icon(&icons::CHECK, 13.0).color(th.muted))
+        .child(text("Watched").font(ty::CAPTION).color(th.muted))
+}
+
 /// One episode: clicking it plays, the chevron lists its sources.
 fn episode_row(
     s: &App,
@@ -214,6 +225,9 @@ fn episode_row(
         .truncate()
         .shrink(),
     );
+    if watched {
+        title_line = title_line.child(watched_mark());
+    }
     if is_next {
         title_line = title_line.child(tag(
             if progress_done.is_some() {
@@ -383,12 +397,19 @@ pub fn local_body(s: &App, d: &Detail) -> El {
             .episode_label
             .clone()
             .unwrap_or_else(|| video.versions[0].file_name());
+        let watched = s.core.watch.get(&item.video_id).is_some_and(|e| e.watched);
         out = out.child(
             col()
                 .key(format!("local-{i}"))
                 .w_full()
                 .gap(12.0)
-                .child(text(label).font(ty::LABEL).color(t().text))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text(label).font(ty::LABEL).color(t().text))
+                        .children(watched.then(watched_mark)),
+                )
                 .child(local_actions(s, &video.versions, item.clone()))
                 .child(local_rows(s, &video.versions, &item)),
         );

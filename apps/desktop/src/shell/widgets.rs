@@ -206,7 +206,7 @@ impl Tone {
     }
 }
 
-/// A small label in a tinted pill: "Torrent", "1080p", "Next up".
+/// A small label in a tinted pill: "P2P", "1080p", "Next up".
 pub fn tag(label: impl IntoTextStr, tone: Tone) -> El {
     let c = tone.color();
     row()

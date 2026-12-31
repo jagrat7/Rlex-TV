@@ -100,13 +100,13 @@ fn has(rt: &Runtime<App>, key: &str) -> bool {
         .any(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
 
-/// Everything on screen that names marking as watched.
-fn watched_controls(rt: &Runtime<App>) -> Vec<String> {
+/// Everything on screen that says "watched".
+fn watched_words(rt: &Runtime<App>) -> Vec<String> {
     rt.elements()
         .into_iter()
         .flat_map(|e| [e.label, e.text])
         .flatten()
-        .filter(|s| s == "Watched" || s.contains("Mark watched") || s.contains("unmark"))
+        .filter(|s| s.to_lowercase().contains("watched"))
         .collect()
 }
 
@@ -122,8 +122,7 @@ fn a_show_never_watched_opens_at_the_top_of_its_first_season() {
 
 #[test]
 fn no_detail_offers_to_mark_anything_watched() {
-    // A movie with its sources out, and a finished entry that once read
-    // "Watched".
+    // A finished movie with its sources out.
     let movie: Meta =
         serde_json::from_value(serde_json::json!({"id": "tt2", "type": "movie", "name": "Film"}))
             .unwrap();
@@ -138,7 +137,7 @@ fn no_detail_offers_to_mark_anything_watched() {
     rt.update(|s, _| s.nav.details.last_mut().unwrap().show_sources = true);
     settle(&mut rt);
     assert!(has(&rt, "sources"));
-    assert_eq!(watched_controls(&rt), Vec::<String>::new());
+    assert_eq!(watched_words(&rt), Vec::<String>::new());
 
     // A series, with an episode's sources folded out.
     let mut rt = opened(show(1, 3));
@@ -148,7 +147,7 @@ fn no_detail_offers_to_mark_anything_watched() {
     });
     settle(&mut rt);
     assert!(has(&rt, "ep-tt1:1:2-open"));
-    assert_eq!(watched_controls(&rt), Vec::<String>::new());
+    assert_eq!(watched_words(&rt), Vec::<String>::new());
 
     // Files that matched nothing: a movie, then a show.
     for (path, cluster) in [
@@ -157,8 +156,27 @@ fn no_detail_offers_to_mark_anything_watched() {
     ] {
         let rt = library_sheet(vec![file(path, cluster)]);
         assert!(has(&rt, "local"));
-        assert_eq!(watched_controls(&rt), Vec::<String>::new());
+        assert_eq!(watched_words(&rt), Vec::<String>::new());
     }
+}
+
+#[test]
+fn a_finished_episode_says_so_without_a_control() {
+    let mut rt = opened(show(1, 3));
+    rt.update(|s, _| {
+        let target = s.nav.details[0].target.clone();
+        let video = s.nav.details[0].meta().unwrap().videos[1].clone();
+        let item = crate::app::play::play_item(&target, Some(&video));
+        s.core.watch.record(&item, 99.0, 100.0);
+    });
+    settle(&mut rt);
+    assert_eq!(watched_words(&rt), ["Watched"]);
+    let elements = rt.elements();
+    let mark = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("watched"))
+        .unwrap();
+    assert!(!mark.focusable && mark.role != "button");
 }
 
 #[test]
@@ -284,6 +302,38 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     assert!(library.files[0].matched.is_none());
     assert!(library.misses.contains("movie:homevideo"));
     assert_eq!(rt.state.nav.details[0].target.id, "local:movie:homevideo");
+}
+
+#[test]
+fn emptying_the_box_takes_the_results_away() {
+    let mut rt = library_sheet(vec![file("/films/Home Video.mkv", "movie:homevideo")]);
+    press(&mut rt, "match");
+    // All of what's there is selected.
+    key(&mut rt, Key::Backspace);
+    let MatchDialog::Open(search) = &rt.state.nav.details[0].match_dialog else {
+        panic!("the dialog is open");
+    };
+    assert_eq!(search.query.text, "");
+    assert!(matches!(&search.found, Load::Ready(found) if found.is_empty()));
+}
+
+/// A name that isn't UTF-8 can't be written to the library file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_match_that_cant_be_saved_changes_nothing() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut unsaveable = file("/films/Home Video.mkv", "movie:homevideo");
+    unsaveable.path = std::ffi::OsStr::from_bytes(b"/films/\xff/Home Video.mkv").into();
+    let mut rt = library_sheet(vec![unsaveable]);
+    press(&mut rt, "match");
+    press(&mut rt, "Keep unmatched");
+    assert!(rt.state.core.library.misses.is_empty());
+    assert!(has(&rt, "match-dialog"));
+    assert!(rt.elements().iter().any(|e| {
+        let text = e.text.as_deref();
+        text.is_some_and(|t| t.starts_with("Couldn't save the match"))
+    }));
 }
 
 #[test]

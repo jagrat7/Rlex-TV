@@ -285,7 +285,7 @@ impl App {
         log::debug!(
             "starting: home rows{}",
             if in_window {
-                ", library and torrents"
+                ", library and P2P transfers"
             } else {
                 ""
             }

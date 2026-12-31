@@ -88,15 +88,24 @@ pub fn set_read_only() {
     READ_ONLY.store(true, Ordering::Relaxed);
 }
 
+/// Lets [`save`] write again, for a test that has moved the data folder
+/// somewhere throwaway.
+#[cfg(feature = "test-support")]
+pub fn set_writable() {
+    READ_ONLY.store(false, Ordering::Relaxed);
+}
+
 /// Writes `value` to `name` in the data folder, replacing it atomically.
 pub fn save<T: Serialize>(name: &str, value: &T) -> anyhow::Result<()> {
+    // Before the check, so what can't be written fails read-only too.
+    let bytes = serde_json::to_vec_pretty(value)?;
     if cfg!(test) || READ_ONLY.load(Ordering::Relaxed) {
         return Ok(());
     }
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
-    write_private(&tmp, &serde_json::to_vec_pretty(value)?)?;
+    write_private(&tmp, &bytes)?;
     std::fs::rename(&tmp, dir.join(name))?;
     Ok(())
 }

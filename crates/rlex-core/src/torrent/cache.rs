@@ -268,7 +268,7 @@ struct Storage {
 
 impl Storage {
     fn position(&self, file: usize, offset: u64) -> Result<(u64, u64, PathBuf)> {
-        let absolute = self.files.get(file).context("Invalid torrent file")?.0 + offset;
+        let absolute = self.files.get(file).context("Invalid P2P file")?.0 + offset;
         let piece = absolute / self.length;
         Ok((
             piece,
@@ -424,14 +424,15 @@ impl Cache {
             )
             .await?
         else {
-            anyhow::bail!("Couldn't list torrent files")
+            anyhow::bail!("Couldn't list the P2P transfer's files")
         };
         let files = list
             .info
             .iter_file_details()
             .map(|f| (f.filename.to_pathbuf(), f.len))
             .collect::<Vec<_>>();
-        let index = super::pick_file(&files, file, filename).context("The torrent has no files")?;
+        let index =
+            super::pick_file(&files, file, filename).context("The P2P source has no files")?;
         let name = files[index].0.to_string_lossy();
         let key = format!("{}-{index}", list.info_hash.as_string());
         let lease = self.acquire(key, &name, &list.torrent_bytes)?;
@@ -451,7 +452,7 @@ impl Cache {
             )
             .await?
             .into_handle()
-            .context("Couldn't open cached torrent")?;
+            .context("Couldn't open the cached P2P video")?;
         handle.wait_until_initialized().await?;
         let (port, server) = super::Engine::serve(&session)?;
         playback.server = Some(server);
@@ -468,7 +469,7 @@ impl Cache {
         let leaf = files[index]
             .0
             .file_name()
-            .context("Missing torrent filename")?
+            .context("Missing P2P filename")?
             .to_string_lossy();
         Ok((
             format!(

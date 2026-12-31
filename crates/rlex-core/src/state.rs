@@ -211,6 +211,14 @@ impl Core {
         self.library = Library { shared, ..library };
     }
 
+    /// Takes `library` in place of the current one only once it's on disk, so
+    /// a failed save changes nothing.
+    pub fn save_and_set_library(&mut self, library: Library) -> anyhow::Result<()> {
+        store::save(Library::FILE, &library)?;
+        self.set_library(library);
+        Ok(())
+    }
+
     // Other computers
 
     /// Connected again after a removal there, a computer gets a new token: the
@@ -505,7 +513,7 @@ impl Core {
     pub fn ready_engine(&self) -> anyhow::Result<Arc<Engine>> {
         match &self.engine {
             EngineStatus::Ready(engine) => Ok(engine.clone()),
-            _ => Err(anyhow!("The torrent engine isn't running")),
+            _ => Err(anyhow!("The P2P engine isn't running")),
         }
     }
 

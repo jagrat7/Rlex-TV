@@ -50,8 +50,8 @@ elif (($(wc -l <<<"$revs") != 1)); then
   fail "anomalyco/rune is pinned to different revs in Cargo.toml:" $revs
 fi
 
-if found=$(grep -n '\.backdrop_blur' apps/desktop/src/shell/topbar.rs); then
-  fail "the top bar is always up, so it mustn't blur what's behind it:"
+if found=$(grep -n '\.backdrop_blur' apps/desktop/src/shell/topbar.rs apps/desktop/src/detail/mod.rs); then
+  fail "the top bar and sheets stay up, so they mustn't blur what's behind them:"
   echo "$found"
 fi
 

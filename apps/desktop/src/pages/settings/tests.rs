@@ -119,7 +119,8 @@ fn quick_play_switches_toggle_and_are_saved() {
             .env(CHILD, &data)
             .output()
             .unwrap();
-        std::fs::remove_dir_all(&data).unwrap();
+        // Nothing there when the child failed before saving: its output says why.
+        std::fs::remove_dir_all(&data).ok();
         let out = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success() && out.contains("1 passed"), "{out}");
         return;
@@ -131,6 +132,8 @@ fn quick_play_switches_toggle_and_are_saved() {
         json[key].as_bool().unwrap()
     };
     let mut rt = runtime();
+    // The test backend saves nothing; this run's data folder is its own.
+    rlex_core::store::set_writable();
     open_settings(&mut rt);
     press(&mut rt, &SettingsTab::Playback.key());
     for (row, key) in [

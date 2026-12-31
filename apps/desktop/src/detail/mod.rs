@@ -401,8 +401,8 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .items_center()
         .pt(28.0)
-        .fill(Color::BLACK.alpha(0.55))
-        .backdrop_blur(10.0)
+        // A sheet stays up, so it dims rather than blurs what's behind it.
+        .fill(Color::BLACK.alpha(0.68))
         .transition(Transition::opacity())
         .child(panel)
         .children(match_dialog::dialog(s, d, window_h, scale))

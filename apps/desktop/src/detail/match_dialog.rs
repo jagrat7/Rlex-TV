@@ -126,11 +126,16 @@ impl App {
         let Some(search) = self.match_search_mut(id) else {
             return;
         };
-        let query = search.query.text.trim().to_string();
-        if query.is_empty() || search.applying {
+        if search.applying {
             return;
         }
+        // Numbered even when nothing's asked, so a late answer can't come back.
         search.asked = asked;
+        let query = search.query.text.trim().to_string();
+        if query.is_empty() {
+            search.found = Load::Ready(Vec::new());
+            return;
+        }
         search.found = Load::Loading;
         let work = self.core.search(&query);
         self.bg.run(work, move |s, rows, _| {
@@ -141,6 +146,16 @@ impl App {
                 search.found = Load::from_result(found);
             }
         });
+    }
+
+    /// Emptying the box takes the results away with what was in it.
+    fn match_query_changed(&mut self, id: u64) {
+        if self
+            .match_search_mut(id)
+            .is_some_and(|search| search.query.text.trim().is_empty())
+        {
+            self.search_match_candidates(id);
+        }
     }
 
     /// Matches this computer's files of the sheet's title as chosen, and
@@ -214,16 +229,16 @@ impl App {
             }
             // Only files Cinemeta answered about: a lookup that failed
             // leaves its file as it was.
-            let changes: Vec<_> = trial
-                .files
+            let Library { files, misses, .. } = trial;
+            let changes: Vec<_> = files
                 .into_iter()
-                .filter(|f| f.matched.is_some() || trial.misses.contains(&f.cluster))
+                .filter(|f| f.matched.is_some() || misses.contains(&f.cluster))
                 .map(|f| (f.path, f.matched))
                 .collect();
             if changes.is_empty() {
                 return s.toast_error("Couldn't look up an automatic match.");
             }
-            s.set_matches(id, changes, &trial.misses);
+            s.set_matches(id, changes, &misses);
         });
     }
 
@@ -247,8 +262,10 @@ impl App {
                 library.misses.remove(&file.cluster);
             }
         }
-        self.core.set_library(library);
-        self.core.save_library();
+        if let Err(err) = self.core.save_and_set_library(library) {
+            // The dialog stays, to try again.
+            return self.toast_error(format!("Couldn't save the match: {err:#}"));
+        }
         let target = changes
             .first()
             .and_then(|(path, _)| self.core.library.files.iter().find(|f| f.path == *path))
@@ -369,6 +386,7 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
         .height(34.0)
         .disabled(applying)
         .on_edit_opt(move |s: &mut App| s.match_search_mut(id).map(|m| &mut m.query))
+        .on_change(move |s: &mut App, _| s.match_query_changed(id))
         // Esc closes the dialog rather than only leaving the box.
         .on_key(move |s: &mut App, ev, _| {
             let escape = ev.key == Key::Escape;
@@ -388,6 +406,7 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
         _ if applying => busy("Looking up the automatic match…"),
         Load::Loading => busy("Searching…"),
         Load::Failed(err) => error_text(format!("Couldn't search: {err}")),
+        _ if search.query.text.trim().is_empty() => muted("Type a title to search."),
         Load::Ready(found) if found.is_empty() => {
             muted("Nothing found. Try another spelling of the title.")
         }

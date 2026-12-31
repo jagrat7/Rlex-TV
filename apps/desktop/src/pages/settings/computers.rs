@@ -1,7 +1,8 @@
 //! The user's other computers: sharing this library with them, and watching
 //! from theirs. One that shares shows up on the others by name; pressing
-//! Connect there asks the user here to allow it. Their files join the library's own once a minute, and leave
-//! it while their computer can't be reached.
+//! Connect there asks the user here to allow it. Their files join the library's own at launch, then
+//! once a minute while a page that lists them shows, and leave it while their computer can't be
+//! reached.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -42,8 +43,8 @@ pub struct Computers {
     connect_error: Option<String>,
     /// By token: how many videos a computer shares, or why it can't be reached.
     found: HashMap<String, Result<usize, String>>,
-    /// When to ask them again, on the poll clock.
-    next: f64,
+    /// When to ask them again, on the poll clock; `None` before the first time.
+    next: Option<f64>,
 }
 
 /// Waiting to be allowed by another computer.
@@ -242,18 +243,29 @@ impl App {
         });
     }
 
-    /// Asks the other computers what they share, once a minute.
+    /// Asks the other computers what they share: once at launch, then once a
+    /// minute while My Library or their tab shows.
     pub fn refresh_computers(&mut self, clock: f64, tx: &mut Tx) {
         if !self.started || self.core.settings.computers.is_empty() {
             return;
         }
-        if clock >= self.computers.next {
-            self.computers.next = clock + REFRESH_SECS;
+        let showing = self.player.is_none()
+            && (self.nav.page == Page::Library
+                || self.nav.page == Page::Settings && self.settings.tab == SettingsTab::Computers);
+        if self.computers.next.is_some() && !showing {
+            return;
+        }
+        let mut next = self.computers.next.unwrap_or(clock);
+        if clock >= next {
+            next = clock + REFRESH_SECS;
+            self.computers.next = Some(next);
             for computer in self.core.settings.computers.clone() {
                 self.load_computer(computer);
             }
         }
-        tx.wake_after(Duration::from_secs_f64(self.computers.next - clock));
+        if showing {
+            tx.wake_after(Duration::from_secs_f64(next - clock));
+        }
     }
 
     fn remove_computer(&mut self, token: &str) {
@@ -554,4 +566,40 @@ fn computer_row(i: usize, name: &str, status: El, remove: impl Fn(&mut App) + 's
                 .on_press(move |s: &mut App, _| remove(s))
                 .build(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::runtime;
+
+    #[test]
+    fn computers_are_asked_at_launch_then_only_where_their_files_show() {
+        let mut rt = runtime();
+        rt.update(|s, tx| {
+            s.started = true;
+            s.core.settings.computers.push(Computer {
+                name: "den".into(),
+                addresses: vec!["192.0.2.1".into()],
+                token: "token".into(),
+            });
+            s.nav.page = Page::Home;
+            s.refresh_computers(1.0, tx);
+            assert_eq!(s.computers.next, Some(61.0));
+            s.refresh_computers(100.0, tx);
+            assert_eq!(s.computers.next, Some(61.0));
+
+            s.nav.page = Page::Library;
+            s.refresh_computers(100.0, tx);
+            assert_eq!(s.computers.next, Some(160.0));
+
+            s.nav.page = Page::Settings;
+            s.settings.tab = SettingsTab::Library;
+            s.refresh_computers(200.0, tx);
+            assert_eq!(s.computers.next, Some(160.0));
+            s.settings.tab = SettingsTab::Computers;
+            s.refresh_computers(200.0, tx);
+            assert_eq!(s.computers.next, Some(260.0));
+        });
+    }
 }
