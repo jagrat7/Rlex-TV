@@ -54,7 +54,7 @@ keeping the screen on, the window's icon and the taskbar.
 | `tvmaze.rs` | The one TVmaze client, and its rate limit |
 | `media_verify.rs` | Whether a download is a video, and what mpv may open for a stream |
 | `library/` | The library's types, folder scanning, release-name and quality parsing, Cinemeta and TVmaze matching, matches made by hand |
-| `torrent/` | librqbit session, the localhost streaming server and the stream cache |
+| `p2p/` | librqbit session, the localhost streaming server and the stream cache |
 | `sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
 | `server.rs` | Sends this library to them |
 | `tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
@@ -86,7 +86,7 @@ backdrop blur on the top bar.
 
 ```sh
 cargo test --workspace                 # unit and Tear property tests
-cargo test --workspace -- --ignored    # live checks: Cinemeta, a CC-licensed torrent, libmpv
+cargo test --workspace -- --ignored    # live checks: Cinemeta, a CC-licensed P2P stream, libmpv
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/guardrails.sh
 ```

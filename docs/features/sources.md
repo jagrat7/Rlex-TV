@@ -51,4 +51,4 @@ Preconditions: the baseline, and `URL` set to the source address `up` printed.
 - While the corner note's spinner turns, `tree` can put its `Cancel` up to 35 points too low. Cancel
   from Downloads instead.
 - The fixture's P2P stream never plays. One that does needs real peers; the live test in
-  `crates/rlex-core/src/torrent/` covers them (`cargo test -p rlex-core -- --ignored`).
+  `crates/rlex-core/src/p2p/` covers them (`cargo test -p rlex-core -- --ignored`).

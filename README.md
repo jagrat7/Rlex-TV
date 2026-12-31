@@ -107,7 +107,7 @@ uses one of them throughout.
 ## How playback and progress work
 
 Rlex plays local files, stream URLs and P2P streams with [libmpv](https://mpv.io) inside
-the app. P2P video comes from `http://127.0.0.1:<port>/torrents/…` (read-only, on
+the app. P2P video comes from `http://127.0.0.1:<port>/…` (read-only, on
 localhost only). For these, libmpv decodes on the GPU where it can and draws each picture
 into memory the GPU shows it from. Videos from **Other computers** use a separate process
 and software decoding. Both paths ignore your own mpv config.
@@ -242,7 +242,7 @@ and sends future P2P streams to Downloads.
 | What | Where |
 | --- | --- |
 | Settings, sources, other computers, library index, watch history | `~/.local/share/rlex/*.json` |
-| P2P session (resumes on launch) | `~/.local/share/rlex/torrents/` |
+| P2P session (resumes on launch) | `~/.local/share/rlex/p2p/` |
 | Stream cache and pins | `~/.local/share/rlex/stream-cache/` |
 | Downloads | `~/Downloads/Rlex/` |
 
