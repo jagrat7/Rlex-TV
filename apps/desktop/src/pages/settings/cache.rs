@@ -5,8 +5,9 @@ use std::time::Duration;
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::TextInput;
 
+use crate::app::settings::{SettingsTab, panel_row, switch};
 use crate::app::theme::{t, ty};
-use crate::app::widgets::{Button, Size, Variant, muted, section};
+use crate::app::widgets::{Button, Size, muted, ruled, setting_row};
 use crate::app::{App, Page};
 use rlex_core::torrent::cache::{Cache, GB, Item};
 
@@ -31,13 +32,16 @@ impl Default for Form {
 }
 
 impl App {
-    pub(crate) fn start_cache(&mut self) {
-        let size = self
-            .core
+    fn saved_cache_gb(&self) -> u64 {
+        self.core
             .settings
             .cache_gb
             .filter(|n| (1..=u64::MAX / GB).contains(n))
-            .unwrap_or(10);
+            .unwrap_or(10)
+    }
+
+    pub(crate) fn start_cache(&mut self) {
+        let size = self.saved_cache_gb();
         self.settings.cache.size = TextEdit::new(size.to_string());
         self.settings.cache.store.set_limit(size * GB);
         if self.core.settings.stream_cache {
@@ -47,6 +51,7 @@ impl App {
 
     pub(crate) fn poll_cache(&mut self, clock: f64, tx: &mut Tx) {
         if self.nav.page != Page::Settings
+            || self.settings.tab != SettingsTab::Downloads
             || !self.core.settings.stream_cache
             || rune::is_headless()
         {
@@ -94,9 +99,11 @@ impl App {
         });
     }
 
-    fn save_cache(&mut self, enabled: bool) {
+    /// Turns the cache on or off, or saves a new size. A size is read from the
+    /// field when turning it on, and whenever `resize` asks.
+    fn save_cache(&mut self, enabled: bool, resize: bool) {
         let old = self.core.settings.clone();
-        if enabled {
+        if resize || (enabled && !old.stream_cache) {
             let Ok(gb) = self.settings.cache.size.text.trim().parse::<u64>() else {
                 return self.toast_error("Enter a whole number of GB.");
             };
@@ -117,97 +124,85 @@ impl App {
 pub fn settings(s: &App) -> El {
     let form = &s.settings.cache;
     let enabled = s.core.settings.stream_cache;
-    let controls = row()
+    let about = if enabled {
+        "Reuse built-in P2P streams across restarts. Oldest pieces go first. Active streams can exceed the limit until playback stops."
+    } else {
+        "Off. Existing cached data and pins are kept. New P2P streams go to Downloads."
+    };
+    let toggle = switch("Stream cache", enabled, move |s| {
+        s.save_cache(!enabled, false)
+    });
+
+    let edited = form.size.text.trim() != s.saved_cache_gb().to_string();
+    let size_control = row()
         .center_y()
         .gap(8.)
-        .child(
-            Button::new(if enabled {
-                "Disable cache"
-            } else {
-                "Enable cache"
-            })
-            .variant(if enabled {
-                Variant::Ghost
-            } else {
-                Variant::Accent
-            })
-            .on_press(move |s: &mut App, _| s.save_cache(!enabled))
-            .build(),
-        )
+        .children(edited.then(|| {
+            Button::new("Save")
+                .size(Size::Small)
+                .on_press(move |s: &mut App, _| s.save_cache(enabled, true))
+                .build()
+        }))
         .child(
             TextInput::new(&form.size)
                 .label("Cache size in GB")
                 .width(Some(90.))
                 .height(34.)
                 .on_edit(|s: &mut App| &mut s.settings.cache.size)
-                .on_submit(|s: &mut App, _| s.save_cache(true))
+                .on_submit(move |s: &mut App, _| s.save_cache(enabled, true))
                 .build(&t().kit),
         )
-        .child(muted("GB"))
-        .children(enabled.then(|| {
-            Button::new("Apply size")
-                .on_press(|s: &mut App, _| s.save_cache(true))
-                .build()
-        }));
-    let mut panel = col().w_full().gap(12.)
-        .child(muted("Reuse built-in torrent streams across restarts. Oldest pieces go first. Active streams can exceed the limit until playback stops."))
-        .child(controls);
-    if enabled {
-        let rolling: u64 = form
-            .items
+        .child(muted("GB"));
+    let used = |pinned: bool| -> u64 {
+        form.items
             .iter()
-            .filter(|i| !i.pinned)
+            .filter(|i| i.pinned == pinned)
             .map(|i| i.bytes)
-            .sum();
-        let pinned: u64 = form
-            .items
-            .iter()
-            .filter(|i| i.pinned)
-            .map(|i| i.bytes)
-            .sum();
-        panel = panel
-            .child(muted(format!(
-                "{} of {} GB used  ·  {} pinned outside the limit",
-                size(rolling),
-                s.core.settings.cache_gb.unwrap_or(10),
-                size(pinned)
-            )))
-            .child(muted(
-                "Pin to keep the pieces already streamed. Unpin to allow eviction.",
-            ))
-            .children(form.items.iter().map(|item| {
-                let key = item.key.clone();
-                let pinned = item.pinned;
-                row()
-                    .key(key.clone())
-                    .center_y()
-                    .gap(12.)
-                    .w_full()
-                    .child(
-                        text(item.name.clone())
-                            .font(ty::SMALL)
-                            .color(t().text)
-                            .truncate_middle()
-                            .grow(1.)
-                            .shrink(),
-                    )
-                    .child(muted(size(item.bytes)))
-                    .children(item.active.then(|| muted("Playing")))
-                    .child(
-                        Button::new(if pinned { "Unpin" } else { "Pin" })
-                            .size(Size::Small)
-                            .on_press(move |s: &mut App, _| {
-                                s.refresh_cache(Some((key.clone(), !pinned)))
-                            })
-                            .build(),
-                    )
-            }));
-    } else {
-        panel = panel.child(muted(
-            "Off. Existing cached data and pins are kept. New torrent streams go to Downloads.",
-        ));
-    }
-    section("Stream cache", panel)
+            .sum()
+    };
+    let usage = enabled.then(|| {
+        muted(format!(
+            "{} of {} GB used  ·  {} pinned outside the limit",
+            size(used(false)),
+            s.saved_cache_gb(),
+            size(used(true))
+        ))
+    });
+
+    let items = form.items.iter().filter(|_| enabled).enumerate();
+    let rows = [
+        setting_row("Stream cache", Some(muted(about)), toggle),
+        setting_row("Size limit", usage, size_control),
+    ]
+    .into_iter()
+    .chain(items.map(|(i, item)| item_row(i, item)));
+    col().w_full().gap(8.).child(ruled(rows)).children(
+        (enabled && !form.items.is_empty())
+            .then(|| muted("Pin to keep the pieces already streamed. Unpin to allow eviction.")),
+    )
+}
+
+fn item_row(i: usize, item: &Item) -> El {
+    let key = item.key.clone();
+    let pinned = item.pinned;
+    panel_row(i)
+        .key(key.clone())
+        .child(
+            text(item.name.clone())
+                .font(ty::SMALL)
+                .color(t().text)
+                .truncate_middle()
+                .grow(1.)
+                .shrink(),
+        )
+        .child(muted(size(item.bytes)))
+        .children(item.active.then(|| muted("Playing")))
+        .child(
+            Button::new(if pinned { "Unpin" } else { "Pin" })
+                .size(Size::Small)
+                .on_press(move |s: &mut App, _| s.refresh_cache(Some((key.clone(), !pinned))))
+                .build(),
+        )
 }
 
 fn size(bytes: u64) -> String {

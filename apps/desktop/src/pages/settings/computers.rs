@@ -10,9 +10,11 @@ use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::TextInput;
 use tokio::sync::oneshot;
 
-use crate::app::settings::panel_row;
+use crate::app::settings::{SettingsTab, panel_row, switch};
 use crate::app::theme::{float_shadow, t, ty};
-use crate::app::widgets::{Button, Size, Variant, busy, error_text, muted, ruled, section};
+use crate::app::widgets::{
+    Button, Size, Variant, busy, error_text, muted, ruled, section, setting_row,
+};
 use crate::app::{App, Page, icons};
 use rlex_core::library::Library;
 use rlex_core::server::{self, Ask, Event, Server};
@@ -20,7 +22,7 @@ use rlex_core::sharing::{self, Computer, Device, Nearby};
 use rlex_core::store;
 
 const REFRESH_SECS: f64 = 60.0;
-/// How often to look for computers that share, while Settings shows.
+/// How often to look for computers that share, while their tab shows.
 const LOOK_SECS: f64 = 5.0;
 
 #[derive(Default)]
@@ -109,8 +111,11 @@ impl App {
     }
 
     fn set_sharing(&mut self, on: bool) {
-        self.core.sharing.on = on;
-        self.save_sharing();
+        let was = std::mem::replace(&mut self.core.sharing.on, on);
+        if let Err(err) = self.core.save_sharing() {
+            self.core.sharing.on = was;
+            return self.toast_error(format!("{err:#}"));
+        }
         if on {
             self.start_sharing();
         } else {
@@ -201,9 +206,11 @@ impl App {
         }
     }
 
-    /// Looks for computers that share, every few seconds while Settings shows.
+    /// Looks for computers that share, every few seconds while their tab shows.
     pub fn look_for_computers(&mut self, clock: f64, tx: &mut Tx) {
-        if !self.started || self.nav.page != Page::Settings || self.player.is_some() {
+        let showing =
+            self.nav.page == Page::Settings && self.settings.tab == SettingsTab::Computers;
+        if !self.started || !showing || self.player.is_some() {
             return;
         }
         if clock >= self.computers.look {
@@ -347,7 +354,7 @@ fn nearby(c: &Computers, connected: &[Computer]) -> El {
         .peekable();
     if others.peek().is_none() {
         return muted(
-            "Nothing else is sharing on this network. On the computer with the videos, press Start sharing here in Settings.",
+            "Nothing else is sharing on this network. On the computer with the videos, turn on Share this library in Settings → Computers.",
         );
     }
     ruled(others.enumerate().map(|(i, computer)| {
@@ -365,7 +372,6 @@ fn nearby(c: &Computers, connected: &[Computer]) -> El {
             .child(
                 Button::new("Connect")
                     .help(format!("Connect to {}", computer.name))
-                    .variant(Variant::Accent)
                     .size(Size::Small)
                     .on_press(move |s: &mut App, _| s.ask(ask.clone()))
                     .build(),
@@ -429,14 +435,13 @@ pub fn ask_dialog(s: &App) -> Option<El> {
 }
 
 fn share_row(s: &App) -> El {
-    let th = t();
     let on = s.core.sharing.on;
     let port = s.core.sharing.port;
     let what = match &s.computers.serving {
         Some(serving) => col()
             .gap(8.0)
             .child(muted(
-                "On the other computer, open Settings, find this one under Other computers and press Connect. If it isn't listed there, enter:",
+                "On the other computer, open Settings → Computers, find this one and press Connect. If it isn't listed there, enter:",
             ))
             .child(muted(if cfg!(windows) {
                 "If Windows asks about Rlex, choose Allow. Otherwise it keeps other computers out.".to_string()
@@ -446,6 +451,7 @@ fn share_row(s: &App) -> El {
             .child(
                 row()
                     .gap(28.0)
+                    .flex_wrap()
                     .child(shown("Address", with_port(&serving.address, port)))
                     .children(
                         serving
@@ -457,27 +463,8 @@ fn share_row(s: &App) -> El {
             ),
         None => muted("Other computers can't see this library."),
     };
-    panel_row(0)
-        .child(icon(&icons::MONITOR, 18.0).color(th.muted))
-        .child(
-            col()
-                .gap(4.0)
-                .grow(1.0)
-                .shrink()
-                .child(text("Share this library").font(ty::LABEL).color(th.text))
-                .child(what),
-        )
-        .child(
-            Button::new(if on { "Stop sharing" } else { "Start sharing" })
-                .variant(if on {
-                    Variant::Outline
-                } else {
-                    Variant::Accent
-                })
-                .size(Size::Small)
-                .on_press(move |s: &mut App, _| s.set_sharing(!on))
-                .build(),
-        )
+    let toggle = switch("Share this library", on, move |s| s.set_sharing(!on));
+    setting_row("Share this library", Some(what), toggle)
 }
 
 fn with_dash(code: &str) -> String {
