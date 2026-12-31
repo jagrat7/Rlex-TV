@@ -6,6 +6,7 @@
 
 pub mod cache;
 mod contain;
+mod start;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -21,8 +22,8 @@ use anyhow::{Context as _, anyhow, bail};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::http_api::{HttpApi, HttpApiOptions};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, DhtSessionConfig, ListOnlyResponse,
-    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, Api, DhtSessionConfig, ListOnlyResponse, ManagedTorrent,
+    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 use librqbit_dualstack_sockets::{BindOpts, TcpListener};
 use tokio::io::AsyncReadExt as _;
@@ -30,6 +31,7 @@ use tokio::io::AsyncReadExt as _;
 use crate::media_verify::{self, Rejected};
 use crate::store;
 
+use start::{Undo, Unverified, within};
 use storage::{Layouts, VideoOnly};
 
 /// Info-hashes rejected during this process. Quick Play and later manual
@@ -112,6 +114,9 @@ pub struct Engine {
     port: u16,
     layouts: Arc<Layouts>,
     storage: VideoOnly,
+    trackers: &'static [&'static str],
+    /// Held by the one stream that's starting.
+    starts: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// A torrent's state, for the downloads page.
@@ -141,7 +146,8 @@ impl Engine {
         Self::start_in(download_dir, session_dir(), true).await
     }
 
-    /// `online` finds peers; without it, only those a torrent comes with.
+    /// `online` finds peers; without it, only those a torrent or its own
+    /// trackers come with.
     async fn start_in(
         download_dir: PathBuf,
         session_dir: PathBuf,
@@ -151,6 +157,9 @@ impl Engine {
             .with_context(|| format!("can't create {}", download_dir.display()))?;
         let layouts = Layouts::load(download_dir.clone(), &session_dir);
         let storage = VideoOnly::new(layouts.clone());
+        if let Err(err) = start::forget_unresolved(&session_dir) {
+            log::warn!("couldn't check the saved P2P transfers: {err:#}");
+        }
         let session = Session::new_with_opts(
             download_dir,
             SessionOptions {
@@ -160,13 +169,13 @@ impl Engine {
                 }),
                 default_storage_factory: Some(Box::new(storage.clone())),
                 dht: online.then(DhtSessionConfig::default),
-                disable_trackers: !online,
                 disable_local_service_discovery: !online,
                 ..Default::default()
             },
-        )
-        .await
-        .context("couldn't start the P2P engine")?;
+        );
+        let session = within(start::OPEN, start::ENGINE_STUCK, session)
+            .await
+            .context("couldn't start the P2P engine")?;
 
         let (port, _) = Self::serve(&session)?;
         Ok(Arc::new(Self {
@@ -174,6 +183,8 @@ impl Engine {
             port,
             layouts,
             storage,
+            trackers: if online { start::PUBLIC_TRACKERS } else { &[] },
+            starts: Arc::default(),
         }))
     }
 
@@ -209,9 +220,10 @@ impl Engine {
 
     /// Adds the torrent if needed, makes sure the wanted file is downloading,
     /// verifies its first bytes as a video container, and returns a URL a
-    /// player can stream it from.
+    /// player can stream it from. A new transfer or file goes again if any of
+    /// that fails, or if this is dropped before it's done.
     pub async fn stream(
-        &self,
+        self: &Arc<Self>,
         info_hash: &str,
         file_idx: Option<usize>,
         file_name: Option<&str>,
@@ -226,20 +238,29 @@ impl Engine {
     }
 
     async fn checked_stream(
-        &self,
+        self: &Arc<Self>,
         info_hash: &str,
         file_idx: Option<usize>,
         file_name: Option<&str>,
         trackers: &[String],
     ) -> anyhow::Result<String> {
-        let (handle, added) = match self.find(info_hash) {
-            Some(handle) => (handle, false),
-            None => (
-                self.add(info_hash, file_idx, file_name, trackers).await?,
-                true,
-            ),
+        let mut start = Unverified::new(self, info_hash).await;
+        let handle = match self.find(info_hash) {
+            Some(handle) => handle,
+            None => {
+                let magnet = start::magnet(info_hash, trackers, self.trackers);
+                let listed = start::list(&self.session, AddTorrent::from_url(magnet)).await?;
+                start.undo = Undo::Transfer;
+                let added = self.add_listed(listed, file_idx, file_name, trackers);
+                within(start::OPEN, start::STILL_CHECKING, added).await?
+            }
         };
-        handle.wait_until_initialized().await?;
+        within(
+            start::OPEN,
+            start::STILL_CHECKING,
+            handle.wait_until_initialized(),
+        )
+        .await?;
 
         let files = handle.with_metadata(|m| {
             m.file_infos
@@ -250,15 +271,24 @@ impl Engine {
                 .collect::<Vec<_>>()
         })?;
         let index = pick_file(&files, file_idx, file_name)?;
-        self.select(&handle, index).await?;
+        if !selected(&handle).contains(&index) {
+            // A transfer from before selections were saved may have it already.
+            if handle.only_files().is_some() && matches!(start.undo, Undo::Nothing) {
+                start.undo = Undo::File(index);
+            }
+            self.select(&handle, index).await?;
+        }
         if handle.is_paused() {
             self.session.unpause(&handle).await?;
         }
 
         if let Err(err) = verify_head(&handle, index, &files[index]).await {
-            self.cleanup_failed_file(&handle, index, added).await;
+            if err.is::<Rejected>() && matches!(start.undo, Undo::Nothing) {
+                start.undo = Undo::File(index);
+            }
             return Err(err);
         }
+        start.keep();
 
         let file_name = files[index]
             .path
@@ -277,37 +307,28 @@ impl Engine {
     /// never as every file: a legacy torrent must not start downloading its
     /// whole contents merely because one stream was requested.
     async fn select(&self, handle: &Arc<ManagedTorrent>, index: usize) -> anyhow::Result<()> {
-        let mut selected: HashSet<usize> = handle
-            .only_files()
-            .map(|only| only.into_iter().collect())
-            .unwrap_or_default();
-        if !selected.insert(index) {
-            return Ok(());
-        }
+        let mut files = selected(handle);
+        files.insert(index);
         self.storage
             .select(handle.info_hash().as_string().as_str(), index)?;
-        self.session.update_only_files(handle, &selected).await
+        self.session.update_only_files(handle, &files).await
     }
 
-    async fn cleanup_failed_file(&self, handle: &Arc<ManagedTorrent>, index: usize, added: bool) {
-        let hash = handle.info_hash().as_string();
-        if added {
-            if let Err(err) = self.remove(handle.id(), true).await {
-                log::warn!("couldn't delete rejected P2P transfer: {err:#}");
+    async fn undo(&self, hash: &str, undo: Undo) -> anyhow::Result<()> {
+        let Some(handle) = self.find(hash) else {
+            self.storage.forget(hash);
+            return Ok(());
+        };
+        match undo {
+            Undo::Nothing => Ok(()),
+            Undo::Transfer => self.remove(handle.id(), true).await,
+            Undo::File(index) => {
+                let mut files = selected(&handle);
+                files.remove(&index);
+                let deselected = self.session.update_only_files(&handle, &files).await;
+                self.layouts.set_selected(hash, files);
+                self.storage.remove_file(hash, index).and(deselected)
             }
-            return;
-        }
-        let mut selected: HashSet<usize> = handle
-            .only_files()
-            .map(|only| only.into_iter().collect())
-            .unwrap_or_default();
-        selected.remove(&index);
-        if let Err(err) = self.session.update_only_files(handle, &selected).await {
-            log::warn!("couldn't deselect rejected P2P file: {err:#}");
-        }
-        self.layouts.set_selected(&hash, selected);
-        if let Err(err) = self.storage.remove_file(&hash, index) {
-            log::warn!("couldn't delete rejected P2P file: {err:#}");
         }
     }
 
@@ -320,33 +341,9 @@ impl Engine {
         })
     }
 
-    /// Lists first even when the source supplied a file index. Paths and
-    /// attributes are validated before any download state or file is created;
-    /// the second add reuses the bytes and peers the listing already found.
-    async fn add(
-        &self,
-        info_hash: &str,
-        file_idx: Option<usize>,
-        file_name: Option<&str>,
-        trackers: &[String],
-    ) -> anyhow::Result<Arc<ManagedTorrent>> {
-        let magnet = magnet(info_hash, trackers);
-        let listed = self
-            .session
-            .add_torrent(
-                AddTorrent::from_url(magnet),
-                Some(AddTorrentOptions {
-                    list_only: true,
-                    ..Default::default()
-                }),
-            )
-            .await?;
-        let AddTorrentResponse::ListOnly(listed) = listed else {
-            bail!("the engine didn't list the P2P source's files");
-        };
-        self.add_listed(listed, file_idx, file_name, trackers).await
-    }
-
+    /// Listed first even when the source supplied a file index, so paths and
+    /// attributes are validated before any download state or file is created.
+    /// This add reuses the bytes and peers the listing already found.
     async fn add_listed(
         &self,
         listed: ListOnlyResponse,
@@ -493,14 +490,8 @@ async fn verify_head(
     Ok(())
 }
 
-fn magnet(info_hash: &str, trackers: &[String]) -> String {
-    let mut magnet = format!("magnet:?xt=urn:btih:{info_hash}");
-    for tracker in trackers {
-        magnet.push_str("&tr=");
-        magnet.push_str(&urlencoding::encode(tracker));
-    }
-
-    magnet
+fn selected(handle: &ManagedTorrent) -> HashSet<usize> {
+    handle.only_files().into_iter().flatten().collect()
 }
 
 fn session_dir() -> PathBuf {

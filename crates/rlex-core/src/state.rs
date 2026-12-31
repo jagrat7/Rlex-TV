@@ -137,6 +137,13 @@ impl Core {
         }
     }
 
+    /// Has every P2P stream wait for ever, as with an engine that never answers.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stall_engine(&mut self) {
+        self.engine = EngineStatus::Starting;
+        self.engine_start = Some(futures::future::pending().boxed().shared());
+    }
+
     /// The torrent engine's start, beginning it if it isn't running; `true`
     /// with a start that just began, for the caller to follow. After a
     /// failed start, the next call tries again.

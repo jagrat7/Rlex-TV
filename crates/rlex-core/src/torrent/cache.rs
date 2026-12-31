@@ -6,12 +6,16 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 
+use super::start::{self, within};
+
 pub const GB: u64 = 1_000_000_000;
+const RELEASE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Item {
@@ -85,6 +89,7 @@ impl Cache {
         fs::create_dir_all(&self.root)?;
         ensure!(self.root.symlink_metadata()?.is_dir(), "Invalid cache root");
         let dir = self.root.join(&key);
+        let fresh = !dir.join("source.torrent").try_exists()?;
         fs::create_dir_all(&dir)?;
         ensure!(dir.symlink_metadata()?.is_dir(), "Invalid cache directory");
         // Replacing the descriptor also records the last play across restarts.
@@ -97,7 +102,21 @@ impl Cache {
         Ok(Lease {
             cache: self.clone(),
             key,
+            fresh,
         })
+    }
+
+    /// Waits for the last play of the same file to let go of it, which takes a
+    /// moment after it's closed or given up on.
+    async fn released(&self, key: &str) -> Result<()> {
+        let busy = || self.state.lock().unwrap().active.contains(key);
+        within(RELEASE, "This stream is already open", async {
+            while busy() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub fn pin(&self, key: &str, pinned: bool) -> Result<()> {
@@ -202,6 +221,8 @@ fn is_piece(path: &Path) -> bool {
 pub(super) struct Lease {
     cache: Arc<Cache>,
     key: String,
+    /// Nothing of it was cached before.
+    fresh: bool,
 }
 
 impl Lease {
@@ -412,7 +433,13 @@ impl Drop for Playback {
         let lease = self.lease.take();
         crate::runtime::get().spawn(async move {
             session.stop().await;
-            tokio::task::spawn_blocking(move || drop(lease)).await.ok();
+            tokio::task::spawn_blocking(move || {
+                if let Some(lease) = lease.filter(|lease| lease.fresh && !lease.verified()) {
+                    lease.discard_unverified();
+                }
+            })
+            .await
+            .ok();
         });
     }
 }
@@ -436,10 +463,7 @@ impl Cache {
         filename: Option<&str>,
         trackers: &[String],
     ) -> Result<(String, Playback)> {
-        use librqbit::{
-            AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Session,
-            SessionOptions,
-        };
+        use librqbit::{AddTorrent, AddTorrentOptions, DhtSessionConfig, Session, SessionOptions};
 
         let session = Session::new_with_opts(
             self.root.clone(),
@@ -450,8 +474,8 @@ impl Cache {
                 }),
                 ..Default::default()
             },
-        )
-        .await?;
+        );
+        let session = within(start::OPEN, start::ENGINE_STUCK, session).await?;
         let mut playback = Playback {
             session: session.clone(),
             server: None,
@@ -460,20 +484,16 @@ impl Cache {
         };
         let source = match self.metadata(hash) {
             Some(bytes) => AddTorrent::from_bytes(bytes),
-            None => AddTorrent::from_url(super::magnet(hash, trackers)),
+            None => {
+                let public = if cfg!(test) {
+                    &[]
+                } else {
+                    start::PUBLIC_TRACKERS
+                };
+                AddTorrent::from_url(start::magnet(hash, trackers, public))
+            }
         };
-        let AddTorrentResponse::ListOnly(list) = session
-            .add_torrent(
-                source,
-                Some(AddTorrentOptions {
-                    list_only: true,
-                    ..Default::default()
-                }),
-            )
-            .await?
-        else {
-            anyhow::bail!("Couldn't list the P2P transfer's files")
-        };
+        let list = start::list(&session, source).await?;
         let files = list
             .info
             .iter_file_details()
@@ -489,25 +509,28 @@ impl Cache {
         let index = super::pick_file(&files, file, filename)?;
         let name = files[index].path.to_string_lossy();
         let key = format!("{}-{index}", list.info_hash.as_string());
+        self.released(&key).await?;
         let lease = self.acquire(key, &name, &list.torrent_bytes)?;
         let factory = lease.factory();
         playback.lease = Some(lease);
-        let handle = session
-            .add_torrent(
-                AddTorrent::from_bytes(list.torrent_bytes),
-                Some(AddTorrentOptions {
-                    only_files: Some(vec![index]),
-                    storage_factory: Some(factory),
-                    overwrite: true,
-                    initial_peers: Some(list.seen_peers),
-                    trackers: Some(trackers.to_vec()),
-                    ..Default::default()
-                }),
-            )
-            .await?
-            .into_handle()
-            .context("Couldn't open the cached P2P video")?;
-        handle.wait_until_initialized().await?;
+        let opened = async {
+            let options = AddTorrentOptions {
+                only_files: Some(vec![index]),
+                storage_factory: Some(factory),
+                overwrite: true,
+                initial_peers: Some(list.seen_peers),
+                trackers: Some(trackers.to_vec()),
+                ..Default::default()
+            };
+            let handle = session
+                .add_torrent(AddTorrent::from_bytes(list.torrent_bytes), Some(options))
+                .await?
+                .into_handle()
+                .context("Couldn't open the cached P2P video")?;
+            handle.wait_until_initialized().await?;
+            Ok(handle)
+        };
+        let handle = within(start::OPEN, start::STILL_CHECKING, opened).await?;
         if !playback.lease.as_ref().is_some_and(Lease::verified) {
             let verified = super::verify_head(&handle, index, &files[index]).await;
             if let Err(err) = verified {
@@ -526,7 +549,7 @@ impl Cache {
         // Retire older inactive entries as the current stream grows.
         playback.maintenance = Some(tokio::spawn(async move {
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
                 let cache = self.clone();
                 if let Ok(Err(err)) = tokio::task::spawn_blocking(move || cache.trim()).await {
                     log::warn!("Couldn't trim stream cache: {err:#}");
