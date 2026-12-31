@@ -51,7 +51,7 @@ pub fn run(instance: Option<Instance>) {
         .args(args)
         .compositor(rlex_player::picture::Screen::default());
     #[cfg(windows)]
-    let app = app.on_window(crate::window_icon::set);
+    let app = app.on_window(crate::native_window::opened);
     let handle = app.handle();
     if let Some(instance) = &instance {
         let window = handle.clone();
@@ -371,6 +371,10 @@ impl App {
 
     pub(crate) fn fullscreen_geometry(&mut self, on: bool, _: &mut Tx) -> bool {
         let before = (self.full.on, self.full.want, self.full.ours);
+        #[cfg(windows)]
+        if on && !self.full.on {
+            crate::native_window::cover_taskbar();
+        }
         self.full.heard(on);
         before != (self.full.on, self.full.want, self.full.ours)
     }

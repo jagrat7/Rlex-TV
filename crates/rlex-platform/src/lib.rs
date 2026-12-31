@@ -3,6 +3,11 @@
 #![cfg_attr(windows, allow(unsafe_code))]
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
+#[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
+pub use taskbar::windows_cover_taskbar;
+
 /// A file's volume and full 128-bit file ID, the same for every hard link to it. The older
 /// 64-bit file index isn't unique on ReFS (Dev Drives), where it could merge two videos.
 #[cfg(windows)]
