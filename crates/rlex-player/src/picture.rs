@@ -1,9 +1,13 @@
-//! The video's way to the screen. mpv draws each picture straight into memory
-//! the GPU reads, on the player's own thread; the window's thread only tells
-//! the GPU to fetch it. A 4K picture is 33 MB, so allocating or copying one
-//! there would cost more than a 60 Hz frame allows.
+//! The video's way to the screen. Pictures mpv drew on the graphics card
+//! ([`crate::gpu`]) are on [`Pictures::bell`], which Rune shows by itself.
+//!
+//! The rest of this is for those drawn on the processor. mpv draws each one
+//! straight into memory the GPU reads, on the player's own thread; the window's
+//! thread only tells the GPU to fetch it. A 4K picture is 33 MB, so allocating
+//! or copying one there would cost more than a 60 Hz frame allows.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
@@ -78,9 +82,15 @@ const SDR_WHITE: f32 = 203.0;
 pub struct Pictures {
     state: Mutex<State>,
     changed: Condvar,
-    /// Never holds a picture: it's in the view so that clearing it draws the
+    /// Whether mpv draws on the graphics card.
+    on_gpu: AtomicBool,
+    /// Holds the picture mpv drew on the graphics card. It never holds one drawn
+    /// on the processor: then it's in the view so that clearing it draws the
     /// window that shows it.
     bell: NativeSurface,
+    /// Has the graphics card fail at the next picture.
+    #[cfg(test)]
+    pub(crate) lost: AtomicBool,
 }
 
 #[derive(Default)]
@@ -99,6 +109,8 @@ struct State {
     hdr: Option<Hdr>,
     /// Pictures drawn, and those the window didn't get to before the next one.
     tally: Tally,
+    /// How often the window had shown the graphics card's pictures at the last one.
+    shown: u64,
 }
 
 /// How showing the pictures went, counted since the last look.
@@ -167,7 +179,6 @@ fn clamped_size(size: [u32; 2]) -> [u32; 2] {
 impl Pictures {
     /// Pictures are drawn at `size` device pixels from now on.
     pub fn resize(&self, size: [u32; 2]) {
-        let size = clamped_size(size);
         self.change(|s| {
             if size != s.size && size[0] > 0 && size[1] > 0 {
                 s.size = size;
@@ -197,6 +208,42 @@ impl Pictures {
 
     pub fn stop(&self) {
         self.change(|s| s.stop = true);
+    }
+
+    pub(crate) fn set_on_gpu(&self, on: bool) {
+        self.on_gpu.store(on, Ordering::Relaxed);
+        if !on {
+            self.bell.clear();
+        }
+    }
+
+    pub(crate) fn on_gpu(&self) -> bool {
+        self.on_gpu.load(Ordering::Relaxed)
+    }
+
+    /// Waits until a picture is due, and answers the size to draw it at; `None`
+    /// to stop. For pictures drawn on the graphics card.
+    pub(crate) fn next_due(&self) -> Option<[u32; 2]> {
+        let mut s = self.state.lock().unwrap();
+        loop {
+            if s.stop {
+                return None;
+            }
+            if s.due && s.size != [0, 0] {
+                s.due = false;
+                return Some(s.size);
+            }
+            s = self.changed.wait(s).unwrap();
+        }
+    }
+
+    /// Another picture went to the window from the graphics card.
+    pub(crate) fn count_drawn(&self) {
+        let (shown, _) = self.bell.counts();
+        let mut s = self.state.lock().unwrap();
+        s.tally.drawn += 1;
+        s.tally.unseen += u32::from(s.shown == shown);
+        s.shown = shown;
     }
 
     pub fn bell(&self) -> &NativeSurface {
@@ -262,7 +309,7 @@ impl Pictures {
                 s = self.changed.wait(s).unwrap();
                 continue;
             };
-            let size = s.size;
+            let size = clamped_size(s.size);
             let had = s.free.len();
             s.free.retain(|p| p.size == size && p.gpu == key);
             s.pages -= had - s.free.len();
@@ -304,12 +351,16 @@ impl Pictures {
     }
 
     /// A window that has no picture yet starts showing them, on this GPU.
-    fn show_on(&self, key: DeviceKey, device: &wgpu::Device) {
+    pub(crate) fn show_on(&self, key: DeviceKey, device: &wgpu::Device) {
         self.change(|s| {
             s.gpu = Some((key, device.clone()));
             s.blank = true;
             s.due = true;
         });
+    }
+
+    fn count_window(&self) {
+        self.state.lock().unwrap().tally.window += 1;
     }
 
     /// The newest picture that hasn't been shown, and how its colours are coded.
@@ -322,8 +373,8 @@ impl Pictures {
 
 /// Shows the pictures in `el`, in a window [`Screen`] draws.
 pub fn picture(el: El, pictures: &Pictures) -> El {
-    el.native_surface(pictures.bell(), SurfaceFit::Fit)
-        .effect(0)
+    let el = el.native_surface(pictures.bell(), SurfaceFit::Fit);
+    if pictures.on_gpu() { el } else { el.effect(0) }
 }
 
 /// Whose pictures a window shows.
@@ -335,10 +386,14 @@ pub trait Shows: 'static {
 #[derive(Default)]
 pub struct Screen {
     gpu: Option<Gpu>,
+    /// The device last named as the window's.
+    noted: Option<DeviceKey>,
 }
 
 struct Gpu {
     key: DeviceKey,
+    /// Whose pictures it shows. It keeps none alive.
+    pictures: Weak<Pictures>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     place: wgpu::Buffer,
@@ -348,13 +403,33 @@ struct Gpu {
 
 impl<S: Shows> Compositor<S> for Screen {
     fn render(&mut self, f: &mut Frame<'_, S>) {
+        let key = f.device_key();
+        if self.noted != Some(key) && !rune::is_headless() {
+            self.noted = Some(key);
+            // Rune doesn't say so for every way it makes one, and mpv has to draw
+            // on the same card.
+            rune::native_surface::note_device(f.device, true);
+            crate::gpu::note_adapter(f.adapter());
+        }
         let Some(pictures) = f.rt.state.pictures() else {
             self.gpu = None;
             return f.draw_ui();
         };
-        let key = f.device_key();
-        if self.gpu.as_ref().is_none_or(|g| g.key != key) {
-            self.gpu = Some(Gpu::new(key, f.device));
+        // Black around the picture, without a layer of black under it.
+        let black = [0.0, 0.0, 0.0, 1.0];
+        if pictures.on_gpu() {
+            self.gpu = None;
+            pictures.count_window();
+            f.prepare_ui();
+            return f.ui.draw_with(f.encoder, f.target, black, &mut |_, _| {});
+        }
+        // Another video may follow without a frame of anything else between them.
+        if self
+            .gpu
+            .as_ref()
+            .is_none_or(|g| g.key != key || !std::ptr::eq(g.pictures.as_ptr(), &*pictures))
+        {
+            self.gpu = Some(Gpu::new(key, f.device, &pictures));
             pictures.show_on(key, f.device);
         }
         let gpu = self.gpu.as_mut().expect("made above");
@@ -368,8 +443,6 @@ impl<S: Shows> Compositor<S> for Screen {
         }
         let (device, queue) = (f.device, f.queue);
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
-        // Black around the picture, without a layer of black under it.
-        let black = [0.0, 0.0, 0.0, 1.0];
         f.ui.draw_with(f.encoder, f.target, black, &mut |pass, site| {
             let [x, y, w, h] = site.instance.rect;
             let rect = [x - site.origin[0], y - site.origin[1], w, h];
@@ -379,7 +452,7 @@ impl<S: Shows> Compositor<S> for Screen {
 }
 
 impl Gpu {
-    fn new(key: DeviceKey, device: &wgpu::Device) -> Self {
+    fn new(key: DeviceKey, device: &wgpu::Device, pictures: &Arc<Pictures>) -> Self {
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -416,6 +489,7 @@ impl Gpu {
         });
         Self {
             key,
+            pictures: Arc::downgrade(pictures),
             layout,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,

@@ -180,6 +180,7 @@ jobs:
           prefix-key: ${{ env.CACHE_PREFIX }}
 
       # What plays the videos: an LGPL build, from the Flutter player media-kit's releases.
+      # It has to have mpv's Direct3D 11 render API (render_d3d11.h), which draws them.
       # To update it, change the version and take the hash from the release's page.
       - name: Get libmpv
         shell: bash
@@ -206,6 +207,7 @@ jobs:
           exe=$(cygpath "$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable' | tr -d '\r')")
           cp libmpv/libmpv-2.dll "$(dirname "$exe")/"
+          "$exe" gpu:: --ignored --nocapture
           "$exe" windows::launch::decoder --ignored --nocapture
           "$exe" tests::live_tests --ignored
 
@@ -346,6 +348,8 @@ jobs:
           # Reuse the exact test binary already built by --workspace so Cargo does not recompile.
           exe=$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable')
+          # Skips itself without a graphics card, which this runner lacks.
+          "$exe" gpu:: --ignored --nocapture
           "$exe" linux::tests::decoder --ignored
           "$exe" tests::live_tests --ignored
 

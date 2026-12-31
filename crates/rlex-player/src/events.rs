@@ -2,6 +2,32 @@
 
 use super::*;
 
+/// Pictures left out over a few seconds that mean the graphics card can't keep up.
+const TOO_MANY_LATE: i64 = 25;
+const LATE_WITHIN: Duration = Duration::from_secs(5);
+
+/// Notices a graphics card that's too slow for mpv's best drawing.
+struct Pace {
+    since: Instant,
+    /// How many had been left out by then.
+    late: i64,
+}
+
+impl Pace {
+    fn new(now: Instant, late: i64) -> Self {
+        Self { since: now, late }
+    }
+
+    /// Whether `late` pictures left out by `now` are too many. While the video
+    /// is `busy` getting somewhere, being late says nothing.
+    fn too_slow(&mut self, now: Instant, late: i64, busy: bool) -> bool {
+        if busy || late < self.late || now - self.since > LATE_WITHIN {
+            *self = Self::new(now, late);
+        }
+        late - self.late >= TOO_MANY_LATE
+    }
+}
+
 impl Shared {
     pub(crate) fn listen(&self, api: &Api, mpv: Handle) {
         let (mut seeking, mut buffering) = (true, false);
@@ -12,6 +38,7 @@ impl Shared {
         let mut video_codec = String::new();
         let mut video_hwdec = None;
         let mut report = Instant::now();
+        let mut pace = Some(Pace::new(report, 0));
         loop {
             // SAFETY: only this thread waits for events. An event and what it
             // points at stay valid until the next wait.
@@ -110,12 +137,30 @@ impl Shared {
                                 video_hwdec = (hwdec != "no" && !hwdec.is_empty()).then_some(hwdec);
                             }
                         }
+                        b"frame-drop-count" if self.pictures.on_gpu() => {
+                            let late = integer().unwrap_or(0);
+                            let busy = seeking || buffering;
+                            if pace
+                                .as_mut()
+                                .is_some_and(|p| p.too_slow(Instant::now(), late, busy))
+                            {
+                                pace = None;
+                                log::info!("the graphics card is late: drawing more simply");
+                                // mpv's own profile for this, which would also let
+                                // gradients show bands.
+                                // SAFETY: this thread destroys the handle, after this loop.
+                                unsafe {
+                                    api.command(mpv, 0, &["apply-profile", "fast"]);
+                                    api.command(mpv, 0, &["set", "dither", "fruit"]);
+                                }
+                            }
+                        }
                         b"video-params/gamma" if property.format == FORMAT_STRING => {
                             let was = Hdr::new(&coded, None).is_some();
                             // SAFETY: a string property's data points at a C string.
                             coded = unsafe { string(*(property.data as *const *const c_char)) };
                             let is = Hdr::new(&coded, None).is_some();
-                            if is != was {
+                            if is != was && !self.pictures.on_gpu() {
                                 let filter = if is { AS_CODED } else { "" };
                                 // SAFETY: this thread destroys the handle, after this loop.
                                 unsafe { api.command(mpv, FILTER_SET, &["vf", "set", filter]) };
@@ -134,8 +179,10 @@ impl Shared {
             }
             now.settled = seeks.settled();
             now.video = video_info(video_width, video_height, &video_codec, &video_hwdec);
-            now.hdr = Hdr::new(&coded, peak).filter(|_| as_coded);
-            if now.hdr != before.hdr {
+            // mpv converts the colours itself on the graphics card.
+            let on_gpu = self.pictures.on_gpu();
+            now.hdr = Hdr::new(&coded, peak).filter(|_| on_gpu || as_coded);
+            if now.hdr != before.hdr && !on_gpu {
                 self.pictures.set_hdr(now.hdr);
             }
             if log::log_enabled!(log::Level::Debug) && report.elapsed() >= REPORT_EVERY {
@@ -166,7 +213,7 @@ impl Shared {
         let get = |name| property(api, mpv, name);
         let (tally, size) = self.pictures.tally();
         log::debug!(
-            "playback: {} {}x{} {} fps, {}, decoder {}; drawn at {}x{}: {}, not shown: {}, window drawn: {}; \
+            "playback: {} {}x{} {} fps, {}, decoder {}; drawn on the {} at {}x{}: {}, not shown: {}, window drawn: {}; \
              since the start, late: {}, not decoded: {}",
             get(c"video-format"),
             get(c"video-params/w"),
@@ -174,6 +221,11 @@ impl Shared {
             get(c"container-fps"),
             get(c"video-params/gamma"),
             get(c"hwdec-current"),
+            if self.pictures.on_gpu() {
+                "graphics card"
+            } else {
+                "processor"
+            },
             size[0],
             size[1],
             tally.drawn,
@@ -221,4 +273,27 @@ pub(crate) fn parse_tracks(json: &str) -> Vec<Track> {
     });
     tracks.retain(|t| t.kind != TrackKind::Other);
     tracks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_steady_run_of_late_pictures_is_too_slow() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // Twelve a second: the card can't keep up.
+        let mut pace = Pace::new(start, 0);
+        assert!((1..30).any(|i| pace.too_slow(at(i as u64 * 83), i, false)));
+        // One a second, for ten minutes.
+        let mut pace = Pace::new(start, 0);
+        assert!((1..600).all(|i| !pace.too_slow(at(i as u64 * 1000), i, false)));
+        // A seek leaves out many at once.
+        let mut pace = Pace::new(start, 0);
+        assert!(!pace.too_slow(at(100), 90, true));
+        assert!(!pace.too_slow(at(200), 92, false));
+        // Another video counts from zero.
+        assert!(!pace.too_slow(at(300), 1, false));
+    }
 }

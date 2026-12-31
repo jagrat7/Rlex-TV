@@ -41,8 +41,8 @@ A Cargo workspace of three layers, each using only the ones below it:
 - `crates/rlex-player` is playback: libmpv, the isolated decoder and the video's way to the screen.
 - `apps/desktop` is the Rune app, package `rlex`, which is what `cargo run` and `cargo build` build.
 
-`crates/rlex-platform` holds the one OS call the backend needs that takes `unsafe` (a file's ID on
-Windows).
+`crates/rlex-platform` holds the few Windows calls outside playback that take `unsafe`: a file's ID,
+keeping the screen on, the window's icon and the taskbar.
 
 | Path | Does |
 | --- | --- |
@@ -65,7 +65,9 @@ Windows).
 | `lib.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |
 | `events.rs`, `seeks.rs` | What mpv says happened, and which seeks are over |
 | `mpv.rs` | The parts of libmpv's C API that Rlex uses, and loading it |
-| `picture.rs` | The video's way from mpv to the screen |
+| `paint.rs` | The thread that has mpv draw, and what it draws with |
+| `gpu/` | mpv's own renderer on the window's graphics card: Direct3D 11 on Windows, OpenGL on Linux |
+| `picture.rs` | The video's way to the screen, and drawing it on the processor |
 | `remote.rs`, `stream.rs` | [Isolated playback](features/other-computers.md#decoder-isolation) and HTTP range reads |
 | `linux.rs`, `windows/` | The sandboxed decoder's launchers, and its sound on Windows |
 | **`apps/desktop/src/`** | |
@@ -74,7 +76,7 @@ Windows).
 | `shell/` | The top bar, widgets, theme, artwork, named scenes, and `Bg`, which runs work on Tokio and hands the result back to the UI thread |
 | `instance.rs` | Keeps one Rlex open at a time |
 | `awake.rs` | Keeps the screen on while a video plays |
-| `window_icon.rs` | The window's icon on Windows |
+| `native_window.rs` | The window's icon, and hiding the taskbar in full screen, on Windows |
 
 `scripts/guardrails.sh` checks the layout rules: no Rust file over 800 lines, at most 10 files at
 the root of `apps/desktop/src/`, no `use crate::*`, a headless `rlex-core`, one Rune rev, and no

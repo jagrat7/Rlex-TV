@@ -1,7 +1,8 @@
 //! Plays video with libmpv. For linked videos it runs in a separate worker.
 //! For local files and addon streams it runs here. It reads the file or
 //! stream, decodes it and plays the sound, and draws each picture for the
-//! interface to show ([`Pictures`]).
+//! interface to show ([`Pictures`]): with mpv's own renderer on the graphics
+//! card, or on the processor where that can't be.
 //!
 //! libmpv is loaded when the first video plays, so Rlex starts without it.
 //! Linux uses the system's; on Windows it ships next to `rlex.exe`.
@@ -41,18 +42,20 @@ pub use remote::worker;
 
 mod canvas;
 mod events;
+mod gpu;
 mod mpv;
+mod paint;
 pub mod picture;
 mod seeks;
 #[cfg(test)]
 mod tests;
 mod video;
 
-use crate::canvas::Canvas;
-use crate::picture::{Hdr, Pictures, PixelFormat};
+use crate::picture::{Hdr, Pictures};
 use crate::seeks::Seeks;
 pub use crate::video::VideoInfo;
 use mpv::*;
+use paint::HWDEC_COPY;
 use rlex_core::media_verify::mpv_stream_options;
 
 #[derive(Clone, Debug)]
@@ -92,9 +95,10 @@ pub struct Status {
 
 pub use rlex_core::tracks::{Track, TrackKind};
 
-/// Has mpv hand over an HDR picture's colours as they're coded, for the GPU to
-/// convert ([`Hdr`]). mpv's own conversion here turns everything brighter than
-/// 100 cd/m² white, and takes twice as long to draw a 4K picture.
+/// Has mpv hand over an HDR picture's colours as they're coded, for
+/// `picture.wgsl` to convert ([`Hdr`]). Only for pictures drawn on the
+/// processor: mpv's conversion there turns everything brighter than 100 cd/m²
+/// white, and takes twice as long to draw a 4K picture.
 const AS_CODED: &str = "format:gamma=bt.1886:primaries=bt.709";
 /// How often to log how playback goes, at the debug level.
 const REPORT_EVERY: Duration = Duration::from_secs(10);
@@ -195,11 +199,8 @@ impl Player {
                     || (cfg!(windows) && audio_pipe.is_some()));
             let options = [
                 ("vo", Some("libmpv")),
-                // Decodes on the GPU where that's reliable, then copies back.
-                (
-                    "hwdec",
-                    Some(if isolated { "no" } else { "auto-copy-safe" }),
-                ),
+                // `Renderer` says otherwise when it draws on the graphics card.
+                ("hwdec", Some(if isolated { "no" } else { HWDEC_COPY })),
                 (
                     "ao",
                     if use_pcm {
@@ -223,6 +224,8 @@ impl Player {
                 ("audio-channels", isolated.then_some("stereo")),
                 ("audio-samplerate", isolated.then_some("48000")),
                 ("pause", (!isolated && rune::is_headless()).then_some("yes")),
+                // A computer with no sound output still shows the picture.
+                ("audio-fallback-to-null", (!isolated).then_some("yes")),
                 ("audio-client-name", Some("Rlex")),
                 ("osd-level", Some("0")),
                 ("ytdl", Some("no")),
@@ -285,16 +288,6 @@ impl Player {
                 (api.observe_property)(mpv, id as u64, name.as_ptr(), *format);
             }
 
-            let mut render = std::ptr::null_mut();
-            let mut params = [
-                Param(PARAM_API_TYPE, c"sw".as_ptr() as *mut c_void),
-                Param(0, std::ptr::null_mut()),
-            ];
-            let code = (api.render_create)(&mut render, mpv, params.as_mut_ptr());
-            if code < 0 {
-                return fail(anyhow!("libmpv can't draw here: {}", api.error(code)));
-            }
-
             let shared = Arc::new(Shared {
                 pictures: Arc::default(),
                 status: Mutex::new(Status {
@@ -312,18 +305,11 @@ impl Player {
                 #[cfg(any(test, feature = "test-support"))]
                 sent: Mutex::default(),
             });
-            (api.render_set_update_callback)(
-                render,
-                picture_due,
-                Arc::as_ptr(&shared) as *mut c_void,
-            );
-            let (mpv, render) = (Handle(mpv), Handle(render));
-            let painter = std::thread::Builder::new()
-                .name("rlex-video".into())
-                .spawn({
-                    let shared = shared.clone();
-                    move || shared.paint(api, render, isolated)
-                })?;
+            let mpv = Handle(mpv);
+            let painter = match shared.clone().start_painting(api, mpv, isolated) {
+                Ok(painter) => painter,
+                Err(err) => return fail(err),
+            };
             *LIVE_PLAYERS.0.lock().unwrap() += 1;
             std::thread::Builder::new().name("rlex-mpv".into()).spawn({
                 let shared = shared.clone();
@@ -524,89 +510,4 @@ fn is_web(target: &str) -> bool {
     ["http", "https"]
         .iter()
         .any(|web| scheme.eq_ignore_ascii_case(web))
-}
-
-/// Draws one picture with `render`, answering the format that worked. A libmpv
-/// that can't draw ten bits may only show it at the first real picture, since
-/// clearing to black needs no conversion. So eight bits stay a way out for as
-/// long as the player lives, and once taken it's kept.
-fn draw_in(
-    format: &mut PixelFormat,
-    mut render: impl FnMut(PixelFormat) -> Result<(), String>,
-) -> Option<PixelFormat> {
-    loop {
-        match render(*format) {
-            Ok(()) => return Some(*format),
-            Err(err) => log::warn!("mpv couldn't draw {format:?}: {err}"),
-        }
-        if *format == PixelFormat::Bgr0 {
-            return None;
-        }
-        *format = PixelFormat::Bgr0;
-    }
-}
-
-impl Shared {
-    fn paint(self: &Arc<Self>, api: &Api, render: Handle, isolated: bool) {
-        let mut canvas = Canvas::default();
-        let mut pixel_format = PixelFormat::Rgb30;
-        let mut draw = move |[w, h]: [u32; 2],
-                             mut stride: usize,
-                             into: *mut u8,
-                             resized: bool|
-              -> Option<PixelFormat> {
-            // SAFETY: only this thread uses the render context.
-            let fresh = unsafe { (api.render_update)(render.0) } & UPDATE_FRAME != 0;
-            if !fresh && !resized {
-                return None;
-            }
-            let mut wh = [w as c_int, h as c_int];
-            let len = stride * h as usize;
-            let memory = if isolated { into } else { canvas.memory(len) };
-            let drawn = draw_in(&mut pixel_format, |format| {
-                let name = match format {
-                    PixelFormat::Rgb30 => c"rgb30",
-                    PixelFormat::Bgr0 => c"bgr0",
-                };
-                let mut params = [
-                    Param(PARAM_SW_SIZE, wh.as_mut_ptr().cast()),
-                    Param(PARAM_SW_FORMAT, name.as_ptr() as *mut c_void),
-                    Param(PARAM_SW_STRIDE, (&raw mut stride).cast()),
-                    Param(PARAM_SW_POINTER, memory.cast()),
-                    Param(0, std::ptr::null_mut()),
-                ];
-                // SAFETY: `memory` holds `stride * h` bytes, and every
-                // parameter outlives the call. It returns when the picture
-                // should show.
-                let code = unsafe { (api.render)(render.0, params.as_mut_ptr()) };
-                if code < 0 {
-                    return Err(api.error(code));
-                }
-                Ok(())
-            })?;
-            if !isolated {
-                // SAFETY: both pointers hold `len` bytes: the canvas by
-                // allocation and the GPU page by `Pictures`, and they
-                // can't overlap. One sequential copy keeps mpv's
-                // read-modify-write subtitle work out of write-combined memory.
-                unsafe { std::ptr::copy_nonoverlapping(memory, into, len) };
-            }
-            Some(drawn)
-        };
-        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
-        if isolated {
-            remote::draw(Player(self.clone(), false), &mut draw).ok();
-            std::process::exit(1);
-        }
-        self.pictures.paint(&mut draw);
-        // SAFETY: the context's last use, before the mpv handle goes.
-        unsafe { (api.render_free)(render.0) };
-    }
-}
-
-/// mpv has a picture ready. Called from mpv's threads, which mustn't wait.
-unsafe extern "C" fn picture_due(shared: *mut c_void) {
-    // SAFETY: the drawing thread holds the `Arc` until it frees the context.
-    let shared = unsafe { &*(shared as *const Shared) };
-    shared.pictures.due();
 }

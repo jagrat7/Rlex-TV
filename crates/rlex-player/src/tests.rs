@@ -1,5 +1,7 @@
 use super::*;
 use crate::events::parse_tracks;
+use crate::paint::draw_in;
+use crate::picture::PixelFormat;
 
 #[test]
 fn reads_mpv_track_lists() {

@@ -11,8 +11,10 @@ watched near the end.
 - `play-tracks` switches the audio and subtitle tracks.
 - `play-tracks-kept` plays other videos with the audio language and subtitles last chosen, or with
   subtitles off, also after Rlex restarts.
-- `play-full` fills the screen, and comes back.
+- `play-full` fills the screen, over the taskbar on Windows, and comes back.
 - `play-hdr` shows HDR10 and HLG videos with their highlights, brought down to an SDR screen's range.
+- `play-gpu` draws videos with mpv's own renderer on the graphics card, so they look as they do in mpv
+  (`--vo=gpu`). [Linked computers'](other-computers.md#decoder-isolation) are drawn on the processor.
 - `play-progress` saves the position while the video plays.
 - `play-resume` starts from the saved position, also after Rlex restarts.
 - `play-watched` counts a movie or episode as watched once it's past 90%, and ticks a finished
@@ -73,14 +75,20 @@ Start Rlex with `RUST_LOG=warn,rlex=debug`. Every ten seconds of playback adds a
 videos on this computer and streams (not for linked ones, which play in a process of their own):
 
 ```text
-playback: hevc 3840x2160 23.976 fps, pq, decoder d3d11va-copy; drawn at 2560x1440: 240, not shown: 0, window drawn: 250; since the start, late: 2, not decoded: 0
+playback: hevc 3840x2160 23.976 fps, pq, decoder d3d11va; drawn on the graphics card at 2560x1440: 240, not shown: 0, window drawn: 250; since the start, late: 2, not decoded: 0
 ```
 
 - `drawn` is about ten times the frame rate when all is well.
-- `late` grows when decoding and drawing take too long: a slow or busy CPU. `decoder no` means the
+- `late` grows when decoding and drawing take too long: a slow or busy CPU or graphics card. If it
+  keeps growing, Rlex switches to mpv's `fast` profile for that video, and the log says so. `decoder no` means the
   graphics card isn't decoding.
 - `not shown` grows when the window doesn't keep up with the pictures: a slow or busy graphics card.
 - `pq` and `hlg` are HDR.
+- `drawn on the processor` means mpv's renderer couldn't use the graphics card. The log says why when
+  the video starts. A computer without one always does this, as many virtual machines do.
+
+`RLEX_VIDEO=cpu` draws on the processor even so, for a graphics driver that gets it wrong.
+`RLEX_VIDEO=gpu` uses the graphics card's renderer even where the processor only pretends to be one.
 
 On Windows, in PowerShell, with Rlex closed:
 

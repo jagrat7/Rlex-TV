@@ -44,7 +44,7 @@ pub(crate) const SEEK_ID_BASE: u64 = 100;
 pub(crate) const UPDATE_FRAME: u64 = 1;
 
 /// The properties `Status` follows; an event names one by its place here.
-pub(crate) const OBSERVED: [(&CStr, c_int); 13] = [
+pub(crate) const OBSERVED: [(&CStr, c_int); 14] = [
     (c"time-pos", FORMAT_DOUBLE),
     (c"duration", FORMAT_DOUBLE),
     (c"volume", FORMAT_DOUBLE),
@@ -58,6 +58,7 @@ pub(crate) const OBSERVED: [(&CStr, c_int); 13] = [
     (c"video-params/h", FORMAT_INT64),
     (c"video-format", FORMAT_STRING),
     (c"hwdec-current", FORMAT_STRING),
+    (c"frame-drop-count", FORMAT_INT64),
 ];
 
 /// `mpv_event`.
