@@ -152,6 +152,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
     steps:
       - uses: actions/checkout@v5
 
@@ -160,14 +162,19 @@ jobs:
         with:
           name: release-manifest
 
-      - name: Exclude build directories from Windows Defender
+      - name: Exclude build directories from Windows Defender & enable lld-link
         shell: pwsh
         run: |
           Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-fast
 
       # What plays the videos: an LGPL build, from the Flutter player media-kit's releases.
       # To update it, change the version and take the hash from the release's page.
@@ -204,6 +211,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
     steps:
       - uses: actions/checkout@v5
 
@@ -212,14 +221,19 @@ jobs:
         with:
           name: release-manifest
 
-      - name: Exclude build directories from Windows Defender
+      - name: Exclude build directories from Windows Defender & enable lld-link
         shell: pwsh
         run: |
           Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-fast
 
       - name: Get libmpv
         shell: bash
@@ -297,6 +311,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-fast
 
       - name: Get the libraries Rlex builds and plays with
         run: |
@@ -350,6 +366,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-fast
 
       - name: Get the libraries Rlex builds with
         run: |
@@ -385,6 +403,8 @@ jobs:
           name: release-manifest
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-fast
       - name: Build and package Rlex.app
         env:
           VERSION: ${{ needs.plan.outputs.version }}
