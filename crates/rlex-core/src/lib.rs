@@ -15,4 +15,5 @@ pub mod state;
 pub mod store;
 pub mod torrent;
 pub mod tracks;
+pub mod tvmaze;
 pub mod watch;
