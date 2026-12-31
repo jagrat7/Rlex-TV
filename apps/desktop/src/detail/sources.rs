@@ -385,15 +385,13 @@ pub fn local_body(s: &App, d: &Detail) -> El {
             local_item(&d.target, video),
         ));
     }
+    // One file on its own is what the button above is for.
+    let several = videos.len() > 1 || videos[0].versions.len() > 1;
     let mut season = None;
     for (i, video) in videos.iter().enumerate() {
         if i == 0 || video.season != season {
             season = video.season;
-            out = out.child(heading(match season {
-                Some(0) => "Specials".to_string(),
-                Some(n) => format!("Season {n}"),
-                None => "Episodes".to_string(),
-            }));
+            out = out.child(heading(match_dialog::season_name(season)));
         }
         let item = local_item(&d.target, video);
         let label = item
@@ -414,7 +412,12 @@ pub fn local_body(s: &App, d: &Detail) -> El {
                         .children(watched.then(watched_mark)),
                 )
                 .child(local_actions(s, &video.versions, item.clone()))
-                .child(local_rows(s, &video.versions, &item)),
+                .child(local_rows(
+                    s,
+                    &video.versions,
+                    &item,
+                    several.then_some(d.id),
+                )),
         );
     }
     out
@@ -460,7 +463,7 @@ fn sources_section(
     let mut list = col()
         .w_full()
         .gap(8.0)
-        .children((!files.is_empty()).then(|| local_rows(s, files, &item)));
+        .children((!files.is_empty()).then(|| local_rows(s, files, &item, None)));
     if let Some(video_id) = stream_video_id {
         let results = d
             .streams
@@ -483,8 +486,9 @@ fn sources_section(
         .child(list)
 }
 
-/// One row per copy, best first.
-fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
+/// One row per copy, best first. Ones on this computer can be moved to another
+/// title from sheet `movable`.
+fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem, movable: Option<u64>) -> El {
     let several = files.len() > 1;
     col()
         .w_full()
@@ -524,6 +528,16 @@ fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
                         .color(th.muted)
                         .truncate_middle(),
                 );
+            let move_it = movable.filter(|_| file.remote.is_none()).map(|id| {
+                let path = file.path.clone();
+                Button::new("Move")
+                    .variant(Variant::Ghost)
+                    .size(Size::Small)
+                    .key("move")
+                    .help("Move this file to another title or season")
+                    .on_press(move |s: &mut App, _| s.open_match_dialog(id, Some(&path)))
+                    .build()
+            });
             let (file, item) = (file.clone(), item.clone());
             let key = file.target();
             source_row(
@@ -532,6 +546,7 @@ fn local_rows(s: &App, files: &[LocalFile], item: &PlayItem) -> El {
                 &key,
                 &icons::HARD_DRIVE,
                 detail,
+                move_it,
                 move |s| s.play_file(file.clone(), item.clone()),
             )
         }))
@@ -597,17 +612,20 @@ fn stream_row(s: &App, i: usize, found: &FoundStream, item: &PlayItem) -> El {
         &key,
         &icons::GLOBE,
         detail,
+        None,
         move |s| s.play_stream(found.clone(), item.clone()),
     )
 }
 
-/// The shared shape of a source: an icon, the details, and Play.
+/// The shared shape of a source: an icon, the details, anything `more` to do
+/// with it, and Play.
 fn source_row(
     s: &App,
     key: String,
     starting_key: &str,
     glyph: &'static Icon,
     detail: El,
+    more: Option<El>,
     play: impl Fn(&mut App) + 'static,
 ) -> El {
     let th = t();
@@ -624,6 +642,7 @@ fn source_row(
         .border(1.0, th.line)
         .child(icon(glyph, 18.0).color(th.muted))
         .child(detail.grow(1.0).shrink())
+        .children(more)
         .child(
             Button::new(if starting { "Starting…" } else { "Play" })
                 .with_icon(&icons::PLAY)

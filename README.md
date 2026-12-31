@@ -158,6 +158,10 @@ Files that match nothing still show up, under the name parsed from the file. **F
 their details picks a title by hand, and **Fix match** corrects one. Rlex remembers the choice for
 that folder, so new episodes follow it. **Use automatic match** takes it back. Samples are skipped.
 
+A series in that list has a **Season…** button, to say which season the files are. Under **On disk**,
+each file has a **Move** button, for when only some of a title's files belong elsewhere. Episodes
+numbered from the show's first (`- 25`) are found in their season.
+
 ## Other computers
 
 [Protect the watching PC if the other computer might be infected](docs/network.md).

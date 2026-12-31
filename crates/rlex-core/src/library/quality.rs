@@ -1,13 +1,9 @@
 //! Release tags: resolution, source, codec and HDR.
 
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-#[cfg(test)]
-use super::parse::name_of;
-use super::parse::split_name;
 use super::{Codec, Quality, Source};
 
 static RESOLUTION: LazyLock<Regex> =
@@ -71,29 +67,4 @@ pub(super) fn parse_quality(tags: &str) -> Quality {
             .map(|(_, c)| *c),
         hdr: HDR.is_match(&text),
     }
-}
-
-/// The file's quality from its name, filling gaps from its folder's
-/// (`Inception (2010) [1080p BluRay]/Inception.mkv`).
-#[cfg(test)]
-pub(super) fn quality_of_path(path: &Path) -> Quality {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    split_name(&stem)
-        .1
-        .or(split_name(&name_of(path.parent())).1)
-}
-
-/// The file's quality, with gaps filled from folders down to `root` but never
-/// above the first show folder.
-pub(super) fn quality_of_path_in(path: &Path, root: &Path) -> Quality {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    split_name(&stem)
-        .1
-        .or(super::context::context(path, root).quality)
 }

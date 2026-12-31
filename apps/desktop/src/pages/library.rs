@@ -73,7 +73,7 @@ impl App {
             }
             Ok(library) => {
                 // Show the files straight away; posters follow once matched.
-                s.core.set_library(library.clone());
+                s.take_library(library.clone());
                 let client = s.core.client.clone();
                 let matched = async move {
                     let mut library = library;
@@ -82,11 +82,23 @@ impl App {
                 };
                 s.bg.run(matched, |s, library, _| {
                     s.core.scanning = false;
-                    s.core.set_library(library);
+                    s.take_library(library);
                     s.core.save_library();
                 });
             }
         });
+    }
+}
+
+impl App {
+    /// Shows what a scan found, in open sheets as well: one about an unmatched
+    /// title is about nothing once the scan has matched its files.
+    pub(crate) fn take_library(&mut self, library: Library) {
+        self.core.set_library(library);
+        let sheets = self.nav.details.iter().chain(&self.nav.parked);
+        for id in sheets.map(|d| d.id).collect::<Vec<_>>() {
+            self.follow_files(id);
+        }
     }
 }
 

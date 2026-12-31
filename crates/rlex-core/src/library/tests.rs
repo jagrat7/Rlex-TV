@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use crate::addons;
 
-use super::parse::{parse_path, split_name};
-use super::quality::quality_of_path;
+use super::describe::{parse_path, quality_of_path};
+use super::parse::split_name;
 use super::*;
 
 fn p(title: &str, year: Option<u16>, season: Option<u32>, episode: Option<u32>) -> Parsed {
@@ -158,6 +158,7 @@ fn file(path: &str, size: u64) -> LocalFile {
         quality: quality_of_path(Path::new(path)),
         cluster: String::new(),
         matched: None,
+        place: Default::default(),
         remote: None,
     }
 }
@@ -485,6 +486,7 @@ fn rescan_keeps_match_when_parser_improves_cluster() {
                 background: None,
                 year: None,
             }),
+            place: Default::default(),
             remote: None,
         }],
         ..Default::default()
@@ -643,6 +645,7 @@ mod prop_tests {
                     background: None,
                     year: None,
                 }),
+                place: Default::default(),
                 remote: None,
             };
 

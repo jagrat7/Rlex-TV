@@ -5,9 +5,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
-use anyhow::anyhow;
+use anyhow::bail;
 
-use crate::library::{LocalFile, MATCHES_FILE, Match, MatchRule, MatchSuggestion};
+use crate::addons::Meta;
+use crate::library::{
+    Catalog, Library, LocalFile, MATCHES_FILE, Match, MatchRule, MatchSuggestion, Place, normalize,
+    rule_for,
+};
 use crate::state::Core;
 use crate::store;
 use crate::watch::PlayItem;
@@ -15,23 +19,35 @@ use crate::watch::PlayItem;
 impl Core {
     // Manual library matches
 
-    /// Rules that match this computer's files of a title with `to`, or keep
-    /// them unmatched. Each covers its folder, for episodes still to come, as
-    /// long as that takes in no other title's files.
-    pub fn new_match_rules(&self, meta_id: &str, to: Option<&Match>) -> Vec<MatchRule> {
+    /// Rules that match these files on this computer with `to`, in `season` when
+    /// one is given, or keep them unmatched. Each covers its folder, for episodes
+    /// still to come, as long as that takes in no other file there is.
+    pub fn new_match_rules(
+        &self,
+        files: &HashSet<PathBuf>,
+        to: Option<&Match>,
+        season: Option<u32>,
+    ) -> Vec<MatchRule> {
         let (mine, others): (Vec<&LocalFile>, Vec<&LocalFile>) = self
             .library
             .files
             .iter()
-            .partition(|file| file.meta_id() == meta_id);
+            .partition(|file| files.contains(&file.path));
+        let key = |file: &LocalFile| normalize(file.parsed.own_name());
         let mut by_name: BTreeMap<String, Vec<&LocalFile>> = BTreeMap::new();
         for file in mine {
-            let name = file.parsed.own_name().to_string();
-            by_name.entry(name).or_default().push(file);
+            by_name.entry(key(file)).or_default().push(file);
         }
         let mut rules = Vec::new();
         for (name, files) in by_name {
-            let rule = |folder: PathBuf| MatchRule::new(folder, &name, to.cloned());
+            let part = others.iter().any(|other| {
+                key(other) == name && files.iter().any(|f| f.cluster == other.cluster)
+            });
+            let rule = |folder: PathBuf| MatchRule {
+                season,
+                part,
+                ..MatchRule::new(folder, &name, to.cloned())
+            };
             let only_these = |rule: &MatchRule| !others.iter().any(|file| rule.applies_to(file));
             let whole = show_folder(&files).map(rule).filter(only_these);
             if let Some(whole) = whole {
@@ -53,55 +69,94 @@ impl Core {
         rules
     }
 
-    /// Adds rules, in place of any for the same folder and name, and moves
+    /// Adds rules, in place of any they leave nothing to decide, and moves
     /// watch history to the corrected video ids. Nothing changes unless the
     /// rules are on disk first.
     pub fn apply_match_rules(&mut self, new: Vec<MatchRule>) -> anyhow::Result<()> {
         let mut rules = self.library.rules.clone();
-        rules.retain(|known| {
-            !new.iter()
-                .any(|rule| known.folder == rule.folder && known.name == rule.name)
-        });
+        rules.retain(|known| !new.iter().any(|rule| rule.replaces(known)));
         rules.extend(new.iter().cloned());
         save_match_rules(&rules)?;
         let before = self.progress_snapshot(|file| new.iter().any(|rule| rule.applies_to(file)));
         self.library.rules = rules;
-        self.finish_match_rule_change(before);
+        self.finish_match_change(before);
         Ok(())
     }
 
-    /// Removes the rules that decide a title's files, which become unmatched
-    /// until the next lookup. `false` when there are none. Nothing changes
-    /// unless that's on disk first.
-    pub fn clear_match_rules(&mut self, meta_id: &str) -> anyhow::Result<bool> {
-        let removed = self.rules_for_title(meta_id);
-        if removed.is_empty() {
-            return Ok(false);
+    /// Takes what an automatic lookup of `files` came to, in place of the
+    /// user's own choice. Files it couldn't look up are left unmatched if the
+    /// user had chosen for them, and as they were if not. Nothing changes unless
+    /// the choices are gone from the disk first.
+    pub fn use_automatic_match(
+        &mut self,
+        files: &HashSet<PathBuf>,
+        found: &Library,
+    ) -> anyhow::Result<()> {
+        let mine = |file: &LocalFile| files.contains(&file.path);
+        let known = &self.library.rules;
+        let covers = |rule: &&MatchRule| {
+            let mut of_mine = self.library.files.iter().filter(|file| mine(file));
+            of_mine.any(|file| rule.applies_to(file))
+        };
+        let removed: Vec<MatchRule> = known.iter().filter(covers).cloned().collect();
+        let mut rules: Vec<MatchRule> = known
+            .iter()
+            .filter(|rule| !removed.contains(rule))
+            .cloned()
+            .collect();
+        // What they say about files that aren't meant to change still holds.
+        let others = self.library.files.iter().filter(|file| !mine(file));
+        rules.extend(others.filter_map(|file| {
+            let decided = rule_for(file, known).filter(|rule| removed.contains(rule))?;
+            Some(MatchRule {
+                folder: file.path.clone(),
+                part: true,
+                ..decided.clone()
+            })
+        }));
+        if !removed.is_empty() {
+            save_match_rules(&rules)?;
         }
-        let mut rules = self.library.rules.clone();
-        rules.retain(|rule| !removed.contains(rule));
-        save_match_rules(&rules)?;
-        let governed = |file: &LocalFile| removed.iter().any(|rule| rule.applies_to(file));
-        let before = self.progress_snapshot(governed);
+        let before = self.progress_snapshot(mine);
         self.library.rules = rules;
-        self.library.forget_misses(governed);
-        for file in self.library.files.iter_mut().filter(|file| governed(file)) {
-            file.matched = None;
+        self.library.forget_misses(mine);
+        for file in self.library.files.iter_mut().filter(|file| mine(file)) {
+            if file.place.by_hand || removed.iter().any(|rule| rule.applies_to(file)) {
+                file.matched = None;
+                file.place = Place::default();
+            }
         }
-        self.finish_match_rule_change(before);
-        Ok(true)
+        self.library.take_matches(found);
+        self.finish_match_change(before);
+        Ok(())
     }
 
-    /// The rules that cover this computer's files of a title.
-    pub fn rules_for_title(&self, meta_id: &str) -> Vec<MatchRule> {
-        let files: Vec<&LocalFile> = self
-            .library
-            .files
-            .iter()
-            .filter(|file| file.meta_id() == meta_id)
-            .collect();
-        let covers = |rule: &&MatchRule| files.iter().any(|file| rule.applies_to(file));
-        self.library.rules.iter().filter(covers).cloned().collect()
+    /// The rules that cover any of these files.
+    pub fn rules_for(&self, files: &HashSet<PathBuf>) -> Vec<MatchRule> {
+        let covered = |rule: &&MatchRule| {
+            let mut library = self.library.files.iter();
+            library.any(|file| files.contains(&file.path) && rule.applies_to(file))
+        };
+        self.library.rules.iter().filter(covered).cloned().collect()
+    }
+
+    /// Finds the episodes of a show's files in its catalog, `meta`, where they're
+    /// numbered another way: on from the season before, or from the first.
+    pub fn line_up(&mut self, meta: &Meta) {
+        if meta.kind != "series" || meta.videos.is_empty() {
+            return;
+        }
+        let of_show = |file: &LocalFile| file.matched.as_ref().is_some_and(|m| m.id == meta.id);
+        let before = self.progress_snapshot(of_show);
+        if before.is_empty() {
+            return;
+        }
+        let catalog = Catalog::new(meta);
+        let files = self.library.files.iter_mut().filter(|file| of_show(file));
+        let changed = files.fold(false, |changed, file| file.line_up(&catalog) | changed);
+        if changed {
+            self.finish_match_change(before);
+        }
     }
 
     /// Match candidates for a manual fix. They are suggestions only; nothing
@@ -117,7 +172,7 @@ impl Core {
         async move { crate::library::suggest_matches(&client, &query, kind.as_deref()).await }
     }
 
-    /// Old video ids for files a rule change touches, keyed by their index in
+    /// Old video ids for files a change touches, keyed by their index in
     /// the immutable file list.
     fn progress_snapshot(&self, affected: impl Fn(&LocalFile) -> bool) -> HashMap<usize, String> {
         self.library
@@ -129,8 +184,13 @@ impl Core {
             .collect()
     }
 
-    fn finish_match_rule_change(&mut self, before: HashMap<usize, String>) {
+    fn finish_match_change(&mut self, before: HashMap<usize, String>) {
         crate::library::apply_rules(&mut self.library.files, &self.library.rules);
+        if self.scanning {
+            let files = &self.library.files;
+            self.decided
+                .extend(before.keys().map(|&index| files[index].path.clone()));
+        }
         let still_used: HashSet<String> = self
             .library
             .files
@@ -154,8 +214,13 @@ impl Core {
 }
 
 fn save_match_rules(rules: &[MatchRule]) -> anyhow::Result<()> {
+    if let Some(rule) = rules.iter().find(|rule| rule.folder.to_str().is_none()) {
+        bail!(
+            "“{}” has characters that can't be saved. Rename it, then try again.",
+            rule.folder.display()
+        );
+    }
     store::save(MATCHES_FILE, &rules)
-        .map_err(|err| anyhow!("Couldn't save library match rules: {err:#}"))
 }
 
 /// The folder all of `files` are in, above any that only name a season.
@@ -175,10 +240,7 @@ fn show_folder(files: &[&LocalFile]) -> Option<PathBuf> {
 fn play_item(file: &LocalFile) -> PlayItem {
     PlayItem {
         meta_id: file.meta_id(),
-        kind: file
-            .matched
-            .as_ref()
-            .map_or_else(|| file.parsed.kind().to_string(), |m| m.kind.clone()),
+        kind: file.kind().to_string(),
         name: file
             .matched
             .as_ref()
@@ -190,132 +252,4 @@ fn play_item(file: &LocalFile) -> PlayItem {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::library::{Library, Quality};
-
-    fn file(path: &str) -> LocalFile {
-        let name = Path::new(path).file_stem().unwrap().to_str().unwrap();
-        let parsed = crate::library::parse_name(name);
-        LocalFile {
-            path: path.into(),
-            size: 1,
-            modified: 0,
-            quality: Quality::default(),
-            cluster: format!("series:{}", parsed.title.to_lowercase()),
-            parsed,
-            matched: None,
-            remote: None,
-        }
-    }
-
-    fn core(paths: &[&str]) -> Core {
-        let mut core = Core::empty();
-        core.library = Library {
-            files: paths.iter().map(|path| file(path)).collect(),
-            ..Default::default()
-        };
-        core
-    }
-
-    fn right() -> Match {
-        Match {
-            id: "tt2".into(),
-            kind: "series".into(),
-            name: "The Right Spinoff".into(),
-            poster: None,
-            background: None,
-            year: None,
-        }
-    }
-
-    fn folders(rules: &[MatchRule]) -> Vec<&str> {
-        let mut folders: Vec<_> = rules.iter().map(|r| r.folder.to_str().unwrap()).collect();
-        folders.sort_unstable();
-        folders
-    }
-
-    #[test]
-    fn manual_rules_apply_move_progress_and_clear() {
-        let mut core = core(&["/tv/Wrong/Spinoff - 01.mkv"]);
-        let old = play_item(&core.library.files[0]);
-        assert!(old.video_id.starts_with("local:"));
-        core.watch.record(&old, 120.0, 1000.0);
-
-        let rules = core.new_match_rules(&old.meta_id, Some(&right()));
-        assert_eq!(folders(&rules), ["/tv/Wrong"]);
-        core.apply_match_rules(rules).unwrap();
-        assert_eq!(core.library.files[0].meta_id(), "tt2");
-        assert!(core.watch.get("tt2:1:1").is_some());
-        assert!(core.watch.get(&old.video_id).is_none());
-        assert_eq!(core.rules_for_title("tt2").len(), 1);
-
-        assert!(core.clear_match_rules("tt2").unwrap());
-        assert!(core.library.files[0].matched.is_none());
-        assert!(core.watch.get("tt2:1:1").is_none());
-        assert!(core.watch.get(&old.video_id).is_some());
-        assert!(core.library.rules.is_empty());
-        assert!(!core.clear_match_rules("tt2").unwrap());
-    }
-
-    #[test]
-    fn a_rule_covers_the_show_and_no_other_title() {
-        // Both seasons, so a third one too.
-        let shows = core(&[
-            "/tv/Show/Season 1/Show S01E01.mkv",
-            "/tv/Show/Season 2/Show S02E01.mkv",
-            "/tv/Other/Other S01E01.mkv",
-        ]);
-        let rules = shows.new_match_rules("local:series:show", None);
-        assert_eq!(folders(&rules), ["/tv/Show"]);
-        let one = core(&["/tv/Show/Season 1/Show S01E01.mkv"]);
-        let rules = one.new_match_rules("local:series:show", None);
-        assert_eq!(folders(&rules), ["/tv/Show"]);
-
-        // Two shows of one name, one of them in two places.
-        let mut same = core(&[
-            "/tv/A/Who S01E01.mkv",
-            "/tv/B/Who S02E01.mkv",
-            "/tv/C/Who S01E01.mkv",
-            "/tv/B/Who S05E01.mkv",
-        ]);
-        for later in [2, 3] {
-            same.library.files[later].cluster = "series:who:2005".into();
-        }
-        let rules = same.new_match_rules("local:series:who", Some(&right()));
-        assert_eq!(folders(&rules), ["/tv/A", "/tv/B/Who S02E01.mkv"]);
-        same.apply_match_rules(rules).unwrap();
-        let ids: Vec<_> = same.library.files.iter().map(LocalFile::meta_id).collect();
-        let later = "local:series:who:2005";
-        assert_eq!(ids, ["tt2", "tt2", later, later]);
-    }
-
-    /// A path that isn't UTF-8 can't be written to `matches.json`.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn rules_that_cant_be_saved_change_nothing() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let mut core = core(&["/tv/Spinoff - 01.mkv"]);
-        let old = play_item(&core.library.files[0]);
-        core.watch.record(&old, 120.0, 1000.0);
-        let unsaveable = MatchRule::new(
-            std::ffi::OsStr::from_bytes(b"/tv/\xff").into(),
-            "Spinoff",
-            Some(right()),
-        );
-        let mut rules = core.new_match_rules(&old.meta_id, Some(&right()));
-        rules.push(unsaveable.clone());
-        assert!(core.apply_match_rules(rules).is_err());
-        assert!(core.library.rules.is_empty());
-        assert!(core.library.files[0].matched.is_none());
-        assert!(core.watch.get(&old.video_id).is_some());
-
-        // The same for taking one away while another can't be written.
-        let rule = MatchRule::new("/tv".into(), "Spinoff", Some(right()));
-        core.library.rules = vec![rule, unsaveable];
-        core.library.files[0].matched = Some(right());
-        assert!(core.clear_match_rules("tt2").is_err());
-        assert_eq!(core.library.rules.len(), 2);
-        assert_eq!(core.library.files[0].meta_id(), "tt2");
-    }
-}
+mod tests;

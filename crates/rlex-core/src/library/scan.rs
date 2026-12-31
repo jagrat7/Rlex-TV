@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use super::context::{context, folder_has_release_evidence, own_base_title};
+use super::context::folder_has_release_evidence;
+use super::describe::{Description, Evidence, describe};
 use super::matching::{is_in_full, names_more_than, normalize, triage};
-use super::parse::{parse_in_folder, split_name};
-use super::quality::quality_of_path_in;
-use super::{Library, LocalFile, MATCHER_VERSION, is_video};
+use super::numbering::Place;
+use super::parse::{name_of, split_name};
+use super::{Library, LocalFile, MATCHER_VERSION, Quality, is_video};
 
 /// Files named like a sample and smaller than this are skipped.
 const SAMPLE_MAX_BYTES: u64 = 300 * 1024 * 1024;
@@ -30,8 +31,113 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
         .iter()
         .map(|f| (f.path.as_path(), f))
         .collect();
+    let found = find(folders);
+    let mut evidence = Evidence::from_names(found.iter().map(|f| f.path.as_path()));
+    let read = |evidence: &Evidence| -> Vec<Description> {
+        found
+            .iter()
+            .map(|file| describe(&file.path, &file.root, evidence))
+            .collect()
+    };
+    evidence.set_mixed(folders.iter().cloned().collect());
+    let first = read(&evidence);
+
+    // A collection subfolder can contain several unrelated anime releases.
+    // Trust its alias only when their base names agree across arcs.
+    let mut bases: HashMap<&Path, &str> = HashMap::new();
+    // A library folder may hold unrelated shows, even if it has a custom name.
+    let mut mixed: HashSet<PathBuf> = folders.iter().cloned().collect();
+    for (file, is) in found.iter().zip(&first) {
+        let (Some(folder), Some(_), None) =
+            (file.path.parent(), is.parsed.episode, is.parsed.season)
+        else {
+            continue;
+        };
+        if *bases.entry(folder).or_insert(&is.own_base) != is.own_base {
+            mixed.insert(folder.to_path_buf());
+        }
+    }
+    evidence.set_mixed(mixed);
+    let described = read(&evidence);
+
+    // A release folder is a title hint only when the files in it broadly agree
+    // on their own base title. One spin-off among another show's episodes must
+    // not inherit the folder's match through the hint.
+    let mut bases: HashMap<&Path, HashSet<&str>> = HashMap::new();
+    for is in described.iter().filter(|is| !is.own_base.is_empty()) {
+        if let Some(folder) = &is.context.folder {
+            bases.entry(folder).or_default().insert(&is.own_base);
+        }
+    }
+    let hints: Vec<Option<String>> = described
+        .iter()
+        .map(|is| {
+            let folder = is.context.folder.as_deref()?;
+            let agreed = bases.get(folder).is_none_or(|titles| titles.len() == 1);
+            folder_hint(is).filter(|_| agreed)
+        })
+        .collect();
+
+    let mut files: Vec<LocalFile> = found
+        .iter()
+        .zip(described)
+        .zip(hints)
+        .map(|((file, is), folder_hint)| {
+            let mut parsed = is.parsed;
+            if let Some(show) = &is.context.show
+                && (normalize(&parsed.title).is_empty() || is_in_full(&show.title, &parsed.title))
+            {
+                parsed.year = parsed.year.or(show.year);
+            }
+            parsed.folder_hint = folder_hint;
+            let before = known
+                .get(file.path.as_path())
+                .filter(|f| f.size == file.size)
+                .filter(|f| f.matched.as_ref().is_some_and(|m| m.kind == parsed.kind()));
+            LocalFile {
+                size: file.size,
+                modified: file.modified,
+                quality: file.quality.clone().or(is.context.quality),
+                cluster: String::new(),
+                matched: before.and_then(|f| f.matched.clone()),
+                place: Place {
+                    whole_name: before.and_then(|f| f.place.whole_name),
+                    ..Default::default()
+                },
+                remote: None,
+                path: file.path.clone(),
+                parsed,
+            }
+        })
+        .collect();
+    triage(&mut files);
+    super::apply_rules(&mut files, &previous.rules);
+    files
+}
+
+/// The show folder's title, when it can vouch for the files in it.
+fn folder_hint(is: &Description) -> Option<String> {
+    let show = is.context.show.as_ref()?;
+    let name = name_of(is.context.folder.as_deref());
+    let (_, quality) = split_name(&name);
+    (!show.title.is_empty()
+        && !names_more_than(is.parsed.own_name(), &show.title)
+        && folder_has_release_evidence(&name, show, &quality))
+    .then(|| show.title.clone())
+}
+
+struct Found {
+    path: PathBuf,
+    /// The library folder it's under.
+    root: PathBuf,
+    size: u64,
+    modified: u64,
+    /// As its own name gives it.
+    quality: Quality,
+}
+
+fn find(folders: &[PathBuf]) -> Vec<Found> {
     let mut files = Vec::new();
-    let mut show_folders = Vec::new();
     let mut seen = HashSet::new();
     for folder in folders {
         let walker = walkdir::WalkDir::new(folder)
@@ -59,119 +165,22 @@ pub fn scan(folders: &[PathBuf], previous: &Library) -> Vec<LocalFile> {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
-            // The scan root may hold unrelated shows, even if it has a custom name.
-            let mut parsed = parse_in_folder(
-                path,
-                !folders.iter().any(|root| path.parent() == Some(root)),
-            );
-            let context = context(path, folder);
-            parsed.season = parsed.season.or(context.season);
-            if context.extras && parsed.extra.is_none() && parsed.episode.is_none() {
-                let stem = path
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                parsed.extra = Some(stem);
-                let series = context.series_hint
-                    || context.season.is_some()
-                    || context
-                        .show
-                        .as_ref()
-                        .is_some_and(|show| show.season.is_some())
-                    || !context.movie_hint;
-                if series {
-                    parsed.season = Some(0);
-                }
-            }
-            if let Some(show) = &context.show {
-                if normalize(&parsed.title).is_empty() || is_in_full(&show.title, &parsed.title) {
-                    parsed.year = parsed.year.or(show.year);
-                }
-                let folder_name = context
-                    .folder
-                    .as_deref()
-                    .and_then(Path::file_name)
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let (_, show_quality) = split_name(&folder_name);
-                if !show.title.is_empty()
-                    && !names_more_than(parsed.own_name(), &show.title)
-                    && folder_has_release_evidence(&folder_name, show, &show_quality)
-                {
-                    parsed.folder_hint = Some(show.title.clone());
-                }
-            }
-            let matched = known
-                .get(path)
-                .filter(|f| f.size == size)
-                .and_then(|f| f.matched.clone())
-                .filter(|m| m.kind == parsed.kind());
-            show_folders.push(context.folder.clone());
-            files.push(LocalFile {
+            // Of library folders inside one another, the outer one: the inner
+            // one's name says something too.
+            let root = folders
+                .iter()
+                .filter(|root| path.starts_with(root))
+                .min_by_key(|root| root.components().count())
+                .unwrap_or(folder);
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            files.push(Found {
                 path: path.to_path_buf(),
+                root: root.clone(),
                 size,
                 modified,
-                parsed,
-                quality: quality_of_path_in(path, folder),
-                cluster: String::new(),
-                matched,
-                remote: None,
+                quality: split_name(&stem).1,
             });
         }
-    }
-    // A release folder is a title hint only when the files in it broadly agree
-    // on their own base title. One spin-off among another show's episodes must
-    // not inherit the folder's match through the hint.
-    let mut bases: HashMap<PathBuf, HashSet<String>> = HashMap::new();
-    for (file, show_folder) in files.iter().zip(&show_folders) {
-        if file.parsed.folder_hint.is_none() {
-            continue;
-        }
-        let Some(folder) = show_folder else { continue };
-        let base = own_base_title(&file.path);
-        if !base.is_empty() {
-            bases.entry(folder.clone()).or_default().insert(base);
-        }
-    }
-    let disagreed: HashSet<PathBuf> = bases
-        .into_iter()
-        .filter(|(_, titles)| titles.len() > 1)
-        .map(|(folder, _)| folder)
-        .collect();
-    for (file, show_folder) in files.iter_mut().zip(&show_folders) {
-        if show_folder
-            .as_ref()
-            .is_some_and(|folder| disagreed.contains(folder))
-        {
-            file.parsed.folder_hint = None;
-        }
-    }
-
-    // A collection subfolder can contain several unrelated anime releases.
-    // Trust its alias only when their base names agree across arcs.
-    let mut bases = HashMap::new();
-    let mut mixed = HashSet::new();
-    for file in &files {
-        if file.parsed.season.is_some() || file.parsed.episode.is_none() {
-            continue;
-        }
-        let name = file.parsed.alt_title.as_ref().unwrap_or(&file.parsed.title);
-        let base = normalize(name.split(" - ").next().unwrap_or(name));
-        let folder = file.path.parent().map(Path::to_path_buf);
-        if bases.entry(folder.clone()).or_insert_with(|| base.clone()) != &base {
-            mixed.insert(folder);
-        }
-    }
-    for file in &mut files {
-        if file.parsed.alt_title.is_some()
-            && mixed.contains(&file.path.parent().map(Path::to_path_buf))
-        {
-            file.parsed = parse_in_folder(&file.path, false);
-        }
-    }
-    triage(&mut files);
-    if !previous.rules.is_empty() {
-        super::apply_rules(&mut files, &previous.rules);
     }
     files
 }

@@ -115,7 +115,7 @@ async fn realistic_anime_aliases_resolve_to_the_right_imdb_ids() {
 
     for (own, _, imdb, _) in cases {
         match resolve(&fixture, &lookup(own)).await {
-            Resolution::Matched(found) => assert_eq!(found.id, imdb, "{own}"),
+            Resolution::Matched(found, _) => assert_eq!(found.id, imdb, "{own}"),
             _ => panic!("{own} did not resolve"),
         }
     }
@@ -147,7 +147,7 @@ async fn in_the_slime_folder(fixture: &Fixture, own: &str) -> Option<String> {
         ..lookup(own)
     };
     match resolve(fixture, &lookup).await {
-        Resolution::Matched(found) => Some(found.id),
+        Resolution::Matched(found, _) => Some(found.id),
         Resolution::Miss => None,
         Resolution::Failed => panic!("nothing failed"),
     }
@@ -251,7 +251,7 @@ async fn a_long_running_shows_episode_number_tells_it_from_its_remake() {
     ));
     one_piece.absolute = Some(1122);
     match resolve(&fixture, &one_piece).await {
-        Resolution::Matched(found) => assert_eq!(found.id, "tt0388629"),
+        Resolution::Matched(found, _) => assert_eq!(found.id, "tt0388629"),
         _ => panic!("the original has that many episodes"),
     }
 }
@@ -299,7 +299,7 @@ async fn matches_conservatively() {
             ..lookup(name)
         };
         let found = match resolve(&fixture, &wanted).await {
-            Resolution::Matched(found) => Some(found.id),
+            Resolution::Matched(found, _) => Some(found.id),
             Resolution::Miss => None,
             Resolution::Failed => panic!("nothing failed"),
         };
@@ -327,7 +327,7 @@ async fn exactly_one_before_colon_match_is_accepted() {
         vec![meta("tt9335498", "Demon Slayer: Kimetsu no Yaiba", "2019")],
     );
     match resolve(&fixture, &lookup("Demon Slayer")).await {
-        Resolution::Matched(found) => assert_eq!(found.id, "tt9335498"),
+        Resolution::Matched(found, _) => assert_eq!(found.id, "tt9335498"),
         _ => panic!("one before-colon match did not resolve"),
     }
 }

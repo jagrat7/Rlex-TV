@@ -79,6 +79,7 @@ fn file(path: &str, cluster: &str) -> LocalFile {
         quality: Default::default(),
         cluster: cluster.into(),
         matched: None,
+        place: Default::default(),
         remote: None,
     }
 }
@@ -298,7 +299,7 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     press(&mut rt, "Keep unmatched");
     assert!(rt.state.core.library.files[0].matched.is_none());
     assert_eq!(rt.state.nav.details[0].target.id, "local:movie:homevideo");
-    let rules = rt.state.core.rules_for_title("local:movie:homevideo");
+    let rules = &rt.state.core.library.rules;
     assert!(rules.len() == 1 && rules[0].to.is_none());
 
     // The dialog says so, and an automatic match takes the choice back.
@@ -392,4 +393,151 @@ fn files_on_other_computers_alone_have_no_match_button() {
     });
     settle(&mut rt);
     assert!(has(&rt, "local") && !has(&rt, "match"));
+}
+
+fn matched_with(id: &str) -> Option<Match> {
+    Some(Match {
+        id: id.into(),
+        kind: "series".into(),
+        name: "Show".into(),
+        year: None,
+        poster: None,
+        background: None,
+    })
+}
+
+/// Offers one title in the open dialog, and a show's seasons.
+fn offer(rt: &mut Runtime<App>, found: Match, seasons: Option<Meta>) {
+    rt.update(|s, _| {
+        let d = s.nav.details.last_mut().unwrap();
+        let MatchDialog::Open(search) = &mut d.match_dialog else {
+            panic!("the dialog is open");
+        };
+        search.seasons = seasons.map(|meta| (found.clone(), Load::Ready(Box::new(meta))));
+        search.found = Load::Ready(vec![MatchSuggestion {
+            matched: found,
+            reason: None,
+        }]);
+    });
+    settle(rt);
+}
+
+fn sheet(rt: &Runtime<App>) -> &str {
+    &rt.state.nav.details.last().unwrap().target.id
+}
+
+/// v0.0.16 refused, however long the scan took.
+#[test]
+fn a_match_chosen_during_a_scan_is_made_and_stays() {
+    let mut rt = library_sheet(vec![file("/films/Home Video.mkv", "movie:homevideo")]);
+    let (_, scanned) = rt.state.core.begin_scan(false).unwrap();
+    press(&mut rt, "match");
+    offer(&mut rt, home_video(), None);
+    press(&mut rt, "match-tt7");
+    assert_eq!(sheet(&rt), "tt7");
+    rt.update(|s, _| s.take_library(scanned));
+    assert_eq!(rt.state.core.library.files[0].meta_id(), "tt7");
+}
+
+/// The sheet's title is gone once the scan has matched its files, and the
+/// dialog over it still matches them.
+#[test]
+fn a_sheet_and_its_dialog_follow_their_files_through_a_scan() {
+    let scanned = |id: &str| {
+        let mut found = file("/tv/Trip/Trip - 01.mkv", "series:trip");
+        found.matched = matched_with(id);
+        Library {
+            files: vec![found],
+            ..Library::default()
+        }
+    };
+    let unmatched = || vec![file("/tv/Trip/Trip - 01.mkv", "series:trip")];
+    let mut rt = library_sheet(unmatched());
+    rt.update(|s, _| s.take_library(scanned("tt1")));
+    assert_eq!(sheet(&rt), "tt1");
+
+    // Left alone with the dialog up.
+    let mut rt = library_sheet(unmatched());
+    press(&mut rt, "match");
+    rt.update(|s, _| s.take_library(scanned("tt1")));
+    settle(&mut rt);
+    assert!(has(&rt, "match-dialog"));
+    offer(&mut rt, matched_with("tt9").unwrap(), None);
+    press(&mut rt, "match-tt9");
+    assert_eq!(sheet(&rt), "tt9");
+
+    // Closed without choosing, the sheet catches up.
+    let mut rt = library_sheet(unmatched());
+    press(&mut rt, "match");
+    rt.update(|s, _| s.take_library(scanned("tt1")));
+    settle(&mut rt);
+    press(&mut rt, "Cancel");
+    assert_eq!(sheet(&rt), "tt1");
+}
+
+#[test]
+fn one_file_moves_to_the_season_chosen_for_it() {
+    let mut rt = library_sheet(vec![
+        file("/tv/Trip/Trip - 01.mkv", "series:trip"),
+        file("/tv/Trip/Stray - 14.mkv", "series:trip"),
+    ]);
+    // Episodes in order, so the stray is the last.
+    let last = rt
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("move"))
+        .unwrap();
+    let [x, y, w, h] = last.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(&mut rt);
+    assert!(says(&rt, "Applies to 1 file"));
+    offer(&mut rt, matched_with("tt1").unwrap(), Some(show(2, 12)));
+    press(&mut rt, "to-season-2");
+    let ids: Vec<_> = rt
+        .state
+        .core
+        .library
+        .files
+        .iter()
+        .map(LocalFile::video_id)
+        .collect();
+    // Counted from the show's first episode, 14 is season two's second.
+    assert_eq!(ids, ["local:series:trip:1:1", "tt1:2:2"]);
+    assert_eq!(sheet(&rt), "tt1");
+    assert!(says(&rt, "Matched 1 file with Show, season 2"));
+}
+
+/// There was only the error, and no way back to choose another title.
+#[test]
+fn a_title_that_wont_load_still_shows_its_files_and_fix_match() {
+    let mut stray = file("/tv/Trip/Trip - 01.mkv", "series:trip");
+    stray.matched = matched_with("tt404");
+    let mut rt = library_sheet(vec![stray]);
+    rt.update(|s, _| s.nav.details[0].info = Info::Failed("no metadata for tt404".into()));
+    settle(&mut rt);
+    assert!(says(&rt, "Couldn't load details"));
+    assert!(says(&rt, "Trip - 01.mkv"));
+    press(&mut rt, "match");
+    assert!(has(&rt, "match-dialog"));
+}
+
+#[test]
+fn the_sheet_opens_on_the_files_that_were_matched() {
+    let opened_with = |name: &str| {
+        let mut rt = library_sheet(vec![file(name, "series:trip")]);
+        press(&mut rt, "match");
+        offer(&mut rt, matched_with("tt1").unwrap(), None);
+        press(&mut rt, "match-tt1");
+        rt.update(|s, tx| {
+            let id = s.nav.details[0].id;
+            s.meta_loaded(id, show(2, 12), tx);
+        });
+        settle(&mut rt);
+        let season = rt.state.nav.details[0].season;
+        (season, has(&rt, "local"))
+    };
+    assert_eq!(opened_with("/tv/Trip - 99.mkv"), (Some(1), true));
+    // Season two's first.
+    assert_eq!(opened_with("/tv/Trip - 13.mkv"), (Some(2), false));
 }

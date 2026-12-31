@@ -9,6 +9,7 @@ and posters, and shows one card per title, however many files it has.
 - `library-match` gives a recognised title its poster, year and details.
 - `library-unmatched` still shows a title nothing online matches, with its files.
 - `library-fix-match` finds a title by hand, keeps files unmatched, or goes back to automatic.
+- `library-move` moves a season, one name's files or a single file to another title, or to a season.
 - `library-copies` lists copies of one video as sources, best first.
 - `library-remove` drops a folder's titles when the folder is removed.
 - `library-empty` invites a new user to add a folder.
@@ -34,6 +35,13 @@ Preconditions: the baseline. `library-add` and `library-empty` need `$R up --emp
   `$R type "Kimetsu no Yaiba"`, `$R key Return`. *Demon Slayer: Kimetsu no Yaiba* comes with
   `Also known as "Kimetsu no Yaiba" (TVmaze)`. Press it: the sheet becomes that show, and
   `$R data matches.json` has the folder. It's still so after `$R restart`.
+- **Pick a season.** In the same dialog a series has `Season…`, which lists the show's own seasons.
+  Pressing one puts the files there: the sheet opens on it, they say `On disk`, and `matches.json`
+  has a `season`. Files numbered from the show's first episode (`- 25`) find their episode.
+- **Move some of the files.** `$R click "On disk" --role "page tab"`, then `Move` on a file. The
+  dialog starts on `This file`, with `All files` and any other seasons and names beside it. The
+  others stay where they were.
+- **While a scan runs.** All of this works during `Scanning…`, and holds once it's done.
 - **Undo it.** `$R click "On disk" --role "page tab"`, `$R click "Fix match"`. The dialog says what you
   chose. `$R click "Use automatic match"`, `$R wait "Zorbl Quux"`, and `matches.json` is empty.
 - **Remove a folder.** `$R click Close`, `$R click Settings`, `$R click "Remove this folder"`,
@@ -56,4 +64,7 @@ Preconditions: the baseline. `library-add` and `library-empty` need `$R up --emp
   on screen, but not in `settings.json`.
 - Files that are hard links of one another count once. Copy a file to make a second copy.
 - `up` waits for the scan. After `Rescan`, wait for `Scanning…` to go: `$R wait "Scanning" --gone`.
+- The tree can lag behind a sheet that's still sliding in, so a first `click "Find match"` may miss.
+  Click it again if the dialog isn't there.
 - Without the network nothing matches, and Inception looks like an unmatched title.
+- What counts as an episode is in `crates/rlex-core/src/library/describe/tests.rs`, folder by folder.
