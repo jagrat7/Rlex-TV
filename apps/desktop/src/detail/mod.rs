@@ -12,6 +12,8 @@ pub mod sources;
 mod tests;
 
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use rune::{Color, Cx, El, SurfaceFit, Transition, Tx, col, el, row, text};
@@ -60,6 +62,9 @@ pub struct Detail {
     /// An episode to fold out as soon as the metadata arrives.
     pub preselect: Option<String>,
     pub scrolled: Rc<Cell<f32>>,
+    /// An unmatched title's files, to know it by when a scan names it anew, or
+    /// those just matched by hand, to open on them.
+    pub files: HashSet<PathBuf>,
 }
 
 /// Where the title's metadata stands. Local-only titles never load any.
@@ -123,8 +128,17 @@ impl App {
                 },
             );
         }
+        let files = match local {
+            true => {
+                let files = self.core.library.files.iter();
+                let mine = files.filter(|f| f.meta_id() == target.id);
+                mine.map(|f| f.path.clone()).collect()
+            }
+            false => HashSet::new(),
+        };
         self.nav.details.push(Detail {
             id,
+            files,
             info: if local { Info::Local } else { Info::Loading },
             target,
             season: None,
@@ -155,6 +169,7 @@ impl App {
             return;
         }
         let series = meta.kind == "series";
+        self.core.line_up(&meta);
         // A series opens on the season you're watching, else its first.
         let relevant = series
             .then(|| latest_relevant(&meta, &self.core.watch))
@@ -181,13 +196,19 @@ impl App {
         d.target.poster = meta.poster.clone();
         d.season = season;
         d.info = Info::Ready(Box::new(meta));
-        if active && let Some(video_id) = relevant_id {
+        // Just matched by hand, it's on those files instead.
+        if active
+            && d.files.is_empty()
+            && let Some(video_id) = relevant_id
+        {
             // Reveal the actual keyed row after async layout. This follows
             // the selected season and any expanded sources row regardless
             // of measured heights.
             tx.scroll_into_view(format!("ep-{video_id}"));
         }
-        if let Some(video_id) = d.preselect.take() {
+        let preselect = d.preselect.take();
+        self.open_on_files(id);
+        if let Some(video_id) = preselect {
             self.select_episode(id, video_id);
         }
     }
@@ -632,7 +653,18 @@ fn body(s: &App, d: &Detail, width: f32, scale: f32) -> El {
             .child(skeleton(None, 14.0))
             .child(skeleton(None, 14.0))
             .child(skeleton(Some(420.0), 14.0)),
-        Info::Failed(err) => error_text(format!("Couldn't load details: {err}")),
+        Info::Failed(err) => {
+            let failed = error_text(format!("Couldn't load details: {err}"));
+            // The files still play, and the title may be the wrong one.
+            match s.core.library_title(&d.target.id) {
+                Some(_) => col()
+                    .w_full()
+                    .pt(12.0)
+                    .child(failed)
+                    .child(crate::app::sources::local_body(s, d)),
+                None => failed,
+            }
+        }
         Info::Local => crate::app::sources::local_body(s, d),
         Info::Ready(meta) if meta.kind == "series" => {
             crate::app::sources::episodes(s, d, meta, width, scale)

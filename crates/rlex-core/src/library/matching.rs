@@ -2,10 +2,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use crate::addons::{self, CINEMETA_URL, Meta};
 
-use super::{Library, LocalFile, Match};
+use super::rules::rule_for;
+use super::{Library, LocalFile, Match, Place};
 
 /// Groups files that are the same title by name, across folders and naming
 /// styles, so each group is looked up once and listed as one title.
@@ -14,7 +16,7 @@ use super::{Library, LocalFile, Match};
 /// they disagree by more than one (Doctor Who 1963 and 2005); a file that
 /// names no year joins its title's largest group.
 pub fn triage(files: &mut [LocalFile]) {
-    let mut groups: HashMap<(&'static str, String), Vec<usize>> = HashMap::new();
+    let mut groups = Groups::new();
     for (i, file) in files.iter_mut().enumerate() {
         let title = normalize(&file.parsed.title);
         if title.is_empty() {
@@ -28,7 +30,7 @@ pub fn triage(files: &mut [LocalFile]) {
             .push(i);
     }
 
-    for ((kind, title), members) in groups {
+    for ((kind, title), members) in join_aliases(files, groups) {
         let mut years: Vec<u16> = members
             .iter()
             .filter_map(|&i| files[i].parsed.year)
@@ -62,6 +64,56 @@ pub fn triage(files: &mut [LocalFile]) {
             };
         }
     }
+}
+
+type Groups = HashMap<(&'static str, String), Vec<usize>>;
+
+/// Adds the group of a show's one name to that of its other. Files called
+/// *Kimetsu no Yaiba* in a folder called *Demon Slayer* say that the ones
+/// elsewhere, in no such folder, are *Demon Slayer* too.
+///
+/// Only when that's the only name in the folder, and the name is in no other
+/// show's: `Watched/` with one episode of each show isn't another name of any.
+fn join_aliases(files: &mut [LocalFile], mut groups: Groups) -> Groups {
+    // Normalized names: those in each show's folder, and the shows each is in.
+    let mut names_in: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut shows_of: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for file in files.iter().filter(|f| f.parsed.kind() == "series") {
+        let Some(own) = &file.parsed.alt_title else {
+            continue;
+        };
+        let own = normalize(own.split(" - ").next().unwrap_or(own));
+        let show = normalize(&file.parsed.title);
+        if own.is_empty() || show.is_empty() || own == show {
+            continue;
+        }
+        let names = names_in.entry(show.clone()).or_default();
+        names.insert(own.clone());
+        let title = file.parsed.title.clone();
+        shows_of
+            .entry(own)
+            .or_default()
+            .entry(show)
+            .or_insert(title);
+    }
+    for (own, shows) in shows_of {
+        // A name that is itself a folder's could make a chain of them.
+        let Some((show, title)) = only(shows.into_iter())
+            .filter(|(show, _)| names_in[show].len() == 1 && !names_in.contains_key(&own))
+        else {
+            continue;
+        };
+        let Some(strays) = groups.remove(&("series", own)) else {
+            continue;
+        };
+        for &i in &strays {
+            let parsed = &mut files[i].parsed;
+            let own = std::mem::replace(&mut parsed.title, title.clone());
+            parsed.alt_title = Some(own);
+        }
+        groups.entry(("series", show)).or_default().extend(strays);
+    }
+    groups
 }
 
 /// The normalized file-derived title a resolution is for. When folder parsing
@@ -113,12 +165,44 @@ impl Library {
             };
             if answer.matched.is_some() {
                 file.matched.clone_from(&answer.matched);
+                file.place.clone_from(&answer.place);
                 self.misses.remove(&key_for(file));
             } else if other.knows_no_match(answer) {
                 file.matched = None;
+                file.place = Place::default();
                 self.misses.insert(key_for(file));
             }
         }
+    }
+
+    /// Takes from `current` what changed since the scan this came from began:
+    /// the manual rules, the matches of the `decided` files, and which episode
+    /// of the catalog a file is.
+    pub(crate) fn keep_decisions(&mut self, current: &Library, decided: &HashSet<PathBuf>) {
+        self.rules.clone_from(&current.rules);
+        let now: HashMap<&Path, &LocalFile> = current
+            .files
+            .iter()
+            .map(|file| (file.path.as_path(), file))
+            .collect();
+        for file in &mut self.files {
+            let Some(now) = now.get(file.path.as_path()) else {
+                continue;
+            };
+            if decided.contains(&file.path) {
+                file.matched.clone_from(&now.matched);
+                file.place.clone_from(&now.place);
+                let key = key_for(file);
+                if current.knows_no_match(now) {
+                    self.misses.insert(key);
+                } else {
+                    self.misses.remove(&key);
+                }
+            } else if file.matched == now.matched && file.parsed == now.parsed {
+                file.place.episode = now.place.episode;
+            }
+        }
+        super::apply_rules(&mut self.files, &self.rules);
     }
 
     /// Lets the next scan look these files up again.
@@ -172,7 +256,8 @@ struct Lookup {
 }
 
 enum Resolution {
-    Matched(Match),
+    /// A title, and [`Place::whole_name`].
+    Matched(Match, Option<bool>),
     Miss,
     Failed,
 }
@@ -217,10 +302,16 @@ impl LookupSource for LiveLookup<'_> {
 pub async fn match_files(client: &addons::Client, library: &mut Library) -> usize {
     library.upgrade_matcher();
     super::apply_rules(&mut library.files, &library.rules);
-    let mut found: HashMap<String, Match> = HashMap::new();
+    let mut found: HashMap<String, (Match, Option<bool>)> = HashMap::new();
     for file in &library.files {
-        if let Some(m) = &file.matched {
-            found.entry(key_for(file)).or_insert_with(|| m.clone());
+        // Files elsewhere take after ones the user matched, but not when those
+        // were picked out from among others of the name.
+        let part = || rule_for(file, &library.rules).is_some_and(|rule| rule.part);
+        if let Some(m) = &file.matched
+            && !part()
+        {
+            let answer = || (m.clone(), file.place.whole_name);
+            found.entry(key_for(file)).or_insert_with(answer);
         }
     }
 
@@ -231,7 +322,7 @@ pub async fn match_files(client: &addons::Client, library: &mut Library) -> usiz
             || found.contains_key(&key)
             || library.misses.contains(&key)
             // Left unmatched on purpose.
-            || super::rules::rule_for(file, &library.rules).is_some()
+            || rule_for(file, &library.rules).is_some()
             || file.cluster.starts_with("file:")
         {
             continue;
@@ -265,8 +356,8 @@ pub async fn match_files(client: &addons::Client, library: &mut Library) -> usiz
     };
     for (key, lookup) in wanted {
         match resolve(&source, &lookup).await {
-            Resolution::Matched(m) => {
-                found.insert(key, m);
+            Resolution::Matched(m, whole_name) => {
+                found.insert(key, (m, whole_name));
             }
             Resolution::Miss => {
                 library.misses.insert(key);
@@ -277,8 +368,9 @@ pub async fn match_files(client: &addons::Client, library: &mut Library) -> usiz
 
     let mut matched = 0;
     for file in library.files.iter_mut().filter(|f| f.matched.is_none()) {
-        if let Some(m) = found.get(&key_for(file)) {
+        if let Some((m, whole_name)) = found.get(&key_for(file)) {
             file.matched = Some(m.clone());
+            file.place.whole_name = *whole_name;
             matched += 1;
         }
     }
@@ -301,9 +393,9 @@ async fn resolve(source: &impl LookupSource, lookup: &Lookup) -> Resolution {
     // asked once everything else has answered: a lookup that failed might have
     // named another title.
     let mut known = None;
-    for name in &lookup.names {
+    for (i, name) in lookup.names.iter().enumerate() {
         match resolve_name(source, lookup, name).await {
-            Named::Match(m) => return Resolution::Matched(m),
+            Named::Match(m) => return Resolution::Matched(m, Some(i == 0)),
             Named::Known(title) => {
                 known = Some(title);
                 break;
@@ -324,7 +416,9 @@ async fn resolve(source: &impl LookupSource, lookup: &Lookup) -> Resolution {
     }
     match source.cinemeta_search(lookup.kind, hint).await {
         Ok(results) => exact_cinemeta_match(&results, hint, lookup)
-            .map_or(Resolution::Miss, |meta| Resolution::Matched(meta.into())),
+            .map_or(Resolution::Miss, |meta| {
+                Resolution::Matched(meta.into(), None)
+            }),
         Err(err) => {
             log::warn!("couldn't look up folder hint “{hint}”: {err:#}");
             Resolution::Failed
@@ -539,7 +633,7 @@ impl From<&Meta> for Match {
 }
 
 /// Lowercase letters and digits only, for comparing titles.
-pub(super) fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)

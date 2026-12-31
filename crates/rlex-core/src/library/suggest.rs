@@ -1,6 +1,9 @@
 //! Manual-match suggestions: candidates only, never applied automatically.
 
 use std::collections::HashSet;
+use std::time::Duration;
+
+use tokio::time::timeout;
 
 use crate::addons::{self, CINEMETA_URL, Meta};
 
@@ -16,6 +19,10 @@ pub struct MatchSuggestion {
 
 /// The most titles offered for one search.
 const MOST: usize = 8;
+
+/// How long the other names get. A library scan asks TVmaze at the same time,
+/// and it only answers so many questions a second.
+const TVMAZE_WAIT: Duration = Duration::from_secs(8);
 
 /// Combines Cinemeta search with TVmaze alternate-title evidence. This only
 /// suggests; applying is always a separate user decision. They take turns,
@@ -36,14 +43,14 @@ pub async fn suggest_matches(
     };
     // TVmaze covers series and often has the romaji name as an AKA. It's
     // extra: Cinemeta's answers stand without it.
-    let (movies, series, akas) = futures::join!(
-        search("movie"),
-        search("series"),
-        tvmaze_suggestions(client, query)
-    );
-    let akas = akas.unwrap_or_else(|err| {
-        log::warn!("match suggestions from TVmaze: {err:#}");
-        Vec::new()
+    let (movies, series, akas) = futures::join!(search("movie"), search("series"), async {
+        let mut akas = Vec::new();
+        match timeout(TVMAZE_WAIT, tvmaze_suggestions(client, query, &mut akas)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => log::warn!("match suggestions from TVmaze: {err:#}"),
+            Err(_) => log::warn!("match suggestions from TVmaze: too slow"),
+        }
+        akas
     });
     let mut failed = None;
     let [movies, series] = [movies, series].map(|found| {
@@ -89,11 +96,11 @@ fn take_turns(lists: [Vec<MatchSuggestion>; 3]) -> Vec<MatchSuggestion> {
 async fn tvmaze_suggestions(
     client: &addons::Client,
     query: &str,
-) -> anyhow::Result<Vec<MatchSuggestion>> {
+    out: &mut Vec<MatchSuggestion>,
+) -> anyhow::Result<()> {
     let tvmaze = crate::tvmaze::shared();
     let shows = tvmaze.search_shows(query).await?;
     let wanted = normalize(query);
-    let mut out = Vec::new();
     let mut ids = HashSet::new();
     for show in shows.iter().filter(|show| ids.insert(show.id)).take(3) {
         let direct = normalize(&show.name) == wanted;
@@ -121,7 +128,7 @@ async fn tvmaze_suggestions(
             reason,
         });
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

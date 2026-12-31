@@ -85,6 +85,9 @@ pub struct Core {
     pub engine: EngineStatus,
     pub scanning: bool,
     pub client: addons::Client,
+    /// Files the user matched since the scan under way began. What it says
+    /// about them is out of date.
+    pub(crate) decided: HashSet<PathBuf>,
     engine_start: Option<EngineStart>,
     ratings: RatingsState,
     pub(crate) episode_ratings: EpisodeRatingsState,
@@ -105,6 +108,7 @@ impl Core {
             engine: EngineStatus::Off,
             scanning: false,
             client: addons::Client::new(),
+            decided: HashSet::new(),
             engine_start: None,
             ratings: RatingsState::new(),
             episode_ratings: EpisodeRatingsState::new(),
@@ -126,6 +130,7 @@ impl Core {
             engine: EngineStatus::Off,
             scanning: false,
             client: addons::Client::new(),
+            decided: HashSet::new(),
             engine_start: None,
             ratings: RatingsState {
                 cache: RatingsCache::default(),
@@ -199,6 +204,7 @@ impl Core {
             return None;
         }
         self.scanning = true;
+        self.decided.clear();
         let mut previous = self.library.clone();
         if retry_unmatched {
             previous.misses.clear();
@@ -216,24 +222,15 @@ impl Core {
         self.library.files_for(meta_id, video_id)
     }
 
-    /// Takes the result of a scan. Other computers' files stay as they are.
+    /// Takes the result of a scan. Other computers' files stay as they are, and
+    /// so does what the user decided while it ran.
     pub fn set_library(&mut self, mut library: Library) {
-        // Those the scan began with may have been changed since.
-        library.rules = self.library.rules.clone();
-        crate::library::apply_rules(&mut library.files, &library.rules);
+        library.keep_decisions(&self.library, &self.decided);
         if library.carry_progress(&self.library, &mut self.watch) {
             self.save_watch();
         }
         let shared = std::mem::take(&mut self.library.shared);
         self.library = Library { shared, ..library };
-    }
-
-    /// Takes `library` in place of the current one only once it's on disk, so
-    /// a failed save changes nothing.
-    pub fn save_and_set_library(&mut self, library: Library) -> anyhow::Result<()> {
-        store::save(Library::FILE, &library)?;
-        self.set_library(library);
-        Ok(())
     }
 
     // Other computers

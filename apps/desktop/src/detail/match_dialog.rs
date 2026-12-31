@@ -1,18 +1,23 @@
 //! Find match and Fix match: pick the title that files on this computer are,
-//! when the scan found none or the wrong one.
+//! and the season they go in, when the scan found none or the wrong one.
 
-use rune::{Color, Cursor, El, Key, SurfaceFit, TextEdit, Transition, col, el, row, text};
-use rune_kit::TextInput;
+mod view;
 
-use crate::app::detail::Detail;
-use crate::app::images::px;
-use crate::app::theme::{float_shadow, t, ty};
-use crate::app::widgets::{Button, Size, Tone, Variant, busy, dotted, error_text, muted, tag};
-use crate::app::{App, DetailTarget, Load, icons};
-use rlex_core::library::{Library, LocalFile, Match, MatchRule, MatchSuggestion, match_files};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 
-/// A result's height, with the gap under it.
-const ROW_H: f32 = 72.0;
+use rune::TextEdit;
+
+use crate::app::{App, DetailTarget, Load};
+pub use view::{button, dialog};
+
+use rlex_core::addons::Meta;
+use rlex_core::library::{
+    Library, LocalFile, Match, MatchRule, MatchSuggestion, Place, match_files,
+};
+
+/// The most groups of files offered; a few rows' worth.
+const MOST_SCOPES: usize = 10;
 
 /// The dialog over a sheet.
 #[derive(Default)]
@@ -29,12 +34,26 @@ pub struct MatchSearch {
     asked: u64,
     /// Whether the automatic match is being looked up.
     pub applying: bool,
+    /// What can be matched on its own. The files are named, not the title they
+    /// were in: a scan can move them to another while the dialog is up.
+    scopes: Vec<Scope>,
+    scope: usize,
+    /// The show whose seasons there are to choose from, once asked for.
+    pub seasons: Option<(Match, Load<Box<Meta>>)>,
+}
+
+/// Some of a title's files, to match together.
+#[derive(Debug, PartialEq)]
+struct Scope {
+    label: String,
+    files: HashSet<PathBuf>,
 }
 
 /// What the files are to be matched with.
 #[derive(Clone, Debug)]
 pub enum MatchChoice {
-    Title(Match),
+    /// A title, and the season of it if that's not what the names say.
+    Title(Match, Option<u32>),
     /// Leave them as their names say, and don't look them up again.
     Unmatched,
     /// Whatever a scan would find.
@@ -60,18 +79,26 @@ impl App {
         }
     }
 
-    /// Opens the dialog, searching for what the file names say.
-    pub fn open_match_dialog(&mut self, id: u64) {
+    /// Opens the dialog for a sheet's files, or first of all for `one` of them,
+    /// searching for what the file names say.
+    pub fn open_match_dialog(&mut self, id: u64, one: Option<&Path>) {
         let Some(d) = self.nav.details.iter().find(|d| d.id == id) else {
             return;
         };
+        let files = self.own_files(&d.target.id);
         // The files' own title: a wrong match's name would only find it again.
-        let name = self
-            .own_files(&d.target.id)
-            .first()
-            .map(|f| f.parsed.title.clone())
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| d.target.name.clone());
+        let name = match one {
+            Some(one) => files.iter().find(|f| f.path == one),
+            None => files.first(),
+        }
+        .map(|f| match one {
+            // Its folder's may be the wrong one.
+            Some(_) => f.parsed.own_name().to_string(),
+            None => f.parsed.title.clone(),
+        })
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| d.target.name.clone());
+        let scopes = scopes(&files, one);
         let mut query = TextEdit::new(name);
         query.focused = true;
         query.set_selection(0, query.text.len());
@@ -81,6 +108,9 @@ impl App {
                 found: Load::Ready(Vec::new()),
                 asked: 0,
                 applying: false,
+                scopes,
+                scope: 0,
+                seasons: None,
             }));
         }
         self.search_match_candidates(id);
@@ -90,6 +120,7 @@ impl App {
         if let Some(d) = self.detail_mut(id) {
             d.match_dialog = MatchDialog::Closed;
         }
+        self.follow_files(id);
     }
 
     /// Looks for titles named what's in the box.
@@ -135,6 +166,23 @@ impl App {
         });
     }
 
+    /// Shows a show's seasons, to put the files in one.
+    fn ask_for_season(&mut self, id: u64, show: Match) {
+        let Some(search) = self.match_search_mut(id) else {
+            return;
+        };
+        search.seasons = Some((show.clone(), Load::Loading));
+        self.bg
+            .run(self.core.meta(&show.kind, &show.id), move |s, meta, _| {
+                if let Some(search) = s.match_search_mut(id)
+                    && let Some((asked, seasons)) = &mut search.seasons
+                    && asked.id == show.id
+                {
+                    *seasons = Load::from_result(meta.map(Box::new));
+                }
+            });
+    }
+
     /// Emptying the box takes the results away with what was in it.
     fn match_query_changed(&mut self, id: u64) {
         if self
@@ -145,48 +193,72 @@ impl App {
         }
     }
 
-    /// Matches this computer's files of the sheet's title as chosen, and
-    /// shows the title they now belong to in its place.
+    /// Matches the dialog's files as chosen, and shows the title they now
+    /// belong to in the sheet's place.
     pub fn apply_local_match(&mut self, id: u64, choice: MatchChoice) {
-        let Some(d) = self.nav.details.iter().find(|d| d.id == id) else {
+        let Some(search) = self.match_search_mut(id) else {
             return;
         };
-        let meta_id = d.target.id.clone();
-        let files: Vec<LocalFile> = self.own_files(&meta_id).into_iter().cloned().collect();
-        if files.is_empty() {
-            return;
-        }
-        if self.core.scanning {
-            // The scan would put back what it started with.
-            self.toast_info("The library is being scanned. Try again when it's done.");
-            return;
-        }
-        let to = match choice {
-            MatchChoice::Title(found) => Some(found),
-            MatchChoice::Unmatched => None,
-            MatchChoice::Automatic => return self.look_up_match(id, files),
+        let files = search.scopes[search.scope].files.clone();
+        let seasons = match &search.seasons {
+            Some((_, Load::Ready(meta))) => Some(meta.clone()),
+            _ => None,
         };
-        let rules = self.core.new_match_rules(&meta_id, to.as_ref());
+        let known = |f: &&LocalFile| files.contains(&f.path);
+        if !self.core.library.files.iter().any(|f| known(&f)) {
+            self.close_match_dialog(id);
+            return self.toast_error("Those files aren't in the library any more.");
+        }
+        let (to, season) = match choice {
+            MatchChoice::Title(found, season) => (Some(found), season),
+            MatchChoice::Unmatched => (None, None),
+            MatchChoice::Automatic => return self.look_up_match(id, &files),
+        };
+        let rules = self.core.new_match_rules(&files, to.as_ref(), season);
         let applied = self.core.apply_match_rules(rules);
+        if let (Ok(()), Some(meta)) = (&applied, seasons) {
+            self.core.line_up(&meta);
+        }
+        let done = applied.is_ok();
         self.matched(id, &files, applied);
+        if let (true, Some(to)) = (done, to) {
+            let season = season.map(|n| match n {
+                0 => ", specials".to_string(),
+                n => format!(", season {n}"),
+            });
+            self.toast_success(format!(
+                "Matched {} with {}{}.",
+                count(files.len()),
+                to.name,
+                season.unwrap_or_default()
+            ));
+        }
     }
 
     /// Asks about the files as a first scan would, leaving out what the user
     /// chose for them.
-    fn look_up_match(&mut self, id: u64, files: Vec<LocalFile>) {
+    fn look_up_match(&mut self, id: u64, files: &HashSet<PathBuf>) {
         let asked = self.next_id();
+        let mut trial = Library {
+            files: self
+                .core
+                .library
+                .files
+                .iter()
+                .filter(|f| files.contains(&f.path))
+                .map(|f| LocalFile {
+                    matched: None,
+                    place: Place::default(),
+                    ..f.clone()
+                })
+                .collect(),
+            ..Library::default()
+        };
         let Some(search) = self.match_search_mut(id) else {
             return;
         };
         search.asked = asked;
         search.applying = true;
-        let mut trial = Library {
-            files: files
-                .into_iter()
-                .map(|f| LocalFile { matched: None, ..f })
-                .collect(),
-            ..Library::default()
-        };
         let client = self.core.client.clone();
         let work = async move {
             match_files(&client, &mut trial).await;
@@ -198,9 +270,6 @@ impl App {
                 return;
             };
             search.applying = false;
-            if s.core.scanning {
-                return s.toast_info("The library is being scanned. Try again when it's done.");
-            }
             s.use_automatic_match(id, trial);
         });
     }
@@ -208,53 +277,164 @@ impl App {
     /// Takes what an automatic lookup of a sheet's files came to, in place of
     /// the user's own choice.
     pub(crate) fn use_automatic_match(&mut self, id: u64, trial: Library) {
-        let Some(d) = self.nav.details.iter().find(|d| d.id == id) else {
-            return;
-        };
-        let meta_id = d.target.id.clone();
         // A lookup that failed is neither a match nor a miss.
         let answered = |f: &LocalFile| f.matched.is_some() || trial.knows_no_match(f);
         if !trial.files.iter().any(answered) {
             return self.toast_error("Couldn't look up an automatic match.");
         }
-        let applied = self.core.clear_match_rules(&meta_id).and_then(|_| {
-            let mut library = self.core.library.clone();
-            library.take_matches(&trial);
-            self.core.save_and_set_library(library)
-        });
-        self.matched(id, &trial.files, applied);
+        let files = trial.files.iter().map(|f| f.path.clone()).collect();
+        let applied = self.core.use_automatic_match(&files, &trial);
+        self.matched(id, &files, applied);
     }
 
     /// Shows what the files now belong to, or why they don't.
-    fn matched(&mut self, id: u64, files: &[LocalFile], applied: anyhow::Result<()>) {
+    fn matched(&mut self, id: u64, files: &HashSet<PathBuf>, applied: anyhow::Result<()>) {
         if let Err(err) = applied {
             // The dialog stays, to try again.
             return self.toast_error(format!("Couldn't save the match: {err:#}"));
         }
+        if let Some(d) = self.detail_mut(id) {
+            d.match_dialog = MatchDialog::Closed;
+        }
+        let target = self.target_of(files);
+        let id = target.map_or(id, |target| self.swap_sheet(id, target));
+        if let Some(d) = self.detail_mut(id) {
+            d.files.clone_from(files);
+        }
+        // The same title again: its episodes are known already.
+        if let Some(meta) = self.detail_mut(id).and_then(|d| d.meta().cloned()) {
+            self.core.line_up(&meta);
+            self.open_on_files(id);
+        }
+    }
+
+    /// Turns a show's sheet to the season of the files just matched. Ones its
+    /// catalog has no episode for are only in the list of what's on disk, so
+    /// it turns to that; also for a show with no other files.
+    pub(crate) fn open_on_files(&mut self, id: u64) {
+        let Some(d) = self
+            .nav
+            .details
+            .iter()
+            .chain(&self.nav.parked)
+            .find(|d| d.id == id)
+        else {
+            return;
+        };
+        let Some(meta) = d.meta().filter(|meta| meta.kind == "series") else {
+            return;
+        };
+        let matched = !d.files.is_empty();
+        let files: Vec<&LocalFile> = self
+            .own_files(&meta.id)
+            .into_iter()
+            .filter(|f| !matched || d.files.contains(&f.path))
+            .collect();
+        let listed = |f: &&&LocalFile| meta.videos.iter().any(|v| v.id == f.video_id());
+        let seasons = files.iter().filter(listed).map(|f| f.season().unwrap_or(1));
+        let first = seasons.min_by_key(|&n| (n == 0, n));
+        let any = !files.is_empty();
+        match first {
+            Some(season) if matched => self.pick_season(id, season),
+            None if any => {
+                if let Some(d) = self.detail_mut(id) {
+                    d.show_sources = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The title that some files are in now.
+    fn target_of(&self, files: &HashSet<PathBuf>) -> Option<DetailTarget> {
         let library = &self.core.library;
-        let target = files
-            .first()
-            .and_then(|file| library.files.iter().find(|f| f.path == file.path))
-            .and_then(|f| library.title(&f.meta_id()))
-            .map(|title| DetailTarget::from_title(&title));
-        self.close_match_dialog(id);
-        if let Some(target) = target {
+        let file = library.files.iter().find(|f| files.contains(&f.path))?;
+        let title = library.title(&file.meta_id())?;
+        Some(DetailTarget::from_title(&title))
+    }
+
+    /// Shows the title an unmatched one's files went to, once a scan or
+    /// another choice took them all from it.
+    pub fn follow_files(&mut self, id: u64) {
+        let Some(d) = self.detail_mut(id) else { return };
+        // The dialog knows its files, and has the last word on them.
+        if !d.target.is_local() || !matches!(d.match_dialog, MatchDialog::Closed) {
+            return;
+        }
+        let (files, title) = (d.files.clone(), d.target.id.clone());
+        if self.core.library_title(&title).is_none()
+            && let Some(target) = self.target_of(&files)
+        {
             self.swap_sheet(id, target);
         }
     }
 
-    /// Puts a sheet about `target` where sheet `id` is.
-    fn swap_sheet(&mut self, id: u64, target: DetailTarget) {
-        let Some(at) = self.nav.details.iter().position(|d| d.id == id) else {
-            return;
-        };
-        if self.nav.details[at].target == target {
-            return;
+    /// Puts a sheet about `target` where sheet `id` is, and says which it is.
+    fn swap_sheet(&mut self, id: u64, target: DetailTarget) -> u64 {
+        let same = self.detail_mut(id).is_none_or(|d| d.target.id == target.id);
+        if same {
+            return id;
         }
         self.open_detail(target);
-        if let Some(new) = self.nav.details.pop() {
-            self.nav.details[at] = new;
+        let Some(new) = self.nav.details.pop() else {
+            return id;
+        };
+        let new_id = new.id;
+        if let Some(d) = self.detail_mut(id) {
+            *d = new;
         }
+        new_id
+    }
+}
+
+/// What there is to match on its own among a title's files: `one` of them if
+/// that's what was pressed, all of them, each season, and each name. A title can
+/// have another's files in it, and those are told apart by one or the other.
+fn scopes(files: &[&LocalFile], one: Option<&Path>) -> Vec<Scope> {
+    let mut scopes: Vec<Scope> = Vec::new();
+    let mut add = |label: String, files: Vec<&LocalFile>| {
+        let files: HashSet<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+        if !scopes.iter().any(|scope| scope.files == files) {
+            scopes.push(Scope { label, files });
+        }
+    };
+    if let Some(one) = one {
+        let of_one = files.iter().copied().filter(|f| f.path == one).collect();
+        add("This file".to_string(), of_one);
+    }
+    add("All files".to_string(), files.to_vec());
+    let mut seasons: BTreeMap<_, Vec<&LocalFile>> = BTreeMap::new();
+    let mut names: BTreeMap<_, Vec<&LocalFile>> = BTreeMap::new();
+    for file in files {
+        // Specials last, as everywhere.
+        let season = file.season();
+        let key = (season == Some(0), season);
+        seasons.entry(key).or_default().push(file);
+        names.entry(file.parsed.own_name()).or_default().push(file);
+    }
+    for ((_, season), files) in seasons {
+        add(season_name(season), files);
+    }
+    for (name, files) in names {
+        add(format!("“{name}”"), files);
+    }
+    scopes.truncate(MOST_SCOPES);
+    scopes
+}
+
+/// How a season is headed in the list of files.
+pub fn season_name(season: Option<u32>) -> String {
+    match season {
+        Some(0) => "Specials".to_string(),
+        Some(n) => format!("Season {n}"),
+        None => "Episodes".to_string(),
+    }
+}
+
+fn count(files: usize) -> String {
+    match files {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
     }
 }
 
@@ -285,224 +465,6 @@ fn chosen(rules: &[MatchRule]) -> Option<String> {
         Some(title) => format!("You matched this with {}.", title.name),
         None => "You chose to keep this unmatched.".to_string(),
     })
-}
-
-/// "Find match" on a title that matched nothing, "Fix match" on one that did;
-/// nothing when none of its files are on this computer.
-pub fn button(s: &App, d: &Detail) -> Option<El> {
-    if s.own_files(&d.target.id).is_empty() {
-        return None;
-    }
-    let id = d.id;
-    let (label, variant) = if d.target.is_local() {
-        ("Find match", Variant::Outline)
-    } else {
-        ("Fix match", Variant::Ghost)
-    };
-    let button = Button::new(label)
-        .with_icon(&icons::SEARCH)
-        .variant(variant)
-        .size(Size::Small)
-        .key("match")
-        .on_press(move |s: &mut App, _| s.open_match_dialog(id))
-        .build();
-    Some(row().child(button))
-}
-
-/// The dialog over sheet `d`, when it's open.
-pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
-    let MatchDialog::Open(search) = &d.match_dialog else {
-        return None;
-    };
-    let th = t();
-    let id = d.id;
-    let title = if d.target.is_local() {
-        "Find match"
-    } else {
-        "Fix match"
-    };
-    let applying = search.applying;
-    let field = TextInput::new(&search.query)
-        .placeholder("Title of the movie or show")
-        .label("Title")
-        .leading_icon(&icons::SEARCH)
-        .width(None)
-        .height(34.0)
-        .disabled(applying)
-        .on_edit_opt(move |s: &mut App| s.match_search_mut(id).map(|m| &mut m.query))
-        .on_change(move |s: &mut App, _| s.match_query_changed(id))
-        // Esc closes the dialog rather than only leaving the box.
-        .on_key(move |s: &mut App, ev, _| {
-            let escape = ev.key == Key::Escape;
-            if escape {
-                s.close_match_dialog(id);
-            }
-            escape
-        })
-        .on_submit(move |s: &mut App, _| s.search_match_candidates(id))
-        .build(&th.kit)
-        .key("match-field")
-        .grow(1.0);
-
-    // Room for the rows there are, scrolling past what the window holds.
-    let room = |rows: usize| (rows as f32 * ROW_H).min((window_h - 290.0).max(ROW_H));
-    let results = match &search.found {
-        _ if applying => busy("Looking up the automatic match…"),
-        Load::Loading => busy("Searching…"),
-        Load::Failed(err) => error_text(format!("Couldn't search: {err}")),
-        _ if search.query.text.trim().is_empty() => muted("Type a title to search."),
-        Load::Ready(found) if found.is_empty() => {
-            muted("Nothing found. Try another spelling of the title.")
-        }
-        Load::Ready(found) => {
-            // Clear of the scroll bar.
-            let list = col()
-                .w_full()
-                .gap(4.0)
-                .pr(12.0)
-                .children(found.iter().map(|c| candidate_row(s, id, c, scale)));
-            el().w_full()
-                .h(room(found.len()))
-                .child(crate::app::scroll::scroll_area(
-                    "match-results",
-                    0.0,
-                    list,
-                    |_| {},
-                ))
-        }
-    };
-
-    let count = s.own_files(&d.target.id).len();
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .pt(4.0)
-        .center_y()
-        .child(
-            text(format!(
-                "Applies to {count} local {}",
-                if count == 1 { "file" } else { "files" }
-            ))
-            .font(ty::CAPTION)
-            .color(th.muted)
-            .grow(1.0)
-            .shrink(),
-        )
-        .child(
-            Button::new("Keep unmatched")
-                .variant(Variant::Ghost)
-                .disabled(applying)
-                .on_press(move |s: &mut App, _| s.apply_local_match(id, MatchChoice::Unmatched))
-                .build(),
-        )
-        .child(
-            Button::new("Use automatic match")
-                .disabled(applying)
-                .on_press(move |s: &mut App, _| s.apply_local_match(id, MatchChoice::Automatic))
-                .build(),
-        )
-        .child(
-            Button::new("Cancel")
-                .variant(Variant::Ghost)
-                .on_press(move |s: &mut App, _| s.close_match_dialog(id))
-                .build(),
-        );
-
-    let panel = col()
-        .key("match-dialog")
-        .w(600.0)
-        .padding(20.0)
-        .gap(14.0)
-        .radius(14.0)
-        .fill(th.raised)
-        .border(1.0, th.line)
-        .box_shadow(float_shadow())
-        .role("dialog")
-        .label(title)
-        .modal(true, move |s: &mut App| s.close_match_dialog(id))
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .child(text(title).font(ty::HEADING).color(th.text))
-        .child(
-            row().w_full().gap(8.0).center_y().child(field).child(
-                Button::new("Search")
-                    .variant(Variant::Accent)
-                    .disabled(applying)
-                    .on_press(move |s: &mut App, _| s.search_match_candidates(id))
-                    .build(),
-            ),
-        )
-        .children(
-            chosen(&s.core.rules_for_title(&d.target.id))
-                .map(|chosen| text(chosen).font(ty::CAPTION).color(th.muted)),
-        )
-        .child(results)
-        .child(footer);
-    Some(
-        el().key("match-layer")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .fill(Color::BLACK.alpha(0.55))
-            .transition(Transition::opacity())
-            .child(panel),
-    )
-}
-
-/// One candidate: pressing it matches the files with it.
-fn candidate_row(s: &App, id: u64, suggestion: &MatchSuggestion, scale: f32) -> El {
-    let th = t();
-    let found = &suggestion.matched;
-    let (w, h) = (40.0, 60.0);
-    let mut poster = el()
-        .w(w)
-        .h(h)
-        .radius(6.0)
-        .clip_rounded(6.0)
-        .fill(th.raised2);
-    if let Some(url) = &found.poster {
-        let art = s.images.get(url, px([w, h], scale));
-        if !art.failed {
-            poster = poster.child(
-                el().w_full()
-                    .h_full()
-                    .pixels_fit(&art.pixels, SurfaceFit::Fill),
-            );
-        }
-    }
-    let (kind, tone) = match found.kind.as_str() {
-        "series" => ("Series", Tone::Info),
-        _ => ("Movie", Tone::Neutral),
-    };
-    let facts = dotted([found.year.clone(), suggestion.reason.clone()]);
-    let choice = MatchChoice::Title(found.clone());
-    row()
-        .key(format!("match-{}", found.id))
-        .w_full()
-        .h(ROW_H - 4.0)
-        .px(8.0)
-        .gap(12.0)
-        .center_y()
-        .radius(10.0)
-        .hover(th.hover)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label(dotted([Some(found.name.clone()), found.year.clone()]))
-        .focusable(true)
-        .on_press(move |s: &mut App| s.apply_local_match(id, choice.clone()))
-        .child(poster)
-        .child(
-            col()
-                .gap(3.0)
-                .grow(1.0)
-                .shrink()
-                .child(
-                    text(found.name.clone())
-                        .font(ty::LABEL)
-                        .color(th.text)
-                        .truncate(),
-                )
-                .child(text(facts).font(ty::CAPTION).color(th.muted).truncate()),
-        )
-        .child(tag(kind, tone))
 }
 
 #[cfg(test)]

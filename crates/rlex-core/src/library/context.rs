@@ -8,7 +8,7 @@ use regex::Regex;
 use super::parse::{is_generic, name_of, season_of_folder, split_name};
 use super::{Parsed, Quality};
 
-/// Extras folders seen before a show folder is found.
+/// Extras folders seen before a show folder is found, as [`super::matching::normalize`] leaves them.
 const EXTRAS: &[&str] = &[
     "extras",
     "extra",
@@ -17,16 +17,25 @@ const EXTRAS: &[&str] = &[
     "oad",
     "oads",
     "bonus",
-    "bonus features",
-    "special features",
+    "bonusfeatures",
+    "specialfeatures",
     "featurettes",
-    "behind the scenes",
-    "deleted scenes",
+    "behindthescenes",
+    "deletedscenes",
     "interviews",
     "trailers",
     "sp",
     "sps",
     "creditless",
+    "nc",
+    "ncop",
+    "nced",
+    "ncopnced",
+    "menu",
+    "menus",
+    "pv",
+    "pvs",
+    "omake",
 ];
 
 /// One disc of a release: `Disc 1`, `CD2`. It says nothing about the title.
@@ -123,18 +132,6 @@ pub(super) fn folder_has_release_evidence(name: &str, parsed: &Parsed, quality: 
         || quality.hdr
         || (name.contains('[') && name.contains(']'))
         || (name.contains('{') && name.contains('}'))
-}
-
-/// The title part of the file's own name, before any arc or episode suffix.
-/// This is what disagreement between files in one release folder is judged by.
-pub(super) fn own_base_title(path: &Path) -> String {
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let parsed = super::parse_name(&stem);
-    let base = parsed.title.split(" - ").next().unwrap_or(&parsed.title);
-    super::matching::normalize(base)
 }
 
 #[cfg(test)]

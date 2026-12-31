@@ -2,7 +2,9 @@
 //! release groups and Plex users name them, matched to Cinemeta titles.
 
 mod context;
+mod describe;
 mod matching;
+mod numbering;
 mod parse;
 mod quality;
 mod rules;
@@ -20,9 +22,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::sharing::Remote;
 
-use matching::normalize;
+pub(crate) use matching::normalize;
 pub use matching::{match_files, triage};
+pub(crate) use numbering::Catalog;
+pub use numbering::Place;
 pub use parse::parse_name;
+pub(crate) use rules::rule_for;
 pub use rules::{MATCHES_FILE, MatchRule, apply_rules};
 pub use scan::scan;
 pub use suggest::{MatchSuggestion, suggest_matches};
@@ -58,23 +63,6 @@ impl Parsed {
     /// The file-derived title before any show-folder replacement.
     pub fn own_name(&self) -> &str {
         self.alt_title.as_deref().unwrap_or(&self.title)
-    }
-
-    fn arc_key(&self) -> Option<String> {
-        if self.season.is_some() || self.episode.is_none() {
-            return None;
-        }
-        if let Some(key) = &self.shared_arc {
-            return Some(key.clone());
-        }
-        let (_, arc) = self.alt_title.as_ref()?.split_once(" - ")?;
-        let key: String = arc
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .take(128)
-            .collect();
-        (!key.is_empty()).then_some(key)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -212,6 +200,10 @@ pub struct LocalFile {
     #[serde(default)]
     pub cluster: String,
     pub matched: Option<Match>,
+    /// Where it goes among the matched title's episodes, when that isn't
+    /// what its name says.
+    #[serde(default)]
+    pub place: Place,
     /// The other computer it's on, when it isn't on this one.
     #[serde(skip)]
     pub remote: Option<Arc<Remote>>,
@@ -227,28 +219,11 @@ impl LocalFile {
         }
     }
 
-    /// The Stremio video id: `tt123` for a movie, `tt123:1:2` for an episode.
-    /// Copies of the same video share it.
-    pub fn video_id(&self) -> String {
-        if let Some(extra) = &self.parsed.extra {
-            return format!("{}:0:{}", self.meta_id(), normalize(extra));
-        }
-        // An arc title gives no reliable catalog season. Keep its episode
-        // separate from season one and from other arcs starting at E1.
-        if let (Some(episode), Some(arc)) = (self.parsed.episode, self.parsed.arc_key()) {
-            return format!("{}:arc:{arc}:{episode}", self.meta_id());
-        }
-        match self.parsed.episode {
-            Some(episode) => format!(
-                "{}:{}:{episode}",
-                self.meta_id(),
-                self.parsed.season.unwrap_or(1)
-            ),
-            None => match self.parsed.season {
-                Some(season) => format!("{}:season:{season}", self.meta_id()),
-                None => self.meta_id(),
-            },
-        }
+    /// `movie` or `series`: what it's matched with, else what its name says.
+    pub fn kind(&self) -> &str {
+        self.matched
+            .as_ref()
+            .map_or(self.parsed.kind(), |m| m.kind.as_str())
     }
 
     pub fn file_name(&self) -> String {
@@ -283,18 +258,6 @@ impl LocalFile {
         }
     }
 
-    /// `S1 E2`, for episodes.
-    pub fn episode_label(&self) -> Option<String> {
-        if let Some(extra) = &self.parsed.extra {
-            return Some(extra.clone());
-        }
-        let episode = self.parsed.episode?;
-        Some(match self.parsed.season {
-            Some(season) => format!("S{season} E{episode}"),
-            None => format!("E{episode}"),
-        })
-    }
-
     /// What another computer said about a file, less what it has no business
     /// saying: `None` unless it's a video, and artwork comes from where
     /// Cinemeta keeps it, never from an address that computer gives.
@@ -307,7 +270,7 @@ impl LocalFile {
         self.modified = self.modified.min(crate::store::now());
         self.cluster = plain(&self.cluster, 200);
         self.parsed.title = plain(&self.parsed.title, 200);
-        self.parsed.shared_arc = self.parsed.arc_key();
+        self.parsed.shared_arc = self.arc();
         self.parsed.alt_title = None;
         self.parsed.extra = self.parsed.extra.map(|label| plain(&label, 32));
         self.matched = self.matched.filter(Match::is_on_cinemeta).map(|m| {
@@ -376,7 +339,7 @@ impl LibraryTitle {
                 Some(video) => video.versions.push(file.clone()),
                 None => videos.push(LocalVideo {
                     video_id,
-                    season: file.parsed.season,
+                    season: file.season(),
                     versions: vec![file.clone()],
                 }),
             }
@@ -385,11 +348,12 @@ impl LibraryTitle {
     }
 }
 
-pub const MATCHER_VERSION: u32 = 2;
+pub const MATCHER_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
+    #[serde(serialize_with = "saveable")]
     pub files: Vec<LocalFile>,
     /// Files on the user's other computers, listed with this one's.
     #[serde(skip)]
@@ -417,19 +381,33 @@ impl Default for Library {
     }
 }
 
+/// Leaves out files whose names can't be written as text. One of them would
+/// keep the whole library from being saved; it's found again by the next scan.
+fn saveable<S: serde::Serializer>(files: &[LocalFile], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(files.iter().filter(|file| file.path.to_str().is_some()))
+}
+
 impl Library {
     pub const FILE: &str = "library.json";
 
-    /// Old automatic answers were made by cluster alone. Drop them once so a
-    /// spin-off doesn't inherit the main show's match; manual rules are kept.
+    /// Drops automatic answers an older matcher got wrong, once. Manual rules
+    /// are kept.
     pub fn upgrade_matcher(&mut self) {
-        if self.matcher < MATCHER_VERSION {
-            self.misses.clear();
-            for file in &mut self.files {
+        if self.matcher >= MATCHER_VERSION {
+            return;
+        }
+        // Version 1 matched by cluster alone, so a spin-off got the main
+        // show's match. Version 2 didn't say whether an arc's name or only the
+        // show's before it was matched, so its episodes became season one's.
+        let by_cluster = self.matcher < 2;
+        for file in &mut self.files {
+            if by_cluster || file.parsed.own_name().contains(" - ") {
                 file.matched = None;
             }
-            self.matcher = MATCHER_VERSION;
         }
+        // Names are read better now, too.
+        self.misses.clear();
+        self.matcher = MATCHER_VERSION;
     }
 
     /// A formerly unmatched video can gain a new local key during scanning,
@@ -474,7 +452,7 @@ impl Library {
             };
             entry.meta_id = file.meta_id();
             entry.video_id = next.clone();
-            entry.kind = file.parsed.kind().into();
+            entry.kind = file.kind().into();
             entry.episode_label = file.episode_label();
             entry.name = file
                 .matched
@@ -498,10 +476,7 @@ impl Library {
                 .entry(file.meta_id())
                 .or_insert_with(|| LibraryTitle {
                     meta_id: file.meta_id(),
-                    kind: file
-                        .matched
-                        .as_ref()
-                        .map_or(file.parsed.kind().to_string(), |m| m.kind.clone()),
+                    kind: file.kind().to_string(),
                     name: file.matched.as_ref().map_or_else(
                         || {
                             Some(file.parsed.title.clone())
@@ -527,7 +502,7 @@ impl Library {
             // Stable, so copies stay best first within each episode.
             title
                 .files
-                .sort_by_key(|f| (f.parsed.season.unwrap_or(1), f.parsed.episode));
+                .sort_by_key(|f| (f.season().unwrap_or(1), f.episode()));
         }
         titles.sort_by_key(|t| t.name.to_lowercase());
         titles
@@ -553,7 +528,7 @@ impl Library {
             .chain(&self.shared)
             .filter(|f| match video_id {
                 Some(video_id) => f.video_id() == video_id,
-                None => f.meta_id() == meta_id && f.parsed.extra.is_none(),
+                None => f.meta_id() == meta_id && f.extra().is_none(),
             })
             .cloned()
             .collect();

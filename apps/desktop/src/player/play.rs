@@ -38,17 +38,18 @@ impl App {
         }
         let meta = self.core.meta(&target.kind, &target.id);
         self.run_start(meta, move |s, meta, _| match meta {
-            Ok(meta) => match next_up(&meta, &s.core.watch) {
-                Some(video) => {
-                    let target = DetailTarget {
-                        name: meta.name.clone(),
-                        poster: meta.poster.clone().or(target.poster),
-                        ..target
-                    };
-                    s.play_begun(play_item(&target, Some(video)), None);
-                }
-                None => s.start_failed(anyhow!("No episodes are listed for this show yet.")),
-            },
+            Ok(meta) => {
+                s.core.line_up(&meta);
+                let Some(video) = next_up(&meta, &s.core.watch) else {
+                    return s.start_failed(anyhow!("No episodes are listed for this show yet."));
+                };
+                let target = DetailTarget {
+                    name: meta.name.clone(),
+                    poster: meta.poster.clone().or(target.poster),
+                    ..target
+                };
+                s.play_begun(play_item(&target, Some(video)), None);
+            }
             // Offline, a show in the library still plays from its files.
             Err(_) if !s.core.local_files(&target.id, None).is_empty() => {
                 s.play_local_title(&target)
