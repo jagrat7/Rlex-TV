@@ -79,13 +79,13 @@ mod live_tests {
 
         player.toggle_pause();
         wait(&player, "the pause", |s| s.paused);
-        player.seek_to(8.0);
+        let serial = player.seek_to(8.0).expect("the seek was accepted");
         wait(&player, "the seek", |s| {
-            !s.loading && (s.position - 8.0).abs() < 0.2
+            !s.loading && s.settled >= serial && (s.position - 8.0).abs() < 0.2
         });
-        player.seek_by(-5.0);
+        let serial = player.seek_by(-5.0).expect("the skip was accepted");
         wait(&player, "the skip back", |s| {
-            !s.loading && (s.position - 3.0).abs() < 0.2
+            !s.loading && s.settled >= serial && (s.position - 3.0).abs() < 0.2
         });
 
         let selected = |s: &Status, kind, id| {

@@ -27,6 +27,7 @@ pub(crate) const ERROR_UNKNOWN_FORMAT: c_int = -17;
 
 pub(crate) const FORMAT_STRING: c_int = 1;
 pub(crate) const FORMAT_FLAG: c_int = 3;
+pub(crate) const FORMAT_INT64: c_int = 4;
 pub(crate) const FORMAT_DOUBLE: c_int = 5;
 
 pub(crate) const PARAM_API_TYPE: c_int = 1;
@@ -37,6 +38,8 @@ pub(crate) const PARAM_SW_POINTER: c_int = 20;
 
 /// Marks the reply to setting `AS_CODED`; other commands have 0.
 pub(crate) const FILTER_SET: u64 = 1;
+/// Seek command replies carry serials from here, clear of every other use.
+pub(crate) const SEEK_ID_BASE: u64 = 100;
 
 pub(crate) const UPDATE_FRAME: u64 = 1;
 
@@ -139,13 +142,13 @@ impl Api {
     ///
     /// # Safety
     /// `mpv` hasn't been destroyed.
-    pub(crate) unsafe fn command(&self, mpv: Handle, id: u64, args: &[&str]) {
+    pub(crate) unsafe fn command(&self, mpv: Handle, id: u64, args: &[&str]) -> c_int {
         let args: Result<Vec<_>, _> = args.iter().map(|a| CString::new(*a)).collect();
-        let Ok(args) = args else { return };
+        let Ok(args) = args else { return -1 };
         let mut pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
         pointers.push(std::ptr::null());
         // SAFETY: a null-terminated list of C strings, which mpv copies.
-        unsafe { (self.command_async)(mpv.0, id, pointers.as_mut_ptr()) };
+        unsafe { (self.command_async)(mpv.0, id, pointers.as_mut_ptr()) }
     }
 
     pub(crate) fn error(&self, code: c_int) -> String {

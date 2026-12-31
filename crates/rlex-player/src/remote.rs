@@ -33,7 +33,7 @@ fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe) -> anyhow::Result<T>
 struct Request {
     size: [u32; 2],
     force: bool,
-    commands: Vec<Vec<String>>,
+    commands: Vec<PlayerCommand>,
 }
 
 fn checked(mut status: Status) -> anyhow::Result<Status> {
@@ -77,12 +77,13 @@ pub(super) fn start(
         }),
         mpv: Mutex::new(None),
         commands: Some(commands),
+        seek_id: Mutex::new(SEEK_ID_BASE),
         closing: Default::default(),
         changed: Box::new(changed),
         #[cfg(any(test, feature = "test-support"))]
         sent: Mutex::default(),
     });
-    let player = Player(shared.clone());
+    let player = Player(shared.clone(), false);
     let (beat, watch) = mpsc::sync_channel(1);
     let (cancel, stop) = tokio::sync::oneshot::channel();
     let pictures = shared.pictures.clone();
@@ -189,7 +190,7 @@ struct Surface {
 fn run(
     shared: &Shared,
     pipe: &mut Pipe,
-    commands: mpsc::Receiver<Vec<String>>,
+    commands: mpsc::Receiver<PlayerCommand>,
     surface: Arc<Mutex<Surface>>,
     beat: mpsc::SyncSender<()>,
     audio: platform::Audio,
@@ -208,9 +209,9 @@ fn run(
         let commands: Vec<_> = commands.try_iter().take(64).collect();
         let drops_audio = commands
             .iter()
-            .any(|cmd| match cmd.first().map(String::as_str) {
+            .any(|cmd| match cmd.args.first().map(String::as_str) {
                 Some("seek") => true,
-                Some("set") => matches!(cmd.get(1).map(String::as_str), Some("aid" | "mute")),
+                Some("set") => matches!(cmd.args.get(1).map(String::as_str), Some("aid" | "mute")),
                 _ => false,
             });
         if drops_audio {
@@ -342,7 +343,8 @@ pub(super) fn draw(
             commands,
         } = receive(&mut pipe)?;
         for command in commands {
-            player.command(&command.iter().map(String::as_str).collect::<Vec<_>>());
+            let args: Vec<_> = command.args.iter().map(String::as_str).collect();
+            player.command_with_id(command.id, &args);
         }
         let stride = (size[0] as usize).next_multiple_of(64) * 4;
         anyhow::ensure!(
