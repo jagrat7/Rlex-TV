@@ -67,6 +67,11 @@ mod live_tests {
         let status = wait(&player, "the start", |s| !s.loading && s.duration > 0.0);
         assert!(status.position >= 3.9, "resumed at {}", status.position);
         assert!((status.duration - 12.0).abs() < 0.5);
+        let video = status.video.expect("the video's size and codec");
+        assert_eq!(
+            (video.width, video.height, video.codec.as_str()),
+            (320, 180, "h264")
+        );
         let titles: Vec<_> = status.tracks.iter().map(|t| (t.kind, t.id)).collect();
         assert_eq!(
             titles,

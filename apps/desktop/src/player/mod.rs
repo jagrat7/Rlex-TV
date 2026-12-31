@@ -629,6 +629,29 @@ mod tests {
     }
 
     #[test]
+    fn the_video_quality_label_sits_with_the_player_controls() {
+        let mut rt = playing();
+        rt.update(|s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| {
+                status.video = Some(rlex_player::VideoInfo {
+                    width: 3840,
+                    height: 1608,
+                    codec: "hevc".into(),
+                    hwdec: None,
+                });
+                status.hdr = Some(rlex_player::picture::Hdr {
+                    hlg: false,
+                    peak: 1000.0,
+                });
+            });
+            s.player_changed(tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("video-info").is_some());
+    }
+
+    #[test]
     fn native_fullscreen_outlives_pause_and_escape_leaves_it() {
         let mut rt = playing();
         key(&mut rt, Key::Text("f".into()));

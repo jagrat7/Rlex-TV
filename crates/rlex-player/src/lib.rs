@@ -44,9 +44,11 @@ mod mpv;
 pub mod picture;
 #[cfg(test)]
 mod tests;
+mod video;
 
 use crate::canvas::Canvas;
 use crate::picture::{Hdr, Pictures, PixelFormat};
+pub use crate::video::VideoInfo;
 use mpv::*;
 
 #[derive(Clone, Debug)]
@@ -74,6 +76,8 @@ pub struct Status {
     pub volume: f64,
     pub muted: bool,
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub video: Option<VideoInfo>,
     /// How its colours are coded, when that isn't as a screen shows them.
     pub hdr: Option<Hdr>,
     /// The seek serial mpv last restarted playback for.
@@ -582,6 +586,9 @@ impl Shared {
         let (mut accepted, mut running) = (0, 0);
         // How the file codes brightness, its peak, and whether `AS_CODED` applies.
         let (mut coded, mut peak, mut as_coded) = (String::new(), None, false);
+        let (mut video_width, mut video_height) = (0, 0);
+        let mut video_codec = String::new();
+        let mut video_hwdec = None;
         let mut report = Instant::now();
         loop {
             // SAFETY: only this thread waits for events. An event and what it
@@ -638,6 +645,16 @@ impl Shared {
                             // SAFETY: a flag property's data points at an int.
                             .then(|| unsafe { *(property.data as *const c_int) } != 0)
                     };
+                    let integer = || {
+                        (property.format == FORMAT_INT64)
+                            // SAFETY: an integer property's data points at an i64.
+                            .then(|| unsafe { *(property.data as *const i64) })
+                    };
+                    let text = || {
+                        (property.format == FORMAT_STRING)
+                            // SAFETY: a string property's data points at a C string.
+                            .then(|| unsafe { string(*(property.data as *const *const c_char)) })
+                    };
                     match name.to_bytes() {
                         b"time-pos" => now.position = number().unwrap_or(now.position),
                         b"duration" => now.duration = number().unwrap_or(now.duration),
@@ -646,6 +663,26 @@ impl Shared {
                         b"mute" => now.muted = flag().unwrap_or(now.muted),
                         b"paused-for-cache" => buffering = flag().unwrap_or(false),
                         b"video-params/sig-peak" => peak = number().or(peak),
+                        b"video-params/w" => {
+                            if let Some(width) = integer().and_then(|v| u32::try_from(v).ok()) {
+                                video_width = width;
+                            }
+                        }
+                        b"video-params/h" => {
+                            if let Some(height) = integer().and_then(|v| u32::try_from(v).ok()) {
+                                video_height = height;
+                            }
+                        }
+                        b"video-format" => {
+                            if let Some(codec) = text() {
+                                video_codec = codec;
+                            }
+                        }
+                        b"hwdec-current" => {
+                            if let Some(hwdec) = text() {
+                                video_hwdec = (hwdec != "no" && !hwdec.is_empty()).then_some(hwdec);
+                            }
+                        }
                         b"video-params/gamma" if property.format == FORMAT_STRING => {
                             let was = Hdr::new(&coded, None).is_some();
                             // SAFETY: a string property's data points at a C string.
@@ -668,6 +705,7 @@ impl Shared {
                 }
                 _ => {}
             }
+            now.video = video_info(video_width, video_height, &video_codec, &video_hwdec);
             now.hdr = Hdr::new(&coded, peak).filter(|_| as_coded);
             if now.hdr != before.hdr {
                 self.pictures.set_hdr(now.hdr);
@@ -741,6 +779,15 @@ fn reason(api: &Api, code: c_int) -> String {
         ERROR_UNKNOWN_FORMAT => "it isn't a video Rlex can read.".into(),
         _ => api.error(code),
     }
+}
+
+fn video_info(width: u32, height: u32, codec: &str, hwdec: &Option<String>) -> Option<VideoInfo> {
+    (width > 0 && height > 0).then(|| VideoInfo {
+        width,
+        height,
+        codec: codec.into(),
+        hwdec: hwdec.clone(),
+    })
 }
 
 fn parse_tracks(json: &str) -> Vec<Track> {

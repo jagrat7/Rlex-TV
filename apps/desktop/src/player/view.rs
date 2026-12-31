@@ -61,6 +61,18 @@ pub fn view(p: &Screen, full: bool, cx: &mut Cx<App>) -> El {
     root
 }
 
+fn video_pill(label: String, details: String) -> El {
+    row()
+        .key("video-info")
+        .h(20.0)
+        .px(7.0)
+        .center()
+        .radius(5.0)
+        .fill(Color::WHITE.alpha(0.14))
+        .help(details)
+        .child(text(label).font(ty::TINY).color(Color::WHITE.alpha(0.78)))
+}
+
 fn strip(key: &'static str, angle: f32) -> El {
     col()
         .key(key)
@@ -156,6 +168,9 @@ fn bottom(p: &Screen, full: bool) -> El {
             .w(96.0),
         )
         .child(spacer());
+    if let Some(video) = &st.video {
+        buttons = buttons.child(video_pill(video.label(st.hdr), video.details(st.hdr)));
+    }
     if has_choices(&st.tracks) {
         buttons = buttons.child(control(
             &icons::CAPTIONS,

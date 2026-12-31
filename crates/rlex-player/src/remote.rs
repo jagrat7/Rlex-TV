@@ -53,6 +53,15 @@ fn checked(mut status: Status) -> anyhow::Result<Status> {
             *name = rlex_core::library::plain(name, 100);
         }
     }
+    if let Some(video) = &mut status.video {
+        anyhow::ensure!((1..=16384).contains(&video.width) && (1..=16384).contains(&video.height));
+        video.codec = rlex_core::library::plain(&video.codec, 32);
+        video.hwdec = video
+            .hwdec
+            .as_deref()
+            .map(|hwdec| rlex_core::library::plain(hwdec, 32))
+            .filter(|hwdec| !hwdec.is_empty());
+    }
     if let Some(Err(err)) = &mut status.ended {
         *err = "The isolated player couldn't read this video.".into();
     }
@@ -396,5 +405,24 @@ mod tests {
         );
         status.tracks[0].id = -2;
         assert!(checked(status).is_err());
+    }
+
+    #[test]
+    fn checked_clips_video_text_and_refuses_impossible_sizes() {
+        let video = |width, height| VideoInfo {
+            width,
+            height,
+            codec: "hevc\nmore-codec-than-any-codec-needs".into(),
+            hwdec: Some("vaapi\u{202e}copy".into()),
+        };
+        let status = |video| Status {
+            video: Some(video),
+            ..Status::default()
+        };
+        let out = checked(status(video(3840, 1608))).unwrap().video.unwrap();
+        assert_eq!(out.codec, "hevcmore-codec-than-any-codec-ne");
+        assert_eq!(out.hwdec.as_deref(), Some("vaapicopy"));
+        assert!(checked(status(video(0, 1608))).is_err());
+        assert!(checked(status(video(3840, 16385))).is_err());
     }
 }
