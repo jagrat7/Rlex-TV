@@ -1,11 +1,24 @@
-//! Where Rlex keeps its files, and the small JSON documents it saves there.
+//! Where Rlex keeps its files: `settings.json` and `sharing.json` as atomic
+//! JSON, and library, match rules, watch history, track preferences and
+//! ratings in `rlex.db` (SQLite WAL).
+
+pub(crate) mod db;
+pub(crate) mod library;
+mod migrate;
+pub(crate) mod queries;
+mod salvage;
+#[cfg(test)]
+mod sqlite_edge_tests;
+#[cfg(test)]
+mod sqlite_tests;
 
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
+use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -58,20 +71,41 @@ pub fn now() -> u64 {
         .unwrap_or_default()
 }
 
-/// A single profile. Clones keep the same root and write policy.
+/// A single profile. Clones keep the same root, write policy, and SQLite
+/// connection so cross-service mutations share one transaction.
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
     read_only: bool,
+    db: Arc<Mutex<DbHandle>>,
     #[cfg(any(test, feature = "test-support"))]
-    _scratch: Option<std::sync::Arc<tempfile::TempDir>>,
+    _scratch: Option<Arc<tempfile::TempDir>>,
+}
+
+#[derive(Default)]
+enum DbHandle {
+    #[default]
+    Closed,
+    Rw(Connection),
+    RoMissing,
+    RoReady(db::PreviewConnection),
+    RoUnusable,
+}
+
+pub(crate) enum RoDb<'a> {
+    Missing,
+    Ready(&'a Connection),
+    Unusable,
 }
 
 impl Store {
+    pub const DB_FILE: &str = db::DB_FILE;
+
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
             read_only: false,
+            db: Arc::new(Mutex::new(DbHandle::Closed)),
             #[cfg(any(test, feature = "test-support"))]
             _scratch: None,
         }
@@ -79,6 +113,7 @@ impl Store {
 
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self.db = Arc::new(Mutex::new(DbHandle::Closed));
         self
     }
 
@@ -88,6 +123,7 @@ impl Store {
         Self {
             root: dir.path().to_owned(),
             read_only: false,
+            db: Arc::new(Mutex::new(DbHandle::Closed)),
             _scratch: Some(dir.into()),
         }
     }
@@ -98,6 +134,68 @@ impl Store {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.root.join(Self::DB_FILE)
+    }
+
+    pub(crate) fn with_rw_db<T>(
+        &self,
+        mut f: impl FnMut(&mut Connection) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(*guard, DbHandle::Rw(_)) {
+            *guard = DbHandle::Rw(db::open_rw_recovering(&self.db_path())?);
+        }
+        let result = {
+            let DbHandle::Rw(conn) = &mut *guard else {
+                unreachable!();
+            };
+            f(conn)
+        };
+        match result {
+            Err(err) if db::is_corrupt(&err) => {
+                if let DbHandle::Rw(conn) = &mut *guard
+                    && conn.execute_batch("REINDEX;").is_ok()
+                {
+                    match f(conn) {
+                        Ok(value) => return Ok(value),
+                        Err(retry_err) if !db::is_corrupt(&retry_err) => return Err(retry_err),
+                        Err(_) => {}
+                    }
+                }
+                let old = match std::mem::replace(&mut *guard, DbHandle::Closed) {
+                    DbHandle::Rw(conn) => Some(conn),
+                    _ => None,
+                };
+                *guard = DbHandle::Rw(salvage::salvage_and_recreate(&self.db_path(), old)?);
+                let DbHandle::Rw(conn) = &mut *guard else {
+                    unreachable!();
+                };
+                f(conn)
+            }
+            other => other,
+        }
+    }
+
+    pub(crate) fn with_ro_db<T>(
+        &self,
+        f: impl FnOnce(RoDb<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*guard, DbHandle::Closed) {
+            *guard = match db::open_ro_preview(&self.db_path()) {
+                db::RoOpen::Missing => DbHandle::RoMissing,
+                db::RoOpen::Ready(preview) => DbHandle::RoReady(preview),
+                db::RoOpen::Unusable => DbHandle::RoUnusable,
+            };
+        }
+        match &*guard {
+            DbHandle::RoMissing => f(RoDb::Missing),
+            DbHandle::RoReady(preview) => f(RoDb::Ready(&preview.conn)),
+            DbHandle::RoUnusable | DbHandle::Closed | DbHandle::Rw(_) => f(RoDb::Unusable),
+        }
     }
 
     /// Reads `name` from the data folder, or returns the default when it doesn't
@@ -154,7 +252,7 @@ const TRY_AGAIN: [u64; 5] = [10, 20, 40, 80, 150];
 /// Tries again while something else has the file open. On Windows a virus
 /// scanner, the search indexer or a sync client opens a file the moment it's
 /// written, and until it lets go nobody can replace it.
-fn patiently<T>(
+pub(crate) fn patiently<T>(
     busy: impl Fn(&std::io::Error) -> bool,
     mut attempt: impl FnMut() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
@@ -168,7 +266,7 @@ fn patiently<T>(
 }
 
 /// Whether a file can't be used only because something else is using it.
-fn is_busy(err: &std::io::Error) -> bool {
+pub(crate) fn is_busy(err: &std::io::Error) -> bool {
     // Access denied, a sharing violation, a lock violation, and a section of
     // the file mapped into memory.
     cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224))

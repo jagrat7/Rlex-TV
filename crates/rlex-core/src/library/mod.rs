@@ -414,8 +414,20 @@ impl Library {
     /// then an IMDb key during lookup. Move its progress only when all surviving
     /// copies agree on the destination and that destination has no history.
     pub fn carry_progress(&self, previous: &Library, watch: &mut crate::watch::WatchState) -> bool {
+        let delta = self.plan_carry_progress(previous, watch);
+        let changed = !delta.is_empty();
+        watch.apply_delta(delta);
+        changed
+    }
+
+    pub(crate) fn plan_carry_progress(
+        &self,
+        previous: &Library,
+        watch: &crate::watch::WatchState,
+    ) -> crate::watch::WatchDelta {
+        let mut delta = crate::watch::WatchDelta::default();
         if watch.entries.is_empty() {
-            return false;
+            return delta;
         }
         let old: HashMap<_, _> = previous
             .files
@@ -440,18 +452,18 @@ impl Library {
                 })
                 .or_insert(Some(file));
         }
-        let mut changed = false;
+        let mut claimed = HashSet::new();
         for (id, dest) in moves {
             let Some(file) = dest else { continue };
             let next = file.video_id();
-            if watch.get(&next).is_some() {
+            if next == id || watch.get(&next).is_some() || !claimed.insert(next.clone()) {
                 continue;
             }
-            let Some(mut entry) = watch.entries.remove(id) else {
+            let Some(mut entry) = watch.entries.get(id).cloned() else {
                 continue;
             };
             entry.meta_id = file.meta_id();
-            entry.video_id = next.clone();
+            entry.video_id = next;
             entry.kind = file.kind().into();
             entry.episode_label = file.episode_label();
             entry.name = file
@@ -460,10 +472,10 @@ impl Library {
                 .map_or(&file.parsed.title, |m| &m.name)
                 .clone();
             entry.poster = file.matched.as_ref().and_then(|m| m.poster.clone());
-            watch.entries.insert(next, entry);
-            changed = true;
+            delta.deleted.push(id.to_string());
+            delta.upserted.push(entry);
         }
-        changed
+        delta
     }
 
     /// Titles sorted by name. Files group by their match, so a show spread

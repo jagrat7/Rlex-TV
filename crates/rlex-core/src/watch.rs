@@ -1,10 +1,44 @@
 //! Watch history: what was played, how far in, and what's finished.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::store::now;
+
+/// Incremental row changes to `watch_entries`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WatchDelta {
+    pub upserted: Vec<WatchEntry>,
+    pub deleted: Vec<String>,
+}
+
+impl WatchDelta {
+    pub fn is_empty(&self) -> bool {
+        self.upserted.is_empty() && self.deleted.is_empty()
+    }
+
+    pub fn merge(&mut self, next: WatchDelta) {
+        for id in next.deleted {
+            self.upserted.retain(|e| e.video_id != id);
+            if !self.deleted.contains(&id) {
+                self.deleted.push(id);
+            }
+        }
+        for entry in next.upserted {
+            self.deleted.retain(|id| id != &entry.video_id);
+            if let Some(existing) = self
+                .upserted
+                .iter_mut()
+                .find(|e| e.video_id == entry.video_id)
+            {
+                *existing = entry;
+            } else {
+                self.upserted.push(entry);
+            }
+        }
+    }
+}
 
 /// Past this fraction of the runtime a video counts as watched.
 const WATCHED_AT: f64 = 0.9;
@@ -147,10 +181,22 @@ impl WatchState {
     pub fn move_progress(
         &mut self,
         moves: impl IntoIterator<Item = (String, PlayItem)>,
-        still_used: &std::collections::HashSet<String>,
+        still_used: &HashSet<String>,
     ) -> bool {
-        // All taken first: one file's new place can be another's old one.
-        let moves: Vec<(String, WatchEntry, PlayItem)> = moves
+        let delta = self.plan_move_progress(moves, still_used);
+        let changed = !delta.is_empty();
+        self.apply_delta(delta);
+        changed
+    }
+
+    /// Computes the row-level delta for moving watch history without mutating
+    /// `self` yet, so callers can commit the change in SQLite first.
+    pub(crate) fn plan_move_progress(
+        &self,
+        moves: impl IntoIterator<Item = (String, PlayItem)>,
+        still_used: &HashSet<String>,
+    ) -> WatchDelta {
+        let resolved: Vec<(String, WatchEntry, PlayItem)> = moves
             .into_iter()
             .filter(|(old, item)| *old != item.video_id)
             .filter_map(|(old, item)| {
@@ -158,14 +204,24 @@ impl WatchState {
                 Some((old, source, item))
             })
             .collect();
-        for (old, ..) in &moves {
+        if resolved.is_empty() {
+            return WatchDelta::default();
+        }
+        let mut removed = HashSet::new();
+        for (old, ..) in &resolved {
             if !still_used.contains(old) {
-                self.entries.remove(old);
+                removed.insert(old.clone());
             }
         }
-        let changed = !moves.is_empty();
-        for (_, source, item) in moves {
-            if let Some(destination) = self.entries.get_mut(&item.video_id) {
+        let mut next: HashMap<String, WatchEntry> = HashMap::new();
+        for (_, source, item) in resolved {
+            if !next.contains_key(&item.video_id)
+                && !removed.contains(&item.video_id)
+                && let Some(existing) = self.entries.get(&item.video_id)
+            {
+                next.insert(item.video_id.clone(), existing.clone());
+            }
+            if let Some(destination) = next.get_mut(&item.video_id) {
                 if source.updated > destination.updated {
                     destination.position = source.position;
                     destination.duration = source.duration;
@@ -182,10 +238,24 @@ impl WatchState {
                     episode_label: item.episode_label,
                     ..source
                 };
-                self.entries.insert(item.video_id, moved);
+                next.insert(item.video_id, moved);
             }
         }
-        changed
+        let deleted = removed
+            .into_iter()
+            .filter(|id| !next.contains_key(id))
+            .collect();
+        let upserted = next.into_values().collect();
+        WatchDelta { upserted, deleted }
+    }
+
+    pub(crate) fn apply_delta(&mut self, delta: WatchDelta) {
+        for id in delta.deleted {
+            self.entries.remove(&id);
+        }
+        for entry in delta.upserted {
+            self.entries.insert(entry.video_id.clone(), entry);
+        }
     }
 
     /// The most recent unfinished video of each title, newest first.
