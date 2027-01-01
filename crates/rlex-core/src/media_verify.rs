@@ -146,7 +146,7 @@ fn is_ftyp(head: &[u8]) -> bool {
         && next.is_none_or(|next| atom_size(next).is_some_and(plausible_atom))
 }
 
-fn denylisted(head: &[u8]) -> Result<(), Rejected> {
+pub(crate) fn denylisted(head: &[u8]) -> Result<(), Rejected> {
     const MACHO: &[&[u8]] = &[
         b"\xfe\xed\xfa\xce",
         b"\xfe\xed\xfa\xcf",
@@ -210,6 +210,16 @@ fn is_mpeg_ts(head: &[u8]) -> bool {
 /// portable input, and a component that is harmless here can be a device name,
 /// separator or trailing-dot alias on Windows.
 pub fn validate_p2p_path(path: &Path) -> Result<(), Rejected> {
+    validate_p2p_components(plain_parts(path)?)
+}
+
+/// The same for a subtitle file. Its name is all this says anything about: what's
+/// in it is for [`crate::subtitles::SubtitleText`] to check.
+pub fn validate_p2p_subtitle_path(path: &Path) -> Result<(), Rejected> {
+    safe_name(plain_parts(path)?, crate::subtitles::EXTENSIONS)
+}
+
+fn plain_parts(path: &Path) -> Result<Vec<&str>, Rejected> {
     let mut parts = Vec::new();
     for component in path.components() {
         let Component::Normal(part) = component else {
@@ -220,7 +230,7 @@ pub fn validate_p2p_path(path: &Path) -> Result<(), Rejected> {
         };
         parts.push(part);
     }
-    validate_p2p_components(parts)
+    Ok(parts)
 }
 
 /// Validates raw bencoded P2P path components before `PathBuf` joins them.
@@ -228,6 +238,23 @@ pub fn validate_p2p_path(path: &Path) -> Result<(), Rejected> {
 /// On Windows, `Path` splits on `\`, so checking raw components catches a
 /// single P2P path element containing an embedded `\` or `/`.
 pub fn validate_p2p_components<I, S>(parts: I) -> Result<(), Rejected>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    safe_name(parts, VIDEO_EXTENSIONS)
+}
+
+/// [`validate_p2p_components`] for a subtitle file.
+pub fn validate_p2p_subtitle_components<I, S>(parts: I) -> Result<(), Rejected>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    safe_name(parts, crate::subtitles::EXTENSIONS)
+}
+
+fn safe_name<I, S>(parts: I, extensions: &[&str]) -> Result<(), Rejected>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -250,11 +277,11 @@ where
     let Some(file_name) = last else {
         return Err(Rejected::UnsafePath);
     };
-    let valid_video = Path::new(&file_name)
+    let allowed = Path::new(&file_name)
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
-    if valid_video {
+        .is_some_and(|ext| extensions.contains(&ext.to_ascii_lowercase().as_str()));
+    if allowed {
         Ok(())
     } else {
         Err(Rejected::UnsafePath)
@@ -321,6 +348,17 @@ pub fn mpv_stream_options(url: &str, is_remote_peer: bool) -> Vec<(&'static str,
     }
     options
 }
+
+/// What mpv is set to before it's handed subtitles: their own text formats, and
+/// nowhere to go from there. The video is open by then, with its own options.
+pub const MPV_SUBTITLE_OPTIONS: [(&str, &str); 2] = [
+    (
+        "demuxer-lavf-o",
+        "format_whitelist=[srt,ass,webvtt],protocol_whitelist=[]",
+    ),
+    // Not mpv's own readers, some of which are for playlists.
+    ("sub-demuxer", "lavf"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -455,6 +493,55 @@ mod tests {
         ] {
             assert!(
                 validate_p2p_components(&bad_parts).is_err(),
+                "{bad_parts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn subtitle_names_follow_the_same_rules_as_videos() {
+        for good in [
+            "movie.srt",
+            "Movie/Subs/2_English.SRT",
+            "a.en.vtt",
+            "b.ass",
+            "c.ssa",
+        ] {
+            assert!(
+                validate_p2p_subtitle_path(Path::new(good)).is_ok(),
+                "{good}"
+            );
+            assert!(validate_p2p_path(Path::new(good)).is_err(), "{good}");
+        }
+        for bad in [
+            "../movie.srt",
+            "/root/movie.srt",
+            "Subs/../../movie.srt",
+            "movie.srt.exe",
+            "movie.exe",
+            "readme.txt",
+            "info.nfo",
+            "link.url",
+            "subs.zip",
+            "run.bat",
+            "a.lnk",
+            "a.scr",
+            "movie.mkv",
+            "CON.srt",
+            "com1/movie.srt",
+            "bad:name.srt",
+            "trailing./movie.srt",
+            "bad\u{202e}.srt",
+        ] {
+            assert!(validate_p2p_subtitle_path(Path::new(bad)).is_err(), "{bad}");
+        }
+        for bad_parts in [
+            vec!["bad\\name.srt"],
+            vec!["bad/name.srt"],
+            vec!["..", "a.srt"],
+        ] {
+            assert!(
+                validate_p2p_subtitle_components(&bad_parts).is_err(),
                 "{bad_parts:?}"
             );
         }

@@ -15,6 +15,7 @@ pub mod server;
 pub mod services;
 pub mod sharing;
 pub mod store;
+pub mod subtitles;
 pub mod tracks;
 pub mod tvmaze;
 pub mod watch;

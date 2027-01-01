@@ -449,8 +449,16 @@ impl Client {
 }
 
 /// Percent-encodes a path segment, keeping the `:` Stremio ids are built from.
-fn segment(s: &str) -> String {
+pub(crate) fn segment(s: &str) -> String {
     urlencoding::encode(s).replace("%3A", ":")
+}
+
+/// The first of `keys` that `item` has text for.
+pub(crate) fn text_of(item: &Value, keys: &[&str]) -> Option<String> {
+    let text = keys.iter().filter_map(|key| item[key].as_str());
+    text.map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// Deserializes each element of a JSON array on its own, skipping the bad ones.

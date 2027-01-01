@@ -1,10 +1,18 @@
 use crate::addons::Addon;
 use crate::sharing::Computer;
 use crate::store::{Settings, Store};
+use crate::subtitles::online::Keys;
 use anyhow::anyhow;
 use std::path::PathBuf;
 
 const SETTINGS_FILE: &str = "settings.json";
+
+/// The services that list more subtitles with a key of the user's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleKey {
+    SubDl,
+    OpenSubtitles,
+}
 
 pub struct PreferencesService {
     store: Store,
@@ -45,6 +53,35 @@ impl PreferencesService {
             s.quick_play_movies = movies;
             s.quick_play_shows = shows;
         })
+    }
+
+    pub fn set_online_subtitles(&mut self, on: bool) -> anyhow::Result<()> {
+        self.update(|s| s.no_online_subtitles = !on)
+    }
+
+    /// Saves the user's key for one of the subtitle services; a blank one removes it.
+    pub fn set_subtitle_key(&mut self, service: SubtitleKey, key: &str) -> anyhow::Result<()> {
+        let key = Some(key.trim().to_string()).filter(|key| !key.is_empty());
+        self.update(|s| match service {
+            SubtitleKey::SubDl => s.subdl_api_key = key,
+            SubtitleKey::OpenSubtitles => s.opensubtitles_api_key = key,
+        })
+    }
+
+    pub fn subtitle_key(&self, service: SubtitleKey) -> Option<&str> {
+        match service {
+            SubtitleKey::SubDl => &self.settings.subdl_api_key,
+            SubtitleKey::OpenSubtitles => &self.settings.opensubtitles_api_key,
+        }
+        .as_deref()
+    }
+
+    pub(super) fn subtitle_keys(&self) -> Keys {
+        let key = |service| self.subtitle_key(service).map(str::to_string);
+        Keys {
+            subdl: key(SubtitleKey::SubDl),
+            opensubtitles: key(SubtitleKey::OpenSubtitles),
+        }
     }
 
     pub(super) fn set_omdb_key(&mut self, key: Option<String>) -> anyhow::Result<()> {
@@ -123,6 +160,22 @@ mod tests {
         assert!(prefs.set_cache(true, Some(5)).is_err());
         assert!(!prefs.settings().stream_cache);
         assert_eq!(prefs.settings().cache_gb, None);
+    }
+
+    #[test]
+    fn subtitle_settings_are_kept_and_a_blank_key_is_none() {
+        let store = Store::temporary();
+        let mut prefs = PreferencesService::load(&store);
+        assert!(!prefs.settings().no_online_subtitles, "on until turned off");
+        prefs.set_online_subtitles(false).unwrap();
+        prefs.set_subtitle_key(SubtitleKey::SubDl, " abc ").unwrap();
+        prefs
+            .set_subtitle_key(SubtitleKey::OpenSubtitles, "  ")
+            .unwrap();
+        let saved = PreferencesService::load(&store);
+        assert!(saved.settings().no_online_subtitles);
+        assert_eq!(saved.subtitle_key(SubtitleKey::SubDl), Some("abc"));
+        assert_eq!(saved.subtitle_key(SubtitleKey::OpenSubtitles), None);
     }
 
     #[test]

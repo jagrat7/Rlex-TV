@@ -45,6 +45,11 @@ pub struct Settings {
     pub quick_play_movies: bool,
     #[serde(default)]
     pub quick_play_shows: bool,
+    /// Never looks for subtitles online.
+    pub no_online_subtitles: bool,
+    /// The user's own keys for more subtitles than Stremio's addon has.
+    pub subdl_api_key: Option<String>,
+    pub opensubtitles_api_key: Option<String>,
 }
 
 impl Settings {
