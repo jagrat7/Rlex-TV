@@ -4,6 +4,7 @@
 //!   `NUMBER` shows on both screens, so they know who's asking.
 //! - `POST /pair?code=CODE&name=NAME` trades the code for a token. Each code works once.
 //! - `GET /library` is the library file list as JSON (never manual match rules).
+//! - `GET /library/changes?since=REV` waits for a new library revision.
 //! - `GET /file?path=PATH` is a video, or part of one: only those listed in `rlex.db`.
 //!
 //! All but `/ask` and `/pair` need `Authorization: Bearer TOKEN`.
@@ -58,6 +59,7 @@ pub struct Server {
 struct Shared {
     name: String,
     db_path: PathBuf,
+    changes: tokio::sync::watch::Receiver<u64>,
     reader: Mutex<Option<DbReader>>,
     guests: Mutex<Guests>,
     asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
@@ -125,17 +127,18 @@ pub struct Paired {
 }
 
 impl Server {
-    /// `db_path` is the SQLite profile database (`rlex.db`) to share from.
+    /// Serve committed snapshots and follow writes to this profile.
     pub fn start(
         port: u16,
         name: String,
         devices: Vec<Device>,
-        db_path: PathBuf,
+        store: &crate::store::Store,
         tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let shared = Arc::new(Shared {
             name,
-            db_path,
+            db_path: store.db_path(),
+            changes: store.library_changes.subscribe(),
             reader: Mutex::default(),
             guests: Mutex::new(Guests {
                 devices,
@@ -158,6 +161,7 @@ impl Server {
             .route("/ask", post(ask))
             .route("/pair", post(pair))
             .route("/library", get(library_file))
+            .route("/library/changes", get(library_changes))
             .route("/file", get(video))
             .with_state(shared.clone());
         runtime.spawn(async move { axum::serve(listener, app).await });
@@ -301,15 +305,44 @@ async fn answer_who(here: Here) -> std::io::Result<()> {
     }
 }
 
+pub(crate) const REVISION: &str = "x-rlex-revision";
+pub(crate) const WAIT: Duration = Duration::from_secs(45);
+
+#[derive(Deserialize)]
+struct Since {
+    since: u64,
+}
+
+async fn library_changes(
+    State(s): State<Arc<Shared>>,
+    Query(query): Query<Since>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if !s.lets_in(&headers) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let mut changes = s.changes.clone();
+    if *changes.borrow_and_update() != query.since {
+        return StatusCode::OK;
+    }
+    match tokio::time::timeout(WAIT, changes.changed()).await {
+        Ok(Ok(())) => StatusCode::OK,
+        Ok(Err(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        Err(_) => StatusCode::NO_CONTENT,
+    }
+}
+
 async fn library_file(State(s): State<Arc<Shared>>, request: Request) -> Response {
     if !s.lets_in(request.headers()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // Read first so a commit during serialization can only cause an extra refresh.
+    let revision = s.changes.borrow().to_string();
     let shared = s.clone();
     match tokio::task::spawn_blocking(move || shared.shared_library_json()).await {
         Ok(Some(body)) => (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/json")],
+            [("content-type", "application/json"), (REVISION, &revision)],
             body,
         )
             .into_response(),

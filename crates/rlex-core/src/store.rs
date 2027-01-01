@@ -78,6 +78,7 @@ pub struct Store {
     root: PathBuf,
     read_only: bool,
     db: Arc<Mutex<DbHandle>>,
+    pub(crate) library_changes: tokio::sync::watch::Sender<u64>,
     #[cfg(any(test, feature = "test-support"))]
     _scratch: Option<Arc<tempfile::TempDir>>,
 }
@@ -106,6 +107,7 @@ impl Store {
             root,
             read_only: false,
             db: Arc::new(Mutex::new(DbHandle::Closed)),
+            library_changes: tokio::sync::watch::channel(rand::random()).0,
             #[cfg(any(test, feature = "test-support"))]
             _scratch: None,
         }
@@ -124,6 +126,7 @@ impl Store {
             root: dir.path().to_owned(),
             read_only: false,
             db: Arc::new(Mutex::new(DbHandle::Closed)),
+            library_changes: tokio::sync::watch::channel(rand::random()).0,
             _scratch: Some(dir.into()),
         }
     }

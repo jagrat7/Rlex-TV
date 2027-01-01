@@ -57,7 +57,7 @@ impl Shared {
             )
             .unwrap();
         let (tell, told) = mpsc::channel();
-        let server = Server::start(0, "Den".into(), devices, store.db_path(), move |event| {
+        let server = Server::start(0, "Den".into(), devices, &store, move |event| {
             drop(tell.send(event))
         })
         .unwrap();
@@ -361,4 +361,112 @@ fn stopping_ends_downloads_and_frees_the_port() {
     s.server.take();
     std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, s.port)).unwrap();
     assert!(runtime.block_on(answer.bytes()).is_err());
+}
+
+#[test]
+fn scans_and_manual_placements_reach_the_paired_library_without_restarting() {
+    use crate::services::{LibraryService, WatchService};
+    use crate::sharing;
+
+    let s = Shared::start(Vec::new());
+    on_tokio(async {
+        let peer = sharing::pair(&format!("127.0.0.1:{}", s.port), &s.code())
+            .await
+            .unwrap();
+        let fetch = || sharing::files(&peer);
+        assert_eq!(
+            status(http().get(s.url("/library/changes?since=0"))).await,
+            401
+        );
+        let first = sharing::list(&peer).await.unwrap();
+        assert_eq!(first.files.len(), 1);
+        let mut waiting = Box::pin(first.changes.unwrap().wait());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1300), &mut waiting)
+                .await
+                .is_err()
+        );
+        let paths = [
+            r"C:\TV Shows\Été\Show - 03.MKV",
+            "/tv shows/夏/Show - 02.mkv",
+        ];
+        let mut absolute = local_file(paths[0].into(), "Show - 03", 9000);
+        absolute.quality.resolution = 1080;
+        absolute.modified = 123;
+        absolute.cluster = "series:show".into();
+        let mut other = local_file(paths[1].into(), "Show - 02", 4000);
+        let show = crate::library::Match {
+            id: "tt12345678".into(),
+            kind: "series".into(),
+            name: "Show".into(),
+            poster: None,
+            background: None,
+            year: Some("2026".into()),
+        };
+        other.matched = Some(show.clone());
+        other.place.whole_name = Some(true);
+        other.place.episode = Some((2, 2));
+        let scan = Library {
+            files: vec![absolute.clone(), other.clone()],
+            ..Default::default()
+        };
+        s.store
+            .save_library_scan(&scan, &WatchDelta::default())
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), waiting)
+            .await
+            .unwrap();
+        let listing = sharing::list(&peer).await.unwrap();
+        let fresh = listing.files;
+        assert!(fresh[0].matched.is_none());
+        assert_eq!(fresh[1].place, other.place);
+
+        let mut owner = LibraryService::load(&s.store);
+        let mut rule = MatchRule::new(paths[0].into(), "Show", Some(show));
+        rule.season = Some(2);
+        owner
+            .apply_match_rules(&mut WatchService::load(&s.store), vec![rule])
+            .unwrap();
+        // The commit between listing and subscribing must not be lost.
+        tokio::time::timeout(Duration::from_secs(4), listing.changes.unwrap().wait())
+            .await
+            .unwrap();
+        let files = fetch().await.unwrap();
+        assert_eq!(files[0].parsed, absolute.parsed);
+        assert_eq!(files[0].quality, absolute.quality);
+        assert_eq!(files[0].cluster, absolute.cluster);
+        assert_eq!((files[0].size, files[0].modified), (9000, 123));
+        assert!(files[0].place.by_hand);
+        assert_eq!(files[0].place.season, Some(2));
+        for (file, path) in files.iter().zip(paths) {
+            assert_eq!(file.path.to_str(), Some(path));
+            assert!(file.target().ends_with(urlencoding::encode(path).as_ref()));
+            assert_eq!(file.remote.as_ref().unwrap().token, peer.token);
+        }
+        assert_eq!(files[0].file_name(), "Show - 03.MKV");
+        assert_eq!(files[1].file_name(), "Show - 02.mkv");
+        let store = Store::temporary();
+        let mut client = LibraryService::load(&store);
+        client.set_shared(&peer.token, files);
+        let meta = serde_json::from_value(serde_json::json!({
+            "id":"tt12345678","type":"series","name":"Show","videos":[
+                {"id":"tt12345678:1:1","season":1,"episode":1},
+                {"id":"tt12345678:1:2","season":1,"episode":2},
+                {"id":"tt12345678:2:1","season":2,"episode":1}
+            ]
+        }))
+        .unwrap();
+        client.line_up(&mut WatchService::load(&store), &meta);
+        for _ in 0..2 {
+            let library = client.library();
+            assert_eq!(library.titles().len(), 1);
+            assert_eq!(library.titles()[0].videos().len(), 2);
+            for ep in [1, 2] {
+                let id = format!("tt12345678:2:{ep}");
+                assert_eq!(library.files_for("tt12345678", Some(&id)).len(), 1);
+            }
+            client.set_shared(&peer.token, fetch().await.unwrap());
+        }
+        assert!(LibraryService::load(&store).library().titles().is_empty());
+    });
 }
