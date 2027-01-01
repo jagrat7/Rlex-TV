@@ -12,6 +12,7 @@ use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
 use rlex_core::episode_ratings::EpisodeRatings;
 use rlex_core::library::{Library, LocalFile, Match, MatchSuggestion, parse_name};
+use rlex_core::playback::PictureQuality;
 
 /// A series with `seasons` seasons of `episodes` each.
 fn show(seasons: u32, episodes: u32) -> Meta {
@@ -652,4 +653,75 @@ fn continue_watching_and_next_up_use_the_location_of_the_exact_episode() {
         best.target()
             .starts_with("http://127.0.0.1:7575/file?path=")
     );
+}
+
+/// The places the open sheet's copies are in, from the top.
+fn copies_listed(rt: &Runtime<App>, names: &[&str]) -> Vec<String> {
+    let mut found: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| Some((e.rect[1], e.text?)))
+        .filter_map(|(y, text)| {
+            let name = names.iter().find(|name| text.starts_with(**name))?;
+            Some((y, name.to_string()))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+#[test]
+fn the_best_copy_follows_the_picture_quality_asked_for() {
+    const SMALL_4K: &str = "Show.S01E01.2160p.mkv";
+    const LARGE_HD: &str = "Show.S01E01.1080p.mkv";
+    let copy = |name: &str, size: u64, matched: Option<Match>| {
+        let mut copy = file(&format!("/tv/{name}"), "series:show");
+        copy.size = size;
+        copy.quality = rlex_core::library::parse_quality(name);
+        copy.matched = matched;
+        copy
+    };
+    let files = |matched: Option<Match>| {
+        vec![
+            copy(SMALL_4K, 1_000_000_000, matched.clone()),
+            copy(LARGE_HD, 8_000_000_000, matched),
+        ]
+    };
+    let names = [SMALL_4K, LARGE_HD];
+    let listed_both_ways = |rt: &mut Runtime<App>, id: &str, video: &str| {
+        for (quality, order) in [
+            (PictureQuality::Any, [SMALL_4K, LARGE_HD]),
+            (PictureQuality::High, [LARGE_HD, SMALL_4K]),
+        ] {
+            rt.update(|s, _| s.prefs.set_picture_quality(quality).unwrap());
+            settle(rt);
+            assert_eq!(copies_listed(rt, &names), order, "{id} at {quality:?}");
+            let played = rt.state.ordered_local_files(id, Some(video), Some(3600));
+            assert_eq!(played[0].file_name(), order[0]);
+            assert!(says(rt, "Best"));
+        }
+    };
+
+    let mut meta = show(1, 1);
+    meta.runtime = Some("60 min".into());
+    let mut rt = runtime();
+    rt.set_viewport((1280.0, 1400.0), 1.0);
+    rt.update(|s, _| {
+        s.take_library(Library {
+            files: files(matched_with("tt1")),
+            ..Default::default()
+        })
+    });
+    open(&mut rt, meta);
+    rt.update(|s, _| {
+        let d = s.nav.details.last_mut().unwrap();
+        d.show_sources = false;
+        d.episode = Some("tt1:1:1".into());
+    });
+    settle(&mut rt);
+    listed_both_ways(&mut rt, "tt1", "tt1:1:1");
+
+    rt.update(|s, _| s.nav.details.last_mut().unwrap().show_sources = true);
+    settle(&mut rt);
+    listed_both_ways(&mut rt, "tt1", "tt1:1:1");
 }

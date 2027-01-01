@@ -84,6 +84,8 @@ pub struct Form {
     omdb_key: KeyField,
     subdl_key: KeyField,
     opensubtitles_key: KeyField,
+    /// The playback choice whose list is open, by its title.
+    choosing: Option<&'static str>,
     testing_key: bool,
     /// What the last key test said.
     key_test: Option<Result<Ratings, String>>,
@@ -100,6 +102,7 @@ impl Default for Form {
             omdb_key: KeyField::default(),
             subdl_key: KeyField::default(),
             opensubtitles_key: KeyField::default(),
+            choosing: None,
             testing_key: false,
             key_test: None,
         }
@@ -107,6 +110,10 @@ impl Default for Form {
 }
 
 impl Form {
+    pub(crate) fn close_list(&mut self) {
+        self.choosing = None;
+    }
+
     /// Fills in the keys that are saved.
     pub(crate) fn load_keys(&mut self, prefs: &PreferencesService) {
         let saved = prefs.settings();
@@ -199,6 +206,7 @@ impl App {
     /// Shows `tab` from its top. Going to the Settings page is the caller's job.
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab, tx: &mut Tx) {
         self.settings.tab = tab;
+        self.settings.close_list();
         tx.scroll_to_instant(Page::Settings.key(), 0.0, 0.0);
     }
 
@@ -282,11 +290,12 @@ impl App {
     }
 }
 
-pub fn page(s: &App, cx: &mut Cx<App>) -> El {
+/// An open list goes into `layer`, over the page.
+pub fn page(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let pane = col().key("settings-pane").w_full().max_w(720.0);
     let pane = pane.child(match s.settings.tab {
         SettingsTab::Library => folders(s),
-        SettingsTab::Playback => playback::settings(s),
+        SettingsTab::Playback => playback::settings(s, layer),
         SettingsTab::Sources => sources(s),
         SettingsTab::Computers => computers::settings(s),
         SettingsTab::Downloads => downloads::settings(s),

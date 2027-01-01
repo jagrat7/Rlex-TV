@@ -16,7 +16,7 @@ use crate::app::{App, DetailTarget};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::{LocalFile, LocalVideo};
 use rlex_core::p2p::cache::Playback;
-use rlex_core::p2p::is_hash_rejected;
+use rlex_core::playback::{PictureQuality, PlaybackQuality, is_rejected, order_local_files};
 use rlex_core::services::{EngineStart, FoundStream, StreamResults};
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
 use rlex_player::{Launch, Player};
@@ -59,7 +59,7 @@ impl App {
             return self.play_local_title(&target);
         }
         if target.kind != "series" {
-            return self.play_begun(play_item(&target, None), None);
+            return self.play_begun(play_item(&target, None), None, None);
         }
         let meta = self
             .catalog
@@ -67,6 +67,7 @@ impl App {
         self.run_start(meta, move |s, meta, _| match meta {
             Ok(meta) => {
                 s.collection.line_up(&mut s.history, &meta);
+                let runtime_secs = meta.runtime_secs();
                 let Some(video) = next_up(&meta, s.history.watch()) else {
                     return s.start_failed(anyhow!("No episodes are listed for this show yet."));
                 };
@@ -75,7 +76,7 @@ impl App {
                     poster: meta.poster.clone().or(target.poster),
                     ..target
                 };
-                s.play_begun(play_item(&target, Some(video)), None);
+                s.play_begun(play_item(&target, Some(video)), None, runtime_secs);
             }
             // Offline, a show in the library still plays from its files.
             Err(_) if !s.collection.local_files(&target.id, None).is_empty() => {
@@ -87,7 +88,12 @@ impl App {
 
     /// Plays one video: a local copy if there is one, otherwise a stream from
     /// `known` (results already on screen) or from asking the sources now.
-    pub fn play_video(&mut self, item: PlayItem, known: Option<StreamResults>) {
+    pub fn play_video(
+        &mut self,
+        item: PlayItem,
+        known: Option<StreamResults>,
+        runtime_secs: Option<u32>,
+    ) {
         if !self.begin_start(&item.video_id) {
             return;
         }
@@ -105,13 +111,18 @@ impl App {
                 .catalog
                 .meta(self.prefs.sources(), &item.kind, &item.meta_id);
             return self.run_start(meta, move |s, result, _| {
+                let runtime_secs = result
+                    .as_ref()
+                    .ok()
+                    .and_then(Meta::runtime_secs)
+                    .or(runtime_secs);
                 if let Ok(meta) = result {
                     s.collection.line_up(&mut s.history, &meta);
                 }
-                s.play_begun(item, None);
+                s.play_begun(item, None, runtime_secs);
             });
         }
-        self.play_begun(item, known);
+        self.play_begun(item, known, runtime_secs);
     }
 
     pub fn play_file(&mut self, file: LocalFile, item: PlayItem) {
@@ -126,30 +137,100 @@ impl App {
         }
     }
 
-    fn play_begun(&mut self, item: PlayItem, known: Option<StreamResults>) {
+    pub fn ordered_local_files(
+        &self,
+        meta_id: &str,
+        video_id: Option<&str>,
+        runtime_secs: Option<u32>,
+    ) -> Vec<LocalFile> {
+        let mut files = self.collection.local_files(meta_id, video_id);
+        let runtime_secs = video_id
+            .or(Some(meta_id))
+            .and_then(|id| self.watched_duration_secs(id))
+            .or(runtime_secs);
+        order_local_files(
+            &mut files,
+            self.prefs.settings().playback_quality(),
+            runtime_secs,
+        );
+        files
+    }
+
+    fn watched_duration_secs(&self, video_id: &str) -> Option<u32> {
+        let duration = self.history.watch().get(video_id)?.duration;
+        (duration > 0.0).then_some(duration.round() as u32)
+    }
+
+    fn play_begun(
+        &mut self,
+        item: PlayItem,
+        known: Option<StreamResults>,
+        runtime_secs: Option<u32>,
+    ) {
+        let runtime_secs = self.watched_duration_secs(&item.video_id).or(runtime_secs);
         let movie = item.video_id == item.meta_id;
-        let file = self
-            .collection
-            .local_files(&item.meta_id, (!movie).then_some(item.video_id.as_str()))
+        let video_id = (!movie).then_some(item.video_id.as_str());
+        let prefs = self.prefs.settings().playback_quality();
+        let files = self.ordered_local_files(&item.meta_id, video_id, runtime_secs);
+        if files.len() > 1
+            && runtime_secs.is_none()
+            && prefs.picture_quality != PictureQuality::Any
+            && !item.meta_id.starts_with("local:")
+        {
+            let meta = self
+                .catalog
+                .meta(self.prefs.sources(), &item.kind, &item.meta_id);
+            return self.run_start(meta, move |s, result, _| {
+                let runtime_secs = result.ok().and_then(|m| m.runtime_secs());
+                let video_id = (item.video_id != item.meta_id).then_some(item.video_id.as_str());
+                let file = s
+                    .ordered_local_files(&item.meta_id, video_id, runtime_secs)
+                    .into_iter()
+                    .next();
+                match file {
+                    Some(file) => s.launch_file(&file, item),
+                    None => {
+                        s.start_failed(anyhow!("The file for this is gone. Rescan the library."))
+                    }
+                }
+            });
+        }
+        let file = files
             .into_iter()
             .next()
-            .or_else(|| self.local_copy(&item));
+            .or_else(|| self.local_copy(&item, runtime_secs));
         if let Some(file) = file {
             return self.launch_file(&file, item);
         }
         if item.meta_id.starts_with("local:") {
             return self.start_failed(anyhow!("The file for this is gone. Rescan the library."));
         }
-        let lookup = match known {
+        let streams = match known {
             Some(results) => futures::future::ready(Ok(results)).left_future(),
             None => self
                 .catalog
                 .streams(self.prefs.sources(), &item.kind, &item.video_id)
                 .right_future(),
         };
-        self.run_start(lookup, move |s, results, _| {
-            let picked =
-                results.and_then(|r| pick_stream(&r).cloned().ok_or_else(|| no_stream_reason(&r)));
+        let meta_runtime = if runtime_secs.is_none() && prefs.picture_quality != PictureQuality::Any
+        {
+            self.catalog
+                .meta(self.prefs.sources(), &item.kind, &item.meta_id)
+                .map(|result| result.ok().and_then(|meta| meta.runtime_secs()))
+                .left_future()
+        } else {
+            futures::future::ready(runtime_secs).right_future()
+        };
+        let lookup = futures::future::join(streams, meta_runtime);
+        self.run_start(lookup, move |s, (results, fetched_runtime), _| {
+            let runtime_secs = runtime_secs.or(fetched_runtime);
+            let prefs = s.prefs.settings().playback_quality();
+            let is_series = item.kind == "series";
+            let picked = results.and_then(|r| {
+                rlex_core::playback::pick_stream(&r, prefs, runtime_secs, is_series)
+                    .cloned()
+                    .ok_or_else(|| no_stream_reason(&r))
+            });
             match picked {
                 Ok(found) => s.stream(found, item),
                 Err(err) => s.start_failed(err),
@@ -310,16 +391,22 @@ impl App {
     }
 
     /// A file of an unmatched title, found by its video id.
-    fn local_copy(&self, item: &PlayItem) -> Option<LocalFile> {
+    fn local_copy(&self, item: &PlayItem, runtime_secs: Option<u32>) -> Option<LocalFile> {
         if !item.meta_id.starts_with("local:") {
             return None;
         }
         let title = self.collection.library_title(&item.meta_id)?;
-        title
+        let mut versions = title
             .videos()
             .into_iter()
-            .find(|v| v.video_id == item.video_id || item.video_id == item.meta_id)
-            .and_then(|v| v.versions.into_iter().next())
+            .find(|v| v.video_id == item.video_id || item.video_id == item.meta_id)?
+            .versions;
+        order_local_files(
+            &mut versions,
+            self.prefs.settings().playback_quality(),
+            runtime_secs,
+        );
+        versions.into_iter().next()
     }
 
     /// An unmatched title: the file in progress, else its first unfinished
@@ -343,8 +430,17 @@ impl App {
         let video = in_progress
             .or_else(|| videos.iter().find(|v| !entry(v).is_some_and(|e| e.watched)))
             .or(videos.first());
-        let Some((video, file)) = video.and_then(|v| Some((v, v.versions.first().cloned()?)))
-        else {
+        let Some(video) = video else {
+            return self.start_failed(anyhow!("No files found for this title."));
+        };
+        let mut versions = video.versions.clone();
+        let runtime_secs = self.watched_duration_secs(&video.video_id);
+        order_local_files(
+            &mut versions,
+            self.prefs.settings().playback_quality(),
+            runtime_secs,
+        );
+        let Some(file) = versions.into_iter().next() else {
             return self.start_failed(anyhow!("No files found for this title."));
         };
         let item = local_item(target, video);
@@ -356,15 +452,7 @@ impl App {
 /// faster than P2P, so they win. A P2P one that turned out not to be a
 /// video earlier isn't tried again.
 pub fn pick_stream(results: &StreamResults) -> Option<&FoundStream> {
-    let worth_trying = || results.playable().filter(|f| !is_rejected(f));
-    worth_trying()
-        .find(|f| !f.stream.is_p2p())
-        .or_else(|| worth_trying().next())
-}
-
-fn is_rejected(found: &FoundStream) -> bool {
-    let hash = found.stream.info_hash.as_deref();
-    hash.is_some_and(is_hash_rejected)
+    rlex_core::playback::pick_stream(results, PlaybackQuality::default(), None, false)
 }
 
 /// Why nothing could be picked, worded for a toast.

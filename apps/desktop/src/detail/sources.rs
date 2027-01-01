@@ -145,7 +145,7 @@ fn episode_row(
     let entry = s.history.watch().get(&video.id);
     let watched = entry.is_some_and(|e| e.watched);
     let progress_done = entry.map(|e| e.progress()).filter(|p| *p > 0.0 && !watched);
-    let files = s.collection.local_files(&d.target.id, Some(&video.id));
+    let files = copies(s, d, Some(&video.id));
     let item = play_item(&d.target, Some(video));
 
     // The player's own duration beats the series' typical one.
@@ -329,9 +329,15 @@ fn episode_row(
         )
 }
 
+/// The local copies of the title, or of one of its videos, in the order Play tries them.
+fn copies(s: &App, d: &Detail, video_id: Option<&str>) -> Vec<LocalFile> {
+    let runtime = d.meta().and_then(Meta::runtime_secs);
+    s.ordered_local_files(&d.target.id, video_id, runtime)
+}
+
 /// A movie's sources, folded out under the hero.
 pub fn movie_sources(s: &App, d: &Detail, meta: &Meta) -> El {
-    let files = s.collection.local_files(&meta.id, None);
+    let files = copies(s, d, None);
     col()
         .w_full()
         .pt(16.0)
@@ -348,11 +354,14 @@ pub fn movie_sources(s: &App, d: &Detail, meta: &Meta) -> El {
 
 /// A title that matched nothing online: its own files, and nothing else.
 pub fn local_body(s: &App, d: &Detail) -> El {
-    let videos = s
+    let mut videos = s
         .collection
         .library_title(&d.target.id)
         .map(|title| title.videos())
         .unwrap_or_default();
+    for video in &mut videos {
+        video.versions = copies(s, d, Some(&video.video_id));
+    }
     let mut out = col().key("local").w_full().gap(24.0).pt(12.0);
     if d.target.is_local() {
         out = out.child(muted("This title didn't match anything online, so there are no details or streams. Its files are below."));

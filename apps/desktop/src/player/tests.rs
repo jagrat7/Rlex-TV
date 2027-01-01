@@ -285,3 +285,54 @@ fn a_fullscreen_answer_that_never_comes_times_out() {
     rt.update(|s, tx| s.play_cmd(Cmd::Close, tx));
     assert_eq!((rt.state.full.on, rt.state.full.want), (true, None));
 }
+
+#[test]
+fn default_language_applies_on_start_and_manual_choice_is_never_overridden() {
+    let mut rt = playing();
+    rt.state.prefs.set_default_language(Some("fr")).unwrap();
+    let tracks = vec![
+        Track {
+            id: 1,
+            kind: TrackKind::Audio,
+            title: None,
+            lang: Some("eng".into()),
+            selected: true,
+            forced: false,
+        },
+        Track {
+            id: 2,
+            kind: TrackKind::Audio,
+            title: None,
+            lang: Some("fre".into()),
+            selected: false,
+            forced: false,
+        },
+    ];
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| status.tracks = tracks.clone());
+        s.player_changed(tx);
+    });
+    assert_eq!(sent(&rt), ["set aid 2"]);
+
+    rt.update(|s, tx| {
+        s.play_cmd(Cmd::Select(Choice::Track(TrackKind::Audio, Some(1))), tx);
+    });
+    assert_eq!(sent(&rt), ["set aid 1"]);
+
+    rt.update(|s, tx| {
+        let player = s.player.as_ref().unwrap().player.clone();
+        player.set_status(|status| {
+            status.tracks.push(Track {
+                id: 3,
+                kind: TrackKind::Audio,
+                title: None,
+                lang: Some("ger".into()),
+                selected: false,
+                forced: false,
+            });
+        });
+        s.player_changed(tx);
+    });
+    assert_eq!(sent(&rt), Vec::<String>::new());
+}

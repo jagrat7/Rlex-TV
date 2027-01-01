@@ -426,7 +426,7 @@ impl App {
             Action::Back => self.back(tx),
             Action::Open(target) => self.open_detail(target),
             Action::PlayTitle(target) => self.play_title(target),
-            Action::PlayVideo(item) => self.play_video(item, None),
+            Action::PlayVideo(item) => self.play_video(item, None, None),
             Action::SearchPerson(name) => self.search_person(&name, tx),
             Action::AddSource => {
                 let details = std::mem::take(&mut self.nav.details);
@@ -455,6 +455,7 @@ impl App {
     /// Shows `page` where it was left scrolled.
     pub fn show(&mut self, page: Page, tx: &mut Tx) {
         self.home.filters.close();
+        self.settings.close_list();
         if self.nav.page != page {
             self.nav.page = page;
             tx.scroll_to_instant(page.key(), 0.0, self.scrolled[page as usize].get());
@@ -508,14 +509,14 @@ pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(computers::ask_dialog(s))
             .child(toast::stack(s));
     }
+    // What floats over the page and the top bar.
+    let mut layer = Vec::new();
     let page = match s.nav.page {
         Page::Home => home::page(s, cx),
         Page::Library => library::page(s, cx),
         Page::Search => search::page(s, cx),
-        Page::Settings => settings::page(s, cx),
+        Page::Settings => settings::page(s, cx, &mut layer),
     };
-    // What floats over the page and the top bar.
-    let mut layer = Vec::new();
     let mut root = el()
         .key("app")
         .w_full()

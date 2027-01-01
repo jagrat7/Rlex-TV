@@ -158,9 +158,10 @@ impl App {
         if finder.settled || !opened || busy {
             return Next::Nothing;
         }
-        let default = system_language();
+        let default_language = self.prefs.settings().default_language.as_deref();
+        let fallback = system_language();
         let wanted = chosen
-            .missing_subtitles(&status.tracks, &default)
+            .missing_subtitles_with_default(&status.tracks, default_language, &fallback)
             .filter(|_| !by_hand.contains(&TrackKind::Sub) && finder.refused.len() < MOST_TRIES);
         let Some(wanted) = wanted else {
             finder.settled = true;
@@ -193,7 +194,13 @@ impl App {
 
     /// Lists what's online, unless that's been done.
     pub(super) fn look_online(&mut self) {
-        let language = self.history.tracks().subtitle_language(&system_language());
+        let default = self
+            .prefs
+            .settings()
+            .default_language
+            .clone()
+            .unwrap_or_else(system_language);
+        let language = self.history.tracks().subtitle_language(&default);
         let Some(Screen {
             subtitles: Some(finder),
             item,

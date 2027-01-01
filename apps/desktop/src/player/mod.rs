@@ -180,9 +180,10 @@ impl Screen {
         self.landing.map(|landing| landing.serial)
     }
 
-    /// Switches to the tracks the user chose before, each time the video lists
-    /// new ones, except those picked by hand for this video.
-    fn follow_choices(&mut self, chosen: &TrackChoices) {
+    /// Switches to the tracks the user chose before (or the default language),
+    /// each time the video lists new ones, except those picked by hand for this
+    /// video.
+    fn follow_choices(&mut self, chosen: &TrackChoices, default_language: Option<&str>) {
         let mut listed = self.status.tracks.clone();
         listed.iter_mut().for_each(|t| t.selected = false);
         if listed == self.matched {
@@ -192,7 +193,7 @@ impl Screen {
         for kind in [TrackKind::Audio, TrackKind::Sub] {
             let tracks = &self.status.tracks;
             let Some(id) = chosen
-                .pick(tracks, kind)
+                .pick_with_default(tracks, kind, default_language)
                 .filter(|_| !self.by_hand.contains(&kind))
             else {
                 continue;
@@ -299,7 +300,10 @@ impl App {
             }
             return;
         }
-        screen.follow_choices(self.history.tracks());
+        screen.follow_choices(
+            self.history.tracks(),
+            self.prefs.settings().default_language.as_deref(),
+        );
         if moved >= SAVE_EVERY_SECS {
             self.save_position();
         }
