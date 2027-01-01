@@ -5,7 +5,7 @@ use crate::library::{
     Library, LocalFile, MATCHES_FILE, Match, MatchRule, Place, Quality, parse_name, triage,
 };
 use crate::ratings::{Fetched, Ratings};
-use crate::state::{CatalogService, LibraryService, Preferences, WatchService};
+use crate::services::{CatalogService, LibraryService, PreferencesService, WatchService};
 use crate::store::Store;
 use crate::watch::{PlayItem, WatchState};
 
@@ -252,7 +252,7 @@ fn corrupt_ratings_table_salvages_healthy_library_rules_and_watch() {
     let ratings_rootpage: i64;
     {
         let store = Store::new(root.clone());
-        let prefs = Preferences::load(&store);
+        let prefs = PreferencesService::load(&store);
         let mut lib_svc = LibraryService::load(&store);
         let mut watch_svc = WatchService::load(&store);
         let mut catalog = CatalogService::load(&store);

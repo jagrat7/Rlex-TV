@@ -15,7 +15,7 @@ use crate::app::{App, DetailTarget};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::{LocalFile, LocalVideo};
 use rlex_core::p2p::is_hash_rejected;
-use rlex_core::state::{EngineStart, FoundStream, StreamResults};
+use rlex_core::services::{EngineStart, FoundStream, StreamResults};
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
 use rlex_player::{Launch, Player};
 
@@ -412,7 +412,7 @@ pub fn item_from_entry(entry: &WatchEntry) -> PlayItem {
 mod tests {
     use super::{latest_relevant, next_up, no_stream_reason, pick_stream};
     use rlex_core::addons::Meta;
-    use rlex_core::state::{FoundStream, StreamResults};
+    use rlex_core::services::{FoundStream, StreamResults};
     use rlex_core::watch::{PlayItem, WatchState};
 
     fn show() -> Meta {

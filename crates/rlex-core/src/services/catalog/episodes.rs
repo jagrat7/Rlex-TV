@@ -3,7 +3,7 @@
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
-use super::{CatalogService, Preferences};
+use super::{CatalogService, PreferencesService};
 use crate::addons::Meta;
 use crate::episode_ratings::EpisodeRatings;
 use crate::store;
@@ -26,7 +26,7 @@ impl CatalogService {
     /// already running.
     pub fn episode_ratings_request(
         &mut self,
-        prefs: &Preferences,
+        prefs: &PreferencesService,
         meta: &Meta,
     ) -> Option<EpisodeRatingsRequest> {
         if meta.kind != "series" || meta.videos.is_empty() {
@@ -73,7 +73,7 @@ mod tests {
     fn requests_only_series_with_episodes_once() {
         let mut catalog = CatalogService::load(&store::Store::temporary());
 
-        let prefs = Preferences::load(&catalog.store);
+        let prefs = PreferencesService::load(&catalog.store);
         let movie: Meta = serde_json::from_value(serde_json::json!({
             "id": "tt1", "type": "movie", "name": "Movie"
         }))

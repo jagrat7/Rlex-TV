@@ -305,7 +305,7 @@ fn quick_play_row(
     title: &str,
     about: &str,
     on: bool,
-    set: impl Fn(&mut rlex_core::state::Preferences, bool) -> anyhow::Result<()> + 'static,
+    set: impl Fn(&mut rlex_core::services::PreferencesService, bool) -> anyhow::Result<()> + 'static,
 ) -> El {
     let control = switch(title, on, move |s| {
         if let Err(err) = set(&mut s.prefs, !on) {

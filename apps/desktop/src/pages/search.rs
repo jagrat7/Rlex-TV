@@ -16,7 +16,7 @@ use crate::app::theme::{space, ty};
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{empty_state, error_text, heading, muted, page_title, skeleton};
 use crate::app::{App, Load, Page, icons, scroller};
-use rlex_core::state::{CatalogRow, CatalogService};
+use rlex_core::services::{CatalogRow, CatalogService};
 
 #[cfg(test)]
 mod tests;

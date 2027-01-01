@@ -15,7 +15,7 @@ use crate::app::widgets::{
 };
 use crate::app::{App, Page, icons};
 use rlex_core::p2p::TransferInfo;
-use rlex_core::state::EngineStatus;
+use rlex_core::services::EngineStatus;
 
 #[derive(Default)]
 pub struct Downloads {

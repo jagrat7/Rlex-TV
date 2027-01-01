@@ -1,4 +1,4 @@
-use super::Preferences;
+use super::PreferencesService;
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
 use crate::episode_ratings::EpisodeRatingsState;
 use crate::library::{Library, MatchSuggestion};
@@ -382,7 +382,7 @@ impl CatalogService {
     /// OMDb key allows 1000 requests a day.
     pub fn ratings_request(
         &mut self,
-        prefs: &Preferences,
+        prefs: &PreferencesService,
         imdb_id: &str,
     ) -> Option<RatingsRequest> {
         if !crate::ratings::is_imdb_id(imdb_id) {
@@ -411,7 +411,7 @@ impl CatalogService {
 
     pub fn ratings_fetched(
         &mut self,
-        prefs: &Preferences,
+        prefs: &PreferencesService,
         imdb_id: &str,
         key: Option<String>,
         result: anyhow::Result<Fetched>,
@@ -466,7 +466,7 @@ impl CatalogService {
     /// cached titles the new key might fill in.
     pub fn set_omdb_key(
         &mut self,
-        prefs: &mut Preferences,
+        prefs: &mut PreferencesService,
         key: Option<String>,
     ) -> anyhow::Result<()> {
         let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
@@ -492,7 +492,7 @@ impl CatalogService {
     /// One OMDb request with `key` (blank: the key in use), caching nothing.
     pub fn omdb_test(
         &self,
-        prefs: &Preferences,
+        prefs: &PreferencesService,
         key: &str,
     ) -> anyhow::Result<(
         String,
@@ -512,14 +512,14 @@ impl CatalogService {
     }
 
     /// A test of `key` passed: if it's the key in use, its error is over.
-    pub fn omdb_key_works(&mut self, prefs: &Preferences, key: &str) {
+    pub fn omdb_key_works(&mut self, prefs: &PreferencesService, key: &str) {
         if prefs.omdb_key().as_deref() == Some(key) {
             self.ratings.key_error = None;
         }
     }
 
     /// The configured key, unless it failed within the last hour.
-    fn usable_omdb_key(&self, prefs: &Preferences) -> Option<String> {
+    fn usable_omdb_key(&self, prefs: &PreferencesService) -> Option<String> {
         let resting = self
             .ratings
             .key_error
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn changing_key_persists_and_invalidates_both_caches() {
         let store = Store::temporary();
-        let mut prefs = Preferences::load(&store);
+        let mut prefs = PreferencesService::load(&store);
         let mut catalog = CatalogService::load(&store);
         catalog.ratings.cache.insert("tt1", Ratings::default());
         catalog.ratings.cache.save(&store);
@@ -558,7 +558,7 @@ mod tests {
         assert!(catalog.ratings("tt1").is_none());
         assert!(catalog.episode_ratings("tt1").is_none());
         assert_eq!(
-            Preferences::load(&store).own_omdb_key().as_deref(),
+            PreferencesService::load(&store).own_omdb_key().as_deref(),
             Some("custom")
         );
     }

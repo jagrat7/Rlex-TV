@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 const SETTINGS_FILE: &str = "settings.json";
 
-pub struct Preferences {
+pub struct PreferencesService {
     store: Store,
     settings: Settings,
 }
 
-impl Preferences {
+impl PreferencesService {
     pub fn load(store: &Store) -> Self {
         Self {
             settings: store.load(SETTINGS_FILE),
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn failed_write_does_not_publish_changes() {
         let dir = Store::temporary();
-        let mut prefs = Preferences::load(&dir);
+        let mut prefs = PreferencesService::load(&dir);
         std::fs::create_dir(dir.root().join(SETTINGS_FILE)).unwrap();
         assert!(prefs.set_cache(true, Some(5)).is_err());
         assert!(!prefs.settings().stream_cache);
@@ -130,12 +130,12 @@ mod tests {
         let store = Store::temporary();
         let path = store.root().join(SETTINGS_FILE);
         std::fs::write(&path, b"{").unwrap();
-        let mut preview = Preferences::load(&store.clone().read_only());
+        let mut preview = PreferencesService::load(&store.clone().read_only());
         preview.set_quick_play(true, true).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
-        let mut live = Preferences::load(&store);
+        let mut live = PreferencesService::load(&store);
         assert!(!path.exists());
         live.set_quick_play(true, false).unwrap();
-        assert!(Preferences::load(&store).settings.quick_play_movies);
+        assert!(PreferencesService::load(&store).settings.quick_play_movies);
     }
 }

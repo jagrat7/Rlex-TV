@@ -31,7 +31,7 @@ use episode_ratings::EpisodesTab;
 use match_dialog::MatchDialog;
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
-use rlex_core::state::StreamResults;
+use rlex_core::services::StreamResults;
 use rlex_core::watch::PlayItem;
 
 /// Descriptions longer than this are cut in the hero, so they're shown in
