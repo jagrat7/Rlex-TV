@@ -14,12 +14,15 @@ use librqbit::ManagedTorrent;
 use tokio::io::AsyncReadExt as _;
 
 use super::{Engine, P2pFile, files_of, pick_file, selected};
-use crate::subtitles::{Offer, SubtitleText, companions};
+use crate::subtitles::{MAX_BYTES, Offer, SubtitleText, companions};
 
 /// For each file. The video plays meanwhile.
 const FETCH: Duration = Duration::from_secs(30);
 
-/// Which of `files` are subtitles for the video at `video`.
+/// For all of a video's together, which are kept while it plays.
+const MOST_BYTES: u64 = 4 * MAX_BYTES as u64;
+
+/// Which of `files` are subtitles for the video at `video`, up to [`MOST_BYTES`].
 pub(super) fn with_video(files: &[P2pFile], video: usize) -> Vec<usize> {
     let videos = files.iter().filter(|file| file.valid_video()).count();
     let subtitles = files
@@ -27,7 +30,14 @@ pub(super) fn with_video(files: &[P2pFile], video: usize) -> Vec<usize> {
         .enumerate()
         .filter(|(_, file)| file.valid_subtitle())
         .map(|(index, file)| (index, file.path.as_path()));
-    companions(&files[video].path, videos == 1, subtitles)
+    let mut wanted = companions(&files[video].path, videos == 1, subtitles);
+    let mut room = MOST_BYTES;
+    wanted.retain(|&index| {
+        let left = room.checked_sub(files[index].len);
+        room = left.unwrap_or(room);
+        left.is_some()
+    });
+    wanted
 }
 
 /// Reads those at `wanted`, leaving out any that don't arrive or aren't subtitles.

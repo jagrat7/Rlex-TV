@@ -233,7 +233,8 @@ What a source sends may not be what it says. Rlex checks that a P2P file starts 
 playing it, and only ever saves videos, and the text of subtitles, under the names a P2P source gives.
 A subtitle file, packed or online, has to be subtitles from its first line on: programs, archives, web
 pages and scripts are refused whatever they're called, and the player gets the checked text, never an
-address. Rlex never replaces or deletes a file it didn't make. A stream can't send the
+address. An `.ass` file keeps the fonts it carries, if they start and are named as fonts; anything else
+packed in it is left out. Rlex never replaces or deletes a file it didn't make. A stream can't send the
 player to other addresses, except an HLS one (a `.m3u8` address), which can only lead to other web
 addresses.
 
