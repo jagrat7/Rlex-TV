@@ -54,7 +54,9 @@ impl Shared {
                         let message = &*(event.data as *const LogMessage);
                         (string(message.prefix), string(message.text))
                     };
-                    log::warn!("mpv {prefix}: {}", text.trim_end());
+                    // It can quote subtitles it was given, which are long.
+                    let text: String = text.trim_end().chars().take(500).collect();
+                    log::warn!("mpv {prefix}: {text}");
                 }
                 // Not `video-out-params`: mpv 0.37 doesn't update it for this.
                 EVENT_COMMAND_REPLY if event.userdata == FILTER_SET => as_coded = event.error >= 0,
