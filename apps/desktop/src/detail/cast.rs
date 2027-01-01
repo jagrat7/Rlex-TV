@@ -5,8 +5,8 @@ use rune::{El, Tx};
 
 use crate::app::detail::Detail;
 use crate::app::home::shelf;
-use crate::app::poster::{Card, POSTER_H, skeleton_strip};
-use crate::app::strip::strip;
+use crate::app::poster::Card;
+use crate::app::strip::{skeleton_strip, strip};
 use crate::app::{Action, App, Load, icons};
 use rlex_core::addons::Meta;
 use rlex_core::cast::{self, Person};
@@ -45,9 +45,9 @@ impl App {
 /// as a line of text ([`names`]).
 pub fn section(s: &App, d: &Detail, scale: f32) -> Option<El> {
     let body = match d.cast.as_ref()? {
-        Load::Loading => skeleton_strip(),
+        Load::Loading => skeleton_strip(1),
         Load::Ready(people) if has_portraits(people) => {
-            strip(s, &format!("cast-{}", d.id), people.len(), POSTER_H, |i| {
+            strip(s, &format!("cast-{}", d.id), people.len(), 1, |i| {
                 card(s, &people[i], scale)
             })
             // One Tab stop, so the cast never stands between the episodes
