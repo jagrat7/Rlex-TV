@@ -47,7 +47,7 @@ keeping the screen on, the window's icon and the taskbar.
 | Path | Does |
 | --- | --- |
 | **`crates/rlex-core/src/`** | |
-| `state.rs` | The backend: settings, library, history, sources, ratings and the engine; slow work comes back as futures |
+| `state/` | App owns preferences, library, watch history, catalog, P2P and sharing services directly. Requests return owned futures for the host to schedule. |
 | `addons.rs` | Stremio addon protocol client and types; Cinemeta |
 | `cast.rs` | A title's cast, characters and portraits, from TVmaze and Wikidata |
 | `ratings.rs`, `episode_ratings.rs` | A title's scores, and its episodes' |
@@ -59,7 +59,7 @@ keeping the screen on, the window's icon and the taskbar.
 | `server.rs` | Sends this library to them |
 | `tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
 | `watch.rs` | Watch history, resume points, Continue watching |
-| `store.rs` | Data paths and atomic JSON files |
+| `store.rs` | Per-profile roots, read-only previews and atomic JSON writes |
 | `runtime.rs` | The Tokio runtime |
 | **`crates/rlex-player/src/`** | |
 | `lib.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |

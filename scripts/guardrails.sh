@@ -31,6 +31,12 @@ if found=$(git grep -nE 'use[[:space:]]+crate::(\*|\{[^}]*[{,[:space:]]\*)' -- '
   echo "$found"
 fi
 
+# Resolve the user profile at desktop startup. Services and pages use the supplied root.
+if found=$(git grep -nE '(^|[^[:alnum:]_])data_dir\(' -- 'crates/rlex-core/src/*.rs' 'apps/desktop/src/*.rs' ':!crates/rlex-core/src/store.rs' ':!apps/desktop/src/app.rs' ':!apps/desktop/src/main.rs'); then
+  fail "use the profile supplied at startup instead of resolving the data directory:"
+  echo "$found"
+fi
+
 for crate_root in crates/rlex-core/src/lib.rs apps/desktop/src/lib.rs apps/desktop/src/main.rs; do
   grep -qE '^#!\[forbid\(unsafe_code\)\]' "$crate_root" ||
     fail "$crate_root must have #![forbid(unsafe_code)]"
