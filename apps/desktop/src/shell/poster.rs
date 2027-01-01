@@ -5,6 +5,7 @@
 //! starts the title straight away, and an info button when clicking the card
 //! itself already plays (Continue watching).
 
+use rlex_core::library::LocalFile;
 use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, text};
 
 use crate::app::images::px;
@@ -19,10 +20,39 @@ pub const CAPTION_H: f32 = 50.0;
 const ART_STEP: f32 = 24.0;
 const RADIUS: f32 = 10.0;
 
+/// One label per location, independent of copy quality and response order.
+pub fn remote_label<'a>(files: impl IntoIterator<Item = &'a LocalFile>) -> Option<String> {
+    let mut local = false;
+    let mut peers = std::collections::BTreeMap::new();
+    for file in files {
+        match &file.remote {
+            Some(r) => {
+                peers.insert(&r.token, r.computer.as_str());
+            }
+            None => local = true,
+        }
+    }
+    let mut names: Vec<_> = peers.into_values().collect();
+    names.sort_unstable();
+    let place = match names.as_slice() {
+        [] => return None,
+        [name] if !name.trim().is_empty() => name.to_string(),
+        [_] => "another computer".into(),
+        [a, b] if a != b && !local && a.len() + b.len() <= 22 => format!("{a}, {b}"),
+        _ => format!("{} computers", names.len()),
+    };
+    Some(if local {
+        format!("On disk + {place}")
+    } else {
+        format!("On {place}")
+    })
+}
+
 pub struct Card {
     key: String,
     title: String,
     subtitle: Option<String>,
+    availability: Option<String>,
     poster: Option<String>,
     progress: Option<f32>,
     rating: Option<String>,
@@ -40,6 +70,7 @@ impl Card {
             key: key.into(),
             title: title.into(),
             subtitle: None,
+            availability: None,
             poster: None,
             progress: None,
             rating: None,
@@ -55,6 +86,10 @@ impl Card {
     /// The year, or an episode label; shown under the title.
     pub fn subtitle(mut self, subtitle: Option<String>) -> Self {
         self.subtitle = subtitle;
+        self
+    }
+    pub fn availability(mut self, label: Option<String>) -> Self {
+        self.availability = label;
         self
     }
     pub fn poster(mut self, url: Option<&str>) -> Self {
@@ -143,6 +178,23 @@ impl Card {
                     .radius(5.0)
                     .fill(Color::BLACK.alpha(0.72))
                     .child(crate::app::ratings::badges(None, Some(score), true).unwrap_or_else(el)),
+            );
+        }
+        if let Some(label) = &self.availability {
+            frame = frame.child(
+                el().absolute(8.0, if self.rating.is_some() { 36.0 } else { 8.0 })
+                    .max_w(w - 16.0)
+                    .px(7.0)
+                    .py(4.0)
+                    .radius(5.0)
+                    .fill(Color::BLACK.alpha(0.82))
+                    .child(
+                        text(label.clone())
+                            .font(ty::CAPTION)
+                            .color(Color::WHITE)
+                            .truncate()
+                            .help_when_truncated(label.clone()),
+                    ),
             );
         }
         if self.busy {

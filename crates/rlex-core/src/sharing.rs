@@ -18,7 +18,7 @@ use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::library::{Library, LocalFile, plain};
+use crate::library::{LocalFile, plain};
 use crate::server::{self, ANSWER_WITHIN, Here, Paired, WHO, WHO_PORT};
 
 pub const PORT: u16 = 7575;
@@ -253,10 +253,51 @@ fn let_in(address: &str, paired: Paired) -> anyhow::Result<Computer> {
     })
 }
 
+pub struct Listing {
+    pub files: Vec<LocalFile>,
+    pub changes: Option<Changes>,
+}
+
+/// Only peers advertising revision support get a long-lived request, pinned
+/// to the address that supplied the authenticated listing.
+pub struct Changes {
+    remote: Arc<Remote>,
+    revision: u64,
+}
+
+impl Changes {
+    /// A change or a broken connection calls for a fresh address race.
+    pub async fn wait(self) {
+        static WATCH: LazyLock<reqwest::Client> =
+            LazyLock::new(|| client(server::WAIT + Duration::from_secs(10)));
+        let url = format!(
+            "http://{}/library/changes?since={}",
+            self.remote.address, self.revision
+        );
+        loop {
+            // Coalesce bursts of changes and bound retries from a faulty peer.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let answer = WATCH
+                .get(&url)
+                .bearer_auth(&self.remote.token)
+                .timeout(server::WAIT + Duration::from_secs(15))
+                .send()
+                .await;
+            if !matches!(answer, Ok(response) if response.status() == StatusCode::NO_CONTENT) {
+                return;
+            }
+        }
+    }
+}
+
+pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
+    Ok(list(computer).await?.files)
+}
+
 /// The list `computer` shares, from whichever of its addresses gives it first.
 /// Another computer may have one of them by now, so a refusal only counts once
 /// they've all answered.
-async fn list(computer: &Computer) -> anyhow::Result<Option<Response>> {
+pub async fn list(computer: &Computer) -> anyhow::Result<Listing> {
     let mut tries: FuturesUnordered<_> = computer
         .addresses
         .iter()
@@ -268,12 +309,22 @@ async fn list(computer: &Computer) -> anyhow::Result<Option<Response>> {
         })
         .collect();
     let mut refusals = Vec::new();
+    let mut invalid = None;
     while let Some(answer) = tries.next().await {
         match answer {
-            Ok(answer) if answer.status() == StatusCode::OK => return Ok(Some(answer)),
+            Ok(answer) if answer.status() == StatusCode::OK => {
+                // A stale address may now serve an unrelated page with status 200.
+                match listed(computer, answer).await {
+                    Ok(files) => return Ok(files),
+                    Err(err) => invalid = Some(err),
+                }
+            }
             Ok(answer) => refusals.push(answer.status()),
             Err(err) => log::debug!("{}: {:?}", computer.name, err.without_url()),
         }
+    }
+    if let Some(err) = invalid {
+        return Err(err);
     }
     if refusals.contains(&StatusCode::UNAUTHORIZED) {
         bail!(
@@ -282,7 +333,10 @@ async fn list(computer: &Computer) -> anyhow::Result<Option<Response>> {
     }
     // Let in, but with nothing to share yet.
     if refusals.contains(&StatusCode::NOT_FOUND) {
-        return Ok(None);
+        return Ok(Listing {
+            files: Vec::new(),
+            changes: None,
+        });
     }
     match refusals.first() {
         Some(status) => bail!("It couldn't list its videos ({status})"),
@@ -290,30 +344,38 @@ async fn list(computer: &Computer) -> anyhow::Result<Option<Response>> {
     }
 }
 
-/// The files `computer` shares.
-pub async fn files(computer: &Computer) -> anyhow::Result<Vec<LocalFile>> {
-    let Some(answer) = list(computer).await? else {
-        return Ok(Vec::new());
-    };
+async fn listed(computer: &Computer, answer: Response) -> anyhow::Result<Listing> {
+    #[derive(Deserialize)]
+    struct Body {
+        files: Vec<LocalFile>,
+    }
     // Pin playback to the peer that actually supplied the list, even when
     // we found it by name. A later DNS answer can't redirect the key.
     let peer = answer
         .remote_addr()
         .ok_or_else(|| anyhow!("Missing address for the video"))?;
-    let library: Library = read(answer, MOST_LISTED).await?;
+    let revision = answer
+        .headers()
+        .get(server::REVISION)
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    let library: Body = read(answer, MOST_LISTED).await?;
     let remote = Arc::new(Remote {
         computer: computer.name.clone(),
         address: peer.to_string(),
         token: computer.token.clone(),
     });
     let videos = library.files.into_iter();
-    Ok(videos
+    let files = videos
         .filter_map(LocalFile::distrusted)
         .map(|file| LocalFile {
             remote: Some(remote.clone()),
             ..file
         })
-        .collect())
+        .collect();
+    Ok(Listing {
+        files,
+        changes: revision.map(|revision| Changes { remote, revision }),
+    })
 }
 
 /// Its address on Tailscale, which works away from home too.
@@ -466,6 +528,10 @@ mod tests {
         for stale in ["401 Unauthorized", "404 Not Found", "302 Found"] {
             let found = list(vec![answering(refusing(stale), now), den()]).unwrap();
             assert_eq!(found.len(), 1, "{stale}");
+        }
+        for stale in ["{}", "<html>old address</html>"] {
+            let found = list(vec![answering(giving(stale), now), den()]).unwrap();
+            assert_eq!(found.len(), 1);
         }
         // On their own, they say what's wrong.
         let refused = list(vec![

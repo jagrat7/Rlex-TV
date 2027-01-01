@@ -11,7 +11,7 @@ use rune::{Cx, El, SurfaceFit, col, el, row, text};
 
 use crate::app::format::{fmt_runtime, fmt_time_left, short_episode};
 use crate::app::play::item_from_entry;
-use crate::app::poster::{CARD_W, Card, POSTER_H, skeleton_strip};
+use crate::app::poster::{CARD_W, Card, POSTER_H, remote_label, skeleton_strip};
 use crate::app::ratings::badges;
 use crate::app::strip::strip;
 use crate::app::theme::{space, t, ty};
@@ -216,6 +216,15 @@ pub fn meta_strip(s: &App, key: &str, items: &[Meta], scale: f32) -> El {
     })
 }
 
+fn catalog_availability(s: &App, id: &str) -> Option<String> {
+    let library = s.collection.library();
+    let belongs =
+        |f: &&rlex_core::library::LocalFile| f.matched.as_ref().is_some_and(|m| m.id == id);
+    let mut peers = library.shared.iter().filter(belongs).peekable();
+    peers.peek()?;
+    remote_label(peers.chain(library.files.iter().filter(belongs).take(1)))
+}
+
 pub fn meta_card(s: &App, i: usize, meta: &Meta, width: f32, scale: f32) -> El {
     let target = DetailTarget::from_meta(meta);
     title_card_actions(
@@ -223,6 +232,7 @@ pub fn meta_card(s: &App, i: usize, meta: &Meta, width: f32, scale: f32) -> El {
         Card::new(format!("{i}"), meta.name.clone())
             .poster(meta.poster.as_deref())
             .subtitle(meta.year_label().map(str::to_string))
+            .availability(catalog_availability(s, &meta.id))
             .rating(meta.imdb_rating.as_deref())
             .width(width)
             .busy(s.is_starting(&meta.id)),
@@ -251,6 +261,10 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
                     entry.episode_label.as_deref().map(short_episode),
                     left,
                 ])))
+                .availability(remote_label(
+                    &s.collection
+                        .local_files(&entry.meta_id, Some(&entry.video_id)),
+                ))
                 .progress(Some(entry.progress()))
                 .busy(s.is_starting(&entry.video_id)),
             &entry.kind,
@@ -274,7 +288,8 @@ fn recently_added(s: &App, scale: f32) -> Option<El> {
             s,
             Card::new(format!("{i}"), title.name.clone())
                 .poster(title.poster.as_deref())
-                .subtitle(title.year.clone())
+                .subtitle(crate::app::library::library_caption(title))
+                .availability(remote_label(&title.files))
                 .busy(s.is_starting(&title.meta_id)),
             &title.kind,
             Action::PlayTitle(target.clone()),
@@ -322,6 +337,7 @@ fn billboard(s: &App, width: f32, height: f32) -> Option<El> {
             .then(|| meta.runtime.as_deref().map(fmt_runtime))
             .flatten(),
         Some(if series { "Series" } else { "Movie" }.to_string()),
+        catalog_availability(s, &meta.id),
     ]);
 
     let mut info = col()

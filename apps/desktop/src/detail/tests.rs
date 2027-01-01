@@ -556,3 +556,100 @@ fn the_sheet_opens_on_the_files_that_were_matched() {
     // Season two's first.
     assert_eq!(opened_with("/tv/Trip - 13.mkv"), (Some(2), false));
 }
+
+fn shared_episode(computer: &str, episode: u32) -> LocalFile {
+    let mut episode = file(&format!("/tv/Show - {episode:02}.mkv"), "series:show");
+    episode.matched = matched_with("tt1");
+    episode.remote = Some(std::sync::Arc::new(rlex_core::sharing::Remote {
+        computer: computer.into(),
+        token: computer.into(),
+        address: "127.0.0.1:7575".into(),
+    }));
+    episode
+}
+
+#[test]
+fn a_peer_arriving_after_the_sheet_opens_updates_the_episode_and_both_shelves() {
+    let mut rt = opened(show(2, 2));
+    press(&mut rt, "season-2");
+    assert!(!has(&rt, "on-disk"));
+    rt.update(|s, _| s.take_shared("Den", vec![shared_episode("Den", 3)]));
+    settle(&mut rt);
+    assert!(has(&rt, "on-disk"));
+    assert!(says(&rt, "On Den"));
+    assert_eq!(
+        rt.state
+            .collection
+            .local_files("tt1", Some("tt1:2:1"))
+            .len(),
+        1
+    );
+    rt.update(|s, _| {
+        s.take_shared(
+            "Office",
+            vec![shared_episode("Office", 3), shared_episode("Office", 4)],
+        )
+    });
+    settle(&mut rt);
+    assert!(says(&rt, "On Den, Office"));
+    key(&mut rt, Key::Escape);
+    assert!(says(&rt, "New in your library"));
+    assert!(says(&rt, "On Den, Office") && says(&rt, "2 episodes"));
+    rt.update(|s, tx| s.act(crate::app::Action::Go(crate::app::Page::Library), tx));
+    settle(&mut rt);
+    assert!(says(&rt, "My Library"));
+    assert!(says(&rt, "On Den, Office") && says(&rt, "2 episodes"));
+    rt.update(|s, _| {
+        s.take_shared("Office", Vec::new());
+        let mut mine = file("/tv/Show.S02E01.mkv", "series:show");
+        mine.matched = matched_with("tt1");
+        s.take_library(Library {
+            files: vec![mine],
+            ..Default::default()
+        });
+    });
+    settle(&mut rt);
+    assert!(says(&rt, "On disk + Den") && says(&rt, "1 episode"));
+    rt.update(|s, _| s.take_shared("Den", Vec::new()));
+    settle(&mut rt);
+    assert!(!says(&rt, "Den"));
+}
+
+#[test]
+fn continue_watching_and_next_up_use_the_location_of_the_exact_episode() {
+    let mut rt = runtime();
+    rt.set_viewport((1280.0, 1800.0), 1.0);
+    let meta = show(1, 2);
+    let item = crate::app::play::play_item(&DetailTarget::from_meta(&meta), meta.videos.get(1));
+    rt.update(|s, _| {
+        s.history.record(&item, 300.0, 3600.0);
+        s.take_shared("Den", vec![shared_episode("Den", 1)]);
+    });
+    settle(&mut rt);
+    let badges = |rt: &Runtime<App>| {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some("On Den"))
+            .count()
+    };
+    assert!(says(&rt, "Continue watching"));
+    assert_eq!(badges(&rt), 1, "only the library card");
+    rt.update(|s, _| s.take_shared("Den", vec![shared_episode("Den", 2)]));
+    settle(&mut rt);
+    assert_eq!(badges(&rt), 2, "the resume card now has a copy too");
+    open(&mut rt, meta);
+    let app = &rt.state;
+    let Some((super::Primary::Video(next), label)) = app.primary(&app.nav.details[0]) else {
+        panic!("the sheet should offer to play the shared episode");
+    };
+    assert_eq!(next.video_id, item.video_id);
+    assert!(label.starts_with("Resume"));
+    let best = &app
+        .collection
+        .local_files(&next.meta_id, Some(&next.video_id))[0];
+    assert_eq!(best.remote.as_ref().unwrap().computer, "Den");
+    assert!(
+        best.target()
+            .starts_with("http://127.0.0.1:7575/file?path=")
+    );
+}

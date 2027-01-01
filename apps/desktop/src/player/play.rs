@@ -88,9 +88,30 @@ impl App {
     /// Plays one video: a local copy if there is one, otherwise a stream from
     /// `known` (results already on screen) or from asking the sources now.
     pub fn play_video(&mut self, item: PlayItem, known: Option<StreamResults>) {
-        if self.begin_start(&item.video_id) {
-            self.play_begun(item, known);
+        if !self.begin_start(&item.video_id) {
+            return;
         }
+        // Continue watching can start before any sheet has loaded this show's
+        // catalog. Resolve absolute numbers before falling back to streams.
+        if item.kind == "series"
+            && known.is_none()
+            && self.collection.needs_shared_alignment(&item.meta_id)
+            && self
+                .collection
+                .local_files(&item.meta_id, Some(&item.video_id))
+                .is_empty()
+        {
+            let meta = self
+                .catalog
+                .meta(self.prefs.sources(), &item.kind, &item.meta_id);
+            return self.run_start(meta, move |s, result, _| {
+                if let Ok(meta) = result {
+                    s.collection.line_up(&mut s.history, &meta);
+                }
+                s.play_begun(item, None);
+            });
+        }
+        self.play_begun(item, known);
     }
 
     pub fn play_file(&mut self, file: LocalFile, item: PlayItem) {

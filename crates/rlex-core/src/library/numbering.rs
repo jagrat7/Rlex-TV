@@ -115,6 +115,14 @@ impl LocalFile {
         (!key.is_empty()).then_some(key)
     }
 
+    /// Keep a placement already resolved by the owner, even if our catalog
+    /// is incomplete. Only infer missing placements in the in-memory copy.
+    pub(crate) fn align_shared(&mut self, catalog: &Catalog) {
+        if self.place.episode.is_none() {
+            self.line_up(catalog);
+        }
+    }
+
     /// Finds this file's episode in its title's `catalog`; `true` when that
     /// changed what it is.
     pub(crate) fn line_up(&mut self, catalog: &Catalog) -> bool {

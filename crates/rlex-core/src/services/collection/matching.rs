@@ -161,15 +161,22 @@ impl LibraryService {
             return;
         }
         let of_show = |file: &LocalFile| file.matched.as_ref().is_some_and(|m| m.id == meta.id);
+        let catalog = Catalog::new(meta);
+        for file in &mut self.library.shared {
+            if of_show(file) {
+                file.align_shared(&catalog);
+            }
+        }
+        self.catalogs.insert(meta.id.clone(), catalog);
         let before = self.progress_snapshot(of_show);
         if before.is_empty() {
             return;
         }
-        let catalog = Catalog::new(meta);
+        let catalog = &self.catalogs[&meta.id];
         let (indices, mut files) = self.stage_files(&before);
         let changed = files
             .iter_mut()
-            .fold(false, |changed, file| file.line_up(&catalog) | changed);
+            .fold(false, |changed, file| file.line_up(catalog) | changed);
         if !changed {
             return;
         }

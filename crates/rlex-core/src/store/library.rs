@@ -342,6 +342,7 @@ impl Store {
             bump_library_revision(&tx)?;
             apply_watch_delta_tx(&tx, watch_delta)?;
             tx.commit()?;
+            self.library_changes.send_replace(rand::random());
             Ok(())
         })
     }
@@ -404,6 +405,7 @@ impl Store {
             }
             apply_watch_delta_tx(&tx, watch_delta)?;
             tx.commit()?;
+            self.library_changes.send_replace(rand::random());
             Ok(())
         })
     }

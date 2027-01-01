@@ -1,10 +1,9 @@
 //! The user's other computers: sharing this library with them, and watching
 //! from theirs. One that shares shows up on the others by name; pressing
-//! Connect there asks the user here to allow it. Their files join the library's own at launch, then
-//! once a minute while a page that lists them shows, and leave it while their computer can't be
-//! reached.
+//! Connect there asks the user here to allow it. Follow live changes on
+//! connected peers and retry older or unavailable peers once a minute.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text};
@@ -43,6 +42,8 @@ pub struct Computers {
     found: HashMap<String, Result<usize, String>>,
     /// When to ask them again, on the poll clock; `None` before the first time.
     next: Option<f64>,
+    loading: HashSet<String>,
+    watching: HashMap<String, oneshot::Sender<()>>,
 }
 
 /// Waiting to be allowed by another computer.
@@ -159,7 +160,17 @@ impl App {
     /// Adds the computer that let this one in, or says why none did.
     fn connected(&mut self, paired: anyhow::Result<Computer>) -> bool {
         let added = paired.and_then(|computer| {
+            let previous = self
+                .prefs
+                .settings()
+                .computers
+                .iter()
+                .find(|c| c.addresses.first() == computer.addresses.first())
+                .map(|c| c.token.clone());
             self.prefs.add_computer(computer.clone())?;
+            if let Some(old) = previous {
+                self.forget_library(&old);
+            }
             Ok(computer)
         });
         match added {
@@ -193,8 +204,14 @@ impl App {
 
     fn load_computer(&mut self, computer: Computer) {
         let token = computer.token.clone();
-        let work = async move { sharing::files(&computer).await };
+        if self.computers.watching.contains_key(&token)
+            || !self.computers.loading.insert(token.clone())
+        {
+            return;
+        }
+        let work = async move { sharing::list(&computer).await };
         self.bg.run(work, move |s, files, _| {
+            s.computers.loading.remove(&token);
             // Removed while it was answering.
             if !s
                 .prefs
@@ -206,27 +223,48 @@ impl App {
                 return;
             }
             let (files, found) = match files {
-                Ok(files) => {
+                Ok(sharing::Listing { files, changes }) => {
+                    if let Some(changes) = changes {
+                        s.watch_computer(token.clone(), changes);
+                    }
                     let count = files.len();
                     (files, Ok(count))
                 }
                 Err(err) => (Vec::new(), Err(format!("{err:#}"))),
             };
-            s.collection.set_shared(&token, files);
+            s.take_shared(&token, files);
             s.computers.found.insert(token, found);
         });
     }
 
-    /// Asks the other computers what they share: once at launch, then once a
-    /// minute while My Library or their tab shows.
+    fn watch_computer(&mut self, token: String, changes: sharing::Changes) {
+        let (cancel, cancelled) = oneshot::channel();
+        self.computers.watching.insert(token.clone(), cancel);
+        let bg = self.bg.clone();
+        // This subscription lives beyond an individual frame or headless render.
+        rlex_core::runtime::get().spawn(async move {
+            tokio::select! {
+                _ = cancelled => return,
+                _ = changes.wait() => {}
+            }
+            bg.update(move |s, _| {
+                s.computers.watching.remove(&token);
+                if let Some(peer) = s
+                    .prefs
+                    .settings()
+                    .computers
+                    .iter()
+                    .find(|c| c.token == token)
+                {
+                    s.load_computer(peer.clone());
+                }
+            });
+        });
+    }
+
+    /// Keep older peers current and retry unavailable ones while browsing.
     pub fn refresh_computers(&mut self, clock: f64, tx: &mut Tx) {
-        if !self.started || self.prefs.settings().computers.is_empty() {
-            return;
-        }
-        let showing = self.player.is_none()
-            && (self.nav.page == Page::Library
-                || self.nav.page == Page::Settings && self.settings.tab == SettingsTab::Computers);
-        if self.computers.next.is_some() && !showing {
+        if !self.started || self.prefs.settings().computers.is_empty() || self.player.is_some() {
             return;
         }
         let mut next = self.computers.next.unwrap_or(clock);
@@ -237,17 +275,20 @@ impl App {
                 self.load_computer(computer);
             }
         }
-        if showing {
-            tx.wake_after(Duration::from_secs_f64(next - clock));
-        }
+        tx.wake_after(Duration::from_secs_f64(next - clock));
     }
 
     fn remove_computer(&mut self, token: &str) {
         if let Err(err) = self.prefs.remove_computer(token) {
             return self.toast_error(format!("{err:#}"));
         }
+        self.forget_library(token);
+    }
+
+    fn forget_library(&mut self, token: &str) {
+        self.computers.watching.remove(token);
         self.computers.found.remove(token);
-        self.collection.set_shared(token, Vec::new());
+        self.take_shared(token, Vec::new());
     }
 }
 
@@ -553,7 +594,7 @@ mod tests {
     use crate::tests::runtime;
 
     #[test]
-    fn computers_are_asked_at_launch_then_only_where_their_files_show() {
+    fn fallback_refresh_runs_on_home_without_restarting_when_navigating() {
         let mut rt = runtime();
         rt.update(|s, tx| {
             s.started = true;
@@ -567,8 +608,10 @@ mod tests {
             s.nav.page = Page::Home;
             s.refresh_computers(1.0, tx);
             assert_eq!(s.computers.next, Some(61.0));
-            s.refresh_computers(100.0, tx);
+            s.refresh_computers(60.0, tx);
             assert_eq!(s.computers.next, Some(61.0));
+            s.refresh_computers(100.0, tx);
+            assert_eq!(s.computers.next, Some(160.0));
 
             s.nav.page = Page::Library;
             s.refresh_computers(100.0, tx);
@@ -577,7 +620,7 @@ mod tests {
             s.nav.page = Page::Settings;
             s.settings.tab = SettingsTab::Library;
             s.refresh_computers(200.0, tx);
-            assert_eq!(s.computers.next, Some(160.0));
+            assert_eq!(s.computers.next, Some(260.0));
             s.settings.tab = SettingsTab::Computers;
             s.refresh_computers(200.0, tx);
             assert_eq!(s.computers.next, Some(260.0));

@@ -31,7 +31,7 @@ impl SharingService {
             self.config.port,
             self.config.name.clone(),
             self.config.devices.clone(),
-            self.store.db_path(),
+            &self.store,
             tell,
         )?;
         let addresses = crate::server::addresses();

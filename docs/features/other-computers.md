@@ -24,8 +24,12 @@ an address and a code do the same.
 ## How to get to it (user POV)
 
 - **Settings → Computers.** Shared titles are in **My Library** and on Home.
-- Rlex asks the other computers for their lists at launch, then once a minute while **My Library**
-  or **Settings → Computers** shows. Home has the last list it got.
+- Rlex fetches each list at launch. A paired computer running this version signals changes
+  after a scan or match correction, even with a sheet open. The request renews every 45 seconds
+  without transferring an unchanged library. While browsing, Rlex retries unreachable computers
+  and refreshes older versions once a minute.
+- Posters and episode rows name the connected computer. A show spanning several computers counts
+  each episode once. Expand the episode to see each copy and its location.
 
 ## Driving it with scripts/verify/rlex
 
