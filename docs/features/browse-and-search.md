@@ -17,10 +17,11 @@ a sheet over the page. Typing anywhere searches.
 ## How to get to it (user POV)
 
 - **Home** in the top bar, the Rlex logo, or Ctrl+1.
-- On Home, the filter button beside the search box opens categories and genres. The panel stays
-  open while you choose several of each. A title must match any selected category and any
-  selected genre. Click a choice again to remove it. **All** clears categories and **All genres**
-  clears genres. Escape or a click outside closes the panel.
+- On Home, the **Type** and **Genre** buttons beside the search box each open a panel, which stays
+  open while you choose several. Pressing the other button swaps the panels. A button with a
+  choice names it (`Movies`, `Action + Drama`, `3 genres`) in orange. A title must match any
+  selected category and any selected genre. Click a choice again to remove it. **All** clears
+  categories and **All genres** clears genres. Escape or a click outside closes the panel.
 - A poster or **More info** opens details; **Close**, Escape or a click outside closes them.
 - The search box, Ctrl+F, Ctrl+K, `/`, or typing with nothing focused.
 
@@ -29,10 +30,11 @@ a sheet over the page. Typing anywhere searches.
 Preconditions: the baseline.
 
 - **Home.** `$R wait "Popular movies"`. `$R shot home` shows artwork, `Play` and `More info`.
-- **Filters.** `$R click Filter`, `$R click Movies`, `$R click Comedy`, `$R key Escape`. Home is headed
-  `Comedy movies` and the filter icon is orange. Reopen the panel and add **TV Shows** and **Action**.
-  Check that all four choices stay checked and both movies and shows appear. Choosing **All**
-  and **All genres** restores Home.
+- **Filters.** `$R click Type`, `$R click Movies`, `$R click Genre`,
+  `$R click Comedy`, `$R key Escape`. Home is headed `Comedy movies` and the buttons read `Movies` and
+  `Comedy` in orange. Their accessible names are now `Type: Movies` and `Genre: Comedy`; reopen them
+  and add **TV Shows** and **Action**. Check that all four choices stay checked and both movies and
+  shows appear. Choosing **All** and **All genres** restores Home.
 - **Details.** `$R click "More info"`, `$R wait "About"`. The sheet has the title's facts and
   cast. `$R key Escape` closes it.
 - **Search by typing.** `$R type "breaking bad"`, `$R wait "Results for “breaking bad”"`. The page

@@ -555,6 +555,7 @@ pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('f' | 'k') => {
+            s.home.filters.close();
             s.search.focus();
             true
         }
@@ -569,6 +570,7 @@ pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // A focused field takes what's typed before this sees it, so a key
         // here was typed over the page (or a button): it starts a search.
         Key::Text(typed) if plain && typed == "/" => {
+            s.home.filters.close();
             s.search.focus();
             true
         }

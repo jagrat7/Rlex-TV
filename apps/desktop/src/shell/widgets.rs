@@ -25,6 +25,8 @@ pub enum Variant {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Size {
     Small,
+    /// As tall as Medium with less room at the sides, for a crowded row.
+    Compact,
     Medium,
     Large,
 }
@@ -36,6 +38,7 @@ type Handler<S> = Box<dyn Fn(&mut S, &mut Tx)>;
 pub struct Button<S = App> {
     label: Option<String>,
     icon: Option<&'static Icon>,
+    trailing: Option<&'static Icon>,
     variant: Variant,
     size: Size,
     busy: bool,
@@ -63,6 +66,7 @@ impl<S: 'static> Button<S> {
         Self {
             label,
             icon,
+            trailing: None,
             variant: Variant::Outline,
             size: Size::Medium,
             busy: false,
@@ -77,6 +81,11 @@ impl<S: 'static> Button<S> {
 
     pub fn with_icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// A small icon after the label.
+    pub fn trailing(mut self, icon: &'static Icon) -> Self {
+        self.trailing = Some(icon);
         self
     }
     pub fn variant(mut self, variant: Variant) -> Self {
@@ -122,6 +131,7 @@ impl<S: 'static> Button<S> {
         let th = t();
         let (h, pad, font, glyph) = match self.size {
             Size::Small => (28.0, 10.0, ty::CAPTION, 14.0),
+            Size::Compact => (34.0, 10.0, ty::SMALL_STRONG, 16.0),
             Size::Medium => (34.0, 14.0, ty::SMALL_STRONG, 16.0),
             Size::Large => (46.0, 24.0, ty::SUBHEAD, 22.0),
         };
@@ -165,7 +175,10 @@ impl<S: 'static> Button<S> {
         if let Some(label) = &self.label {
             b = b
                 .label(label.clone())
-                .child(text(label.clone()).font(font).color(ink));
+                .child(text(label.clone()).font(font).color(ink).truncate());
+        }
+        if let Some(i) = self.trailing {
+            b = b.child(icon(i, 14.0).color(ink.alpha(ink.a * 0.7)));
         }
         if let Some(help) = self.help {
             b = if icon_only { b.label(help.clone()) } else { b }.help(help);

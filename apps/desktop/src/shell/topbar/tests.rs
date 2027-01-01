@@ -1,12 +1,12 @@
 //! The top bar over a scrolled page: it takes the pointer, and the posters
 //! under it don't.
 
-use rune::{PointerButton, Runtime};
+use rune::{Key, PointerButton, Runtime};
 
 use super::BAR_H;
 use crate::app::search::FIELD;
 use crate::app::{Action, App, DetailTarget, Load, Meta, Page};
-use crate::tests::{runtime, settle};
+use crate::tests::{key, press, runtime, settle};
 
 const POSTER: &str = "home-0/scroll/#0/0/poster";
 
@@ -213,4 +213,135 @@ fn the_page_scroll_bar_can_be_dragged_from_the_top_of_the_page() {
     settle(&mut rt);
     let (_, after) = rt.find(POSTER).unwrap_or((0.0, f32::MIN));
     assert!(after < before - 40.0, "dragging the thumb scrolls the page");
+}
+
+const MENUS: [(&str, &str); 2] = [
+    ("filter-category", "category-panel"),
+    ("filter-genre", "genre-panel"),
+];
+
+fn open_panels(rt: &Runtime<App>) -> Vec<&'static str> {
+    let panels = MENUS.map(|(_, panel)| panel);
+    panels
+        .into_iter()
+        .filter(|panel| rt.find(panel).is_some())
+        .collect()
+}
+
+#[test]
+fn a_filter_panel_opens_at_the_top_and_closes_from_anywhere_else() {
+    let (mut rt, scrolled) = scrolled_home();
+    for ((button, panel), (other, other_panel)) in [(MENUS[0], MENUS[1]), (MENUS[1], MENUS[0])] {
+        scroll_home(&mut rt, scrolled);
+        press(&mut rt, button);
+        assert_eq!(open_panels(&rt), [panel]);
+        let (_, poster) = rt.find(POSTER).unwrap();
+        assert!(poster > BAR_H + 2.0, "{button} shows the top of the page");
+
+        press(&mut rt, other);
+        assert_eq!(open_panels(&rt), [other_panel]);
+        press(&mut rt, other);
+        assert!(open_panels(&rt).is_empty(), "{other} closes its own panel");
+
+        press(&mut rt, button);
+        key(&mut rt, Key::Escape);
+        assert!(open_panels(&rt).is_empty());
+        assert_eq!(rt.presented_focus_key(), Some(button));
+
+        // The page, the empty part of the bar, and the search box.
+        let [x, y, _, h] = rect(&rt, "filters");
+        let (search_x, search_y) = rt.find(FIELD).unwrap();
+        for (x, y) in [(40.0, 700.0), (x - 20.0, y + h / 2.0), (search_x, search_y)] {
+            press(&mut rt, button);
+            assert_eq!(open_panels(&rt), [panel]);
+            click(&mut rt, x, y);
+            assert!(open_panels(&rt).is_empty(), "a press at {x}, {y} closes it");
+            assert!(rt.state.nav.details.is_empty(), "and does nothing else");
+        }
+    }
+}
+
+#[test]
+fn the_filter_buttons_show_their_choices_and_fit_every_window() {
+    let mut rt = runtime();
+    let titles: Vec<Meta> = serde_json::from_value(serde_json::json!([{
+        "id": "tt1", "type": "movie", "name": "Film",
+        "genres": ["Action", "Adventure", "Documentary"]
+    }]))
+    .unwrap();
+    rt.update(move |s, _| {
+        s.sync_home();
+        for row in &mut s.home.rows {
+            row.items = Load::Ready(titles.clone());
+        }
+    });
+    settle(&mut rt);
+    let steps = [
+        ("", ["Type", "Genre"]),
+        ("Movies", ["Type: Movies", "Genre"]),
+        ("Documentary", ["Type: Movies", "Genre: Documentary"]),
+        (
+            "Adventure",
+            ["Type: Movies", "Genre: Adventure + Documentary"],
+        ),
+        (
+            "TV Shows",
+            ["Type: Movies + TV Shows", "Genre: Adventure + Documentary"],
+        ),
+        ("Action", ["Type: Movies + TV Shows", "Genre: 3 genres"]),
+        ("Anime", ["Type: 3 types", "Genre: 3 genres"]),
+    ];
+    for (chosen, labels) in steps {
+        if !chosen.is_empty() {
+            let (menu, _) = MENUS[usize::from(!["Movies", "TV Shows", "Anime"].contains(&chosen))];
+            press(&mut rt, menu);
+            press(&mut rt, &format!("choice-{chosen}"));
+            key(&mut rt, Key::Escape);
+        }
+        for ((button, _), label) in MENUS.into_iter().zip(labels) {
+            let elements = rt.elements();
+            let button = elements.iter().find(|e| e.key.as_deref() == Some(button));
+            assert_eq!(button.unwrap().label.as_deref(), Some(label));
+        }
+        for parked in [false, true] {
+            rt.update(move |s, _| {
+                s.nav.parked = Vec::new();
+                if parked {
+                    s.open_detail(DetailTarget {
+                        kind: "movie".into(),
+                        id: "local:/films/long.mkv".into(),
+                        name: "A film with a name much longer than the bar has room for".into(),
+                        poster: None,
+                    });
+                    s.nav.parked = std::mem::take(&mut s.nav.details);
+                }
+            });
+            for w in [800.0, 960.0, 1280.0] {
+                rt.set_viewport((w, 600.0), 1.0);
+                settle(&mut rt);
+                let bar: Vec<_> = ["brand", "nav", "filter-category", "filter-genre", FIELD]
+                    .into_iter()
+                    .chain(["Settings"])
+                    .map(|key| (key, rect(&rt, key)))
+                    .collect();
+                for pair in bar.windows(2) {
+                    let (left, right) = (pair[0], pair[1]);
+                    assert!(
+                        left.1[0] + left.1[2] <= right.1[0] + 24.0 * f32::from(left.0 == "brand"),
+                        "{w}, {chosen}, back {parked}: {left:?} runs into {right:?}"
+                    );
+                }
+                assert!(bar[0].1[0] >= 0.0);
+                let [x, _, settings, _] = bar[5].1;
+                assert!(
+                    x + settings <= w - 31.0,
+                    "{w}, {chosen}, back {parked}: {x}"
+                );
+                assert!(bar[2].1[2] >= 60.0 && bar[3].1[2] >= 60.0 && bar[4].1[2] >= 129.0);
+            }
+        }
+        rt.update(|s, _| s.nav.parked = Vec::new());
+        rt.set_viewport((1280.0, 800.0), 1.0);
+        settle(&mut rt);
+    }
 }

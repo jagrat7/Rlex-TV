@@ -33,36 +33,47 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
             .fill(th.line),
     );
 
+    let [w, _] = cx.layout_size("app").unwrap_or([1280.0, 800.0]);
     let mut bar = row()
         .key("topbar")
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(BAR_H)
         .px(space::PAGE)
-        .gap(30.0)
+        .gap(if w < 960.0 { 16.0 } else { 30.0 })
         .center_y()
         .no_window_drag()
         .wheel_scrolls(s.nav.page.key())
+        .on_press(|s: &mut App| s.home.filters.close())
         .child(gradient)
         .child(shade);
     if let Some(parked) = s.nav.parked.last() {
-        bar = bar.child(
-            Button::new(format!("Back to {}", parked.target.name))
-                .with_icon(&icons::ARROW_LEFT)
+        let label = format!("Back to {}", parked.target.name);
+        let back = |button: Button| {
+            button
                 .variant(Variant::Glass)
                 .on_press(on(Action::Back))
-                .build(),
-        );
+                .build()
+        };
+        bar = bar.child(if w < 1100.0 {
+            back(Button::icon(&icons::ARROW_LEFT, label))
+        } else {
+            back(Button::new(label).with_icon(&icons::ARROW_LEFT))
+                .min_w(72.0)
+                .max_w(220.0)
+                // Shortens before the filter buttons do.
+                .shrink_by(10_000.0)
+        });
     }
     bar.child(brand(s))
         .child(nav(s, cx))
         .child(spacer())
-        .children((s.nav.page == Page::Home).then(|| home::filters::button(s, layer)))
+        .children((s.nav.page == Page::Home).then(|| home::filters::buttons(s, layer)))
         .child({
             let field = TextInput::new(&s.search.edit)
                 .placeholder("Titles, people, genres")
                 .label("Search")
                 .leading_icon(&icons::SEARCH)
-                .width(Some(280.0));
+                .width(None);
             // Clearing is offered once there's something to clear.
             if s.search.edit.text.is_empty() {
                 field
@@ -84,6 +95,15 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
             .on_submit(|s: &mut App, _| s.search.run_now(&s.core))
             .build(&th.kit)
             .key(search::FIELD)
+            // Takes the room the bar has left, ahead of the spacer.
+            .grow(1000.0)
+            .min_w(130.0)
+            .max_w(280.0)
+            .on_any_press(|s: &mut App, _, p, _| {
+                if (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y) {
+                    s.home.filters.close();
+                }
+            })
         })
         .child({
             let here = s.nav.page == Page::Settings && s.nav.details.is_empty();

@@ -1,10 +1,10 @@
 //! Filters apply to the catalog rows. Personal shelves have no genre metadata.
-use rune::{Color, Cursor, El, col, el, row, text};
-use rune_kit::{Placement, popover, scrim};
+use rune::{Color, Cursor, El, col, row, text};
+use rune_kit::{Placement, popover};
 use std::collections::BTreeSet;
 
 use crate::app::theme::{t, ty};
-use crate::app::widgets::{Button, Variant};
+use crate::app::widgets::{Button, Size, Variant};
 use crate::app::{App, Load, Meta, Page, icons};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -14,11 +14,50 @@ enum Category {
     Anime,
 }
 
+impl Category {
+    fn label(self) -> &'static str {
+        match self {
+            Category::Movies => "Movies",
+            Category::Shows => "TV Shows",
+            Category::Anime => "Anime",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Menu {
+    Category,
+    Genre,
+}
+
+impl Menu {
+    fn name(self) -> &'static str {
+        match self {
+            Menu::Category => "Type",
+            Menu::Genre => "Genre",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Menu::Category => "filter-category",
+            Menu::Genre => "filter-genre",
+        }
+    }
+
+    fn panel_key(self) -> &'static str {
+        match self {
+            Menu::Category => "category-panel",
+            Menu::Genre => "genre-panel",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Filters {
     categories: BTreeSet<Category>,
     genres: BTreeSet<String>,
-    open: bool,
+    open: Option<Menu>,
 }
 
 impl Filters {
@@ -52,7 +91,21 @@ impl Filters {
     }
 
     pub fn close(&mut self) {
-        self.open = false;
+        self.open = None;
+    }
+
+    /// What `menu` has chosen, short enough for its button. `None` when
+    /// nothing is.
+    fn choice(&self, menu: Menu) -> Option<String> {
+        let names: Vec<&str> = match menu {
+            Menu::Category => self.categories.iter().map(|c| c.label()).collect(),
+            Menu::Genre => self.genres.iter().map(String::as_str).collect(),
+        };
+        match names.len() {
+            0 => None,
+            1 | 2 => Some(names.join(" + ")),
+            n => Some(format!("{n} {}s", menu.name().to_lowercase())),
+        }
     }
 
     pub fn title(&self) -> String {
@@ -64,17 +117,11 @@ impl Filters {
                 (Category::Movies, true) => "movies",
                 (Category::Shows, true) => "TV shows",
                 (Category::Anime, true) => "anime",
-                (Category::Movies, false) => "Movies",
-                (Category::Shows, false) => "TV Shows",
-                (Category::Anime, false) => "Anime",
+                (c, false) => c.label(),
             })
             .collect::<Vec<_>>()
             .join(" + ");
-        let genres = if self.genres.len() > 2 {
-            format!("{} genres", self.genres.len())
-        } else {
-            self.genres.iter().cloned().collect::<Vec<_>>().join(" + ")
-        };
+        let genres = self.choice(Menu::Genre).unwrap_or_default();
         match (categories.is_empty(), genres.is_empty()) {
             (true, true) => "Everything".into(),
             (true, false) => genres,
@@ -124,74 +171,96 @@ fn genres(s: &App) -> Vec<&str> {
     genres
 }
 
-/// The top bar's filter button. Its panel opens into `layer` and stays open
-/// while choices are toggled, over the rows they change.
-pub fn button(s: &App, layer: &mut Vec<El>) -> El {
-    const KEY: &str = "filter";
-    let filters = &s.home.filters;
-    if filters.open {
-        let content = panel(s)
-            .focus_return(KEY)
-            .modal(true, |s: &mut App| s.home.filters.close());
-        layer.push(scrim("filter-scrim", |s: &mut App| s.home.filters.close()));
+/// The top bar's filter buttons. The open one's panel goes into `layer` and
+/// stays open while choices are toggled, over the rows they change.
+pub fn buttons(s: &App, layer: &mut Vec<El>) -> El {
+    if let Some(menu) = s.home.filters.open {
+        let content = panel(s, menu)
+            .focus_return(menu.key())
+            // Only the page is behind it: the bar stays live, so the other
+            // button opens its own panel with one press.
+            .modal(true, |s: &mut App| s.home.filters.close())
+            .modal_scope(Page::Home.key());
         layer.push(popover::anchored(
             &t().kit,
             content,
-            KEY,
+            menu.key(),
+            // The edge that stays put as the button's label grows.
             Placement::BottomEnd,
             8.0,
         ));
     }
-    let button = Button::icon(&icons::FILTER, "Filter")
-        .key(KEY)
-        .variant(if filters.open {
-            Variant::Glass
-        } else {
-            Variant::Ghost
-        })
-        .on_press(|s: &mut App, tx| {
-            s.home.filters.open = !s.home.filters.open;
+    row()
+        .key("filters")
+        .gap(6.0)
+        .shrink()
+        .children([Menu::Category, Menu::Genre].map(|menu| button(&s.home.filters, menu)))
+}
+
+fn button(filters: &Filters, menu: Menu) -> El {
+    let open = filters.open == Some(menu);
+    let choice = filters.choice(menu);
+    let button = Button::new(choice.as_deref().unwrap_or(menu.name()))
+        .key(menu.key())
+        .size(Size::Compact)
+        .trailing(&icons::CHEVRON_DOWN)
+        .variant(if open { Variant::Glass } else { Variant::Ghost })
+        .on_press(move |s: &mut App, tx| {
+            let open = &mut s.home.filters.open;
+            *open = (*open != Some(menu)).then_some(menu);
             // Choices change what's at the top, so show it.
             tx.scroll_to_instant(Page::Home.key(), 0.0, 0.0);
         });
-    if filters.active() {
-        button.ink(t().accent_hover)
-    } else {
-        button
-    }
-    .build()
-    .expanded(filters.open)
+    let (button, name) = match choice {
+        Some(choice) => (
+            button
+                .ink(t().accent_hover)
+                .build()
+                .min_w(60.0)
+                .max_w(150.0)
+                .shrink(),
+            format!("{}: {choice}", menu.name()),
+        ),
+        None => (button.build(), menu.name().into()),
+    };
+    button.label(name).expanded(open)
 }
 
-/// Categories on the left, genres in columns on the right.
-fn panel(s: &App) -> El {
+fn panel(s: &App, menu: Menu) -> El {
+    let choices = match menu {
+        Menu::Category => categories(&s.home.filters),
+        Menu::Genre => genre_grid(s),
+    };
+    let content = col()
+        .key(menu.panel_key())
+        .role("dialog")
+        .label(menu.name())
+        .padding(8.0)
+        .child(choices);
+    popover::raised(&t().kit, content, 12.0).fill(t().raised)
+}
+
+fn categories(filters: &Filters) -> El {
+    let choices = [
+        None,
+        Some(Category::Movies),
+        Some(Category::Shows),
+        Some(Category::Anime),
+    ];
+    col().w(132.0).gap(2.0).children(choices.map(|category| {
+        choice(
+            category.map_or("All", Category::label),
+            category.map_or(filters.categories.is_empty(), |c| {
+                filters.categories.contains(&c)
+            }),
+            move |s| toggle(&mut s.home.filters.categories, category),
+        )
+    }))
+}
+
+fn genre_grid(s: &App) -> El {
     const COLUMNS: usize = 3;
     let filters = &s.home.filters;
-    let categories = col()
-        .key("categories")
-        .w(112.0)
-        .gap(2.0)
-        .role("group")
-        .label("Category")
-        .children(
-            [
-                ("All", None),
-                ("Movies", Some(Category::Movies)),
-                ("TV Shows", Some(Category::Shows)),
-                ("Anime", Some(Category::Anime)),
-            ]
-            .map(|(label, category)| {
-                choice(
-                    label,
-                    category.map_or(filters.categories.is_empty(), |c| {
-                        filters.categories.contains(&c)
-                    }),
-                    move |s| {
-                        toggle(&mut s.home.filters.categories, category);
-                    },
-                )
-            }),
-        );
     let choices: Vec<El> = std::iter::once(None)
         .chain(genres(s).into_iter().map(Some))
         .map(|genre| {
@@ -203,22 +272,12 @@ fn panel(s: &App) -> El {
             .w(120.0)
         })
         .collect();
-    let mut grid = col().key("genres").gap(2.0).role("group").label("Genre");
+    let mut grid = col().gap(2.0);
     let mut choices = choices.into_iter().peekable();
     while choices.peek().is_some() {
         grid = grid.child(row().gap(2.0).children(choices.by_ref().take(COLUMNS)));
     }
-    let content = row()
-        .key("filter-panel")
-        .role("dialog")
-        .label("Filter")
-        .padding(10.0)
-        .gap(10.0)
-        .items_start()
-        .child(categories)
-        .child(el().w(1.0).self_stretch().fill(t().line))
-        .child(grid);
-    popover::raised(&t().kit, content, 12.0).fill(t().raised)
+    grid
 }
 
 fn choice(label: &str, selected: bool, choose: impl Fn(&mut App) + 'static) -> El {
