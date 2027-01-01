@@ -242,7 +242,12 @@ impl Store {
 fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_added_extension("tmp");
     patiently(is_busy, || write_private(&tmp, bytes))?;
-    patiently(is_busy, || std::fs::rename(&tmp, path))
+    rename(&tmp, path)
+}
+
+/// Renames a file or folder, waiting a moment for whatever has it open.
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    patiently(is_busy, || std::fs::rename(from, to))
 }
 
 /// How long to wait before each new try, in milliseconds: a third of a second

@@ -29,6 +29,7 @@ use librqbit_dualstack_sockets::{BindOpts, TcpListener};
 use tokio::io::AsyncReadExt as _;
 
 use crate::media_verify::{self, Rejected};
+use crate::store;
 
 use start::{Undo, Unverified, within};
 use storage::{Layouts, VideoOnly};
@@ -116,6 +117,14 @@ pub struct Engine {
     trackers: &'static [&'static str],
     /// Held by the one stream that's starting.
     starts: Arc<tokio::sync::Mutex<()>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Engine {
+    /// The server holds the session, which keeps its files open until it goes.
+    fn drop(&mut self) {
+        self.server.abort();
+    }
 }
 
 /// A transfer's state, for the downloads page.
@@ -176,7 +185,7 @@ impl Engine {
             .await
             .context("couldn't start the P2P engine")?;
 
-        let (port, _) = Self::serve(&session)?;
+        let (port, server) = Self::serve(&session)?;
         Ok(Arc::new(Self {
             session,
             port,
@@ -184,6 +193,7 @@ impl Engine {
             storage,
             trackers: if online { start::PUBLIC_TRACKERS } else { &[] },
             starts: Arc::default(),
+            server,
         }))
     }
 
@@ -509,7 +519,7 @@ fn migrated_session_dir(data_dir: &Path) -> PathBuf {
     if dir == new {
         return new;
     }
-    match std::fs::rename(&dir, &new) {
+    match store::rename(&dir, &new) {
         Ok(()) => new,
         Err(err) => {
             log::warn!(

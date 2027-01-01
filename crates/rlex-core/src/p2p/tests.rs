@@ -430,10 +430,13 @@ async fn a_session_from_before_the_rename_moves_and_resumes() {
     assert_eq!(fetched(&url).await, clip);
     engine.session.stop().await;
     seeder.stop().await;
+    let left = Arc::downgrade(&engine.session);
     drop(engine);
+    until("the session to go", || left.strong_count() == 0).await;
 
     assert!(has_transfers_in(&session_dir(&data)), "before it moves");
-    assert_eq!(migrated_session_dir(&data), new);
+    // Windows can't move it until its last files have closed, just after that.
+    until("it to move", || migrated_session_dir(&data) == new).await;
     assert!(!old.exists());
     assert!(has_transfers_in(&session_dir(&data)), "after it moved");
     assert_eq!(
