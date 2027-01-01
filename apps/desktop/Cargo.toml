@@ -50,7 +50,10 @@ winresource.workspace = true
 [dev-dependencies]
 rlex-core = { workspace = true, features = ["test-support"] }
 rlex-player = { workspace = true, features = ["test-support"] }
+serde.workspace = true
+tear-host.workspace = true
 tear-pbt.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

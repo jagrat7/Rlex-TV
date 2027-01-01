@@ -317,7 +317,7 @@ impl App {
         )
     }
 
-    pub(crate) fn with(store: Store, bg: Bg) -> Self {
+    pub fn with(store: Store, bg: Bg) -> Self {
         Self {
             prefs: PreferencesService::load(&store),
             collection: LibraryService::load(&store),
@@ -498,7 +498,7 @@ pub fn scroller(s: &App, page: Page, content: El) -> El {
     })
 }
 
-pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(screen) = &s.player {
         return el()
             .key("app")
@@ -545,7 +545,7 @@ pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children((!in_sheet).then(|| toast::stack(s)))
 }
 
-pub(crate) fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if rune::is_headless() {
         s.bg.settle(Duration::from_secs(8));
         s.search.settle(Duration::from_secs(8));
@@ -564,7 +564,7 @@ pub(crate) fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.player.is_some() {
         return player::on_key(s, ev, tx);
     }
