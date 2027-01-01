@@ -14,12 +14,9 @@ pub(crate) fn runtime() -> Runtime<App> {
 }
 
 pub(crate) fn runtime_in(store: Store) -> Runtime<App> {
-    let mut rt = Runtime::new(
-        App::with(store, Bg::detached()),
-        view,
-        (1280.0, 800.0),
-        Env::new(true, 1.0),
-    );
+    let mut app = App::with(store, Bg::detached());
+    app.home.seed = None;
+    let mut rt = Runtime::new(app, view, (1280.0, 800.0), Env::new(true, 1.0));
     rt.on_key = Some(on_key);
     rt.poll = Some(poll);
     rt.frame(0.0);

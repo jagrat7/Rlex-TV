@@ -1,4 +1,5 @@
-//! A strip: a horizontally scrolling row of cards, as on every browse page.
+//! A strip: a horizontally scrolling row of cards, as on every browse page,
+//! or two lines of them that scroll together.
 //!
 //! A catalog has 50 titles or more, and a page has several strips, so a strip
 //! builds only the cards within reach of where it's scrolled: what shows,
@@ -13,8 +14,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{El, Live, ScrollPos, Tx, el, icon, row};
+use rune::{El, Live, ScrollPos, Tx, col, el, icon, row};
 
+use crate::app::poster::{CAPTION_H, CARD_W, POSTER_H, skeleton_card};
 use crate::app::theme::{motion, space, t};
 use crate::app::{App, Bg, icons};
 
@@ -75,32 +77,57 @@ impl Strips {
 }
 
 /// A card's width plus the gap after it, for paging and reach.
-const CARD_STEP: f32 = crate::app::poster::CARD_W + GAP;
+const CARD_STEP: f32 = CARD_W + GAP;
 const GAP: f32 = 14.0;
+/// Between a strip's two lines.
+const LINE_GAP: f32 = 20.0;
+/// Under the cards, inside what scrolls.
+const FOOT: f32 = 6.0;
 
 fn scroll_key(key: &str) -> String {
     format!("{key}/scroll")
 }
 
-/// A strip of `count` cards `width` wide, built by `card(i)`. `height` is
-/// the cards' height, so arrows centre on the posters.
-pub fn strip(s: &App, key: &str, count: usize, poster_h: f32, card: impl Fn(usize) -> El) -> El {
+/// How many lines `count` cards take in a strip `width` wide: two, unless
+/// they'd leave more than a quarter of it empty.
+pub fn lines_for(count: usize, width: f32) -> usize {
+    let filled = count.div_ceil(2) as f32 * CARD_STEP;
+    if filled < 0.75 * width { 1 } else { 2 }
+}
+
+/// From the top of the first line's posters to the bottom of the last's.
+fn posters_h(lines: usize) -> f32 {
+    (lines - 1) as f32 * (POSTER_H + CAPTION_H + LINE_GAP) + POSTER_H
+}
+
+/// A strip of `count` cards built by `card(i)`, filled a column of `lines`
+/// at a time.
+pub fn strip(s: &App, key: &str, count: usize, lines: usize, card: impl Fn(usize) -> El) -> El {
     let track = s.strips.track(key);
-    let total = count as f32 * CARD_STEP;
+    let columns = count.div_ceil(lines);
+    let total = columns as f32 * CARD_STEP;
     // Before the first layout, assume a wide window.
     let viewport = match track.viewport.get() {
         0.0 => 1920.0,
         v => v,
     };
     let reach = (track.offset.get() + 2.0 * viewport).max(track.built.get());
-    let built = ((reach / CARD_STEP).ceil() as usize).min(count);
+    let built = ((reach / CARD_STEP).ceil() as usize).min(columns);
     track.built.set(built as f32 * CARD_STEP);
 
     let mut cards = row().gap(GAP).px(space::PAGE).items_start();
-    for i in 0..built {
-        cards = cards.child(card(i));
+    for column in 0..built {
+        let first = column * lines;
+        cards = cards.child(if lines == 1 {
+            card(first)
+        } else {
+            col()
+                .key(format!("column-{column}"))
+                .gap(LINE_GAP)
+                .children((first..(first + lines).min(count)).map(&card))
+        });
     }
-    if built < count {
+    if built < columns {
         cards = cards.child(
             el().key("rest")
                 .w(total - built as f32 * CARD_STEP - GAP)
@@ -133,15 +160,31 @@ pub fn strip(s: &App, key: &str, count: usize, poster_h: f32, card: impl Fn(usiz
                 .scroll_x()
                 .scroll_edge_fade(24.0)
                 .on_scroll_offset(watch)
-                .child(cards.pb(6.0)),
+                .child(cards.pb(FOOT)),
         )
-        .child(arrow(key, false, poster_h, &track.back))
-        .child(arrow(key, true, poster_h, &track.forward))
+        .child(arrow(key, false, lines, &track.back))
+        .child(arrow(key, true, lines, &track.forward))
+}
+
+/// A strip's silhouette while its titles load: the same height as real
+/// cards, so nothing moves when they arrive.
+pub fn skeleton_strip(lines: usize) -> El {
+    let line = || {
+        row()
+            .gap(GAP)
+            .px(space::PAGE)
+            .children((0..10).map(|_| skeleton_card(CARD_W)))
+    };
+    el().key("loading")
+        .w_full()
+        .h(posters_h(lines) + CAPTION_H + FOOT)
+        .clip_rounded(0.1)
+        .child(col().gap(LINE_GAP).children((0..lines).map(|_| line())))
 }
 
 /// The edge arrow that pages a strip; shown while the strip is hovered and
-/// there's more that way.
-fn arrow(strip: &str, forward: bool, poster_h: f32, shown: &Live<f32>) -> El {
+/// there's more that way. Centred on the posters, over every line.
+fn arrow(strip: &str, forward: bool, lines: usize, shown: &Live<f32>) -> El {
     let th = t();
     let edge = if forward {
         (None, Some(0.0))
@@ -158,7 +201,7 @@ fn arrow(strip: &str, forward: bool, poster_h: f32, shown: &Live<f32>) -> El {
     el().key(if forward { "next" } else { "prev" })
         .pin(edge.0, Some(0.0), edge.1, None)
         .w(64.0)
-        .h(poster_h)
+        .h(posters_h(lines))
         .center()
         .linear_gradient(std::f32::consts::FRAC_PI_2, stops)
         .live_opacity(shown)

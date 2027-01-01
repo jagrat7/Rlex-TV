@@ -331,17 +331,3 @@ pub fn skeleton_card(width: f32) -> El {
         .child(skeleton(Some(width * 0.75), 14.0))
         .child(skeleton(Some(width * 0.45), 12.0))
 }
-
-/// A strip's silhouette while its titles load: the same height as real
-/// cards, so nothing moves when they arrive.
-pub fn skeleton_strip() -> El {
-    let mut cards = rune::row().gap(14.0).px(crate::app::theme::space::PAGE);
-    for _ in 0..10 {
-        cards = cards.child(skeleton_card(CARD_W));
-    }
-    el().key("loading")
-        .w_full()
-        .h(POSTER_H + 54.0)
-        .clip_rounded(0.1)
-        .child(cards)
-}

@@ -1,19 +1,21 @@
 //! Home: a featured title across the top, then shelves: what you were
 //! watching (one click resumes), what the library just gained, and the
-//! catalog rows every source offers. Every poster plays from its hover
-//! button; clicking the poster opens its details.
+//! catalogs every source offers, two lines each, the catalogs in a new order
+//! every launch. Every poster plays from its hover button; clicking the
+//! poster opens its details.
 
 pub mod filters;
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{Cx, El, SurfaceFit, col, el, row, text};
 
 use crate::app::format::{fmt_runtime, fmt_time_left, short_episode};
 use crate::app::play::item_from_entry;
-use crate::app::poster::{CARD_W, Card, POSTER_H, remote_label, skeleton_strip};
+use crate::app::poster::{CARD_W, Card, remote_label};
 use crate::app::ratings::badges;
-use crate::app::strip::strip;
+use crate::app::strip::{lines_for, skeleton_strip, strip};
 use crate::app::theme::{space, t, ty};
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, muted, skeleton};
@@ -38,28 +40,25 @@ pub fn title_card_actions(s: &App, card: Card, kind: &str, play: Action, details
 }
 
 pub struct Home {
+    /// As the sources list them; [`Home::shelves`] has the order they show in.
     pub rows: Vec<Shelf>,
     pub filters: filters::Filters,
     /// Bumped whenever the catalog list changes, so late results for an old
     /// list are dropped.
     generation: u64,
-    /// Which title of the pool the billboard shows; picked once per launch.
-    seed: usize,
+    /// Orders the shelves and picks the billboard's title: new every launch.
+    /// `None` keeps the sources' order.
+    pub(crate) seed: Option<u64>,
 }
 
 impl Default for Home {
     fn default() -> Self {
-        // Headless renders feature the same title every time.
-        let seed = if rune::is_headless() {
-            0
-        } else {
-            rlex_core::store::now() as usize
-        };
         Self {
             rows: Vec::new(),
             filters: filters::Filters::default(),
             generation: 0,
-            seed,
+            // Headless renders show the same page every time.
+            seed: (!rune::is_headless()).then(rand::random),
         }
     }
 }
@@ -70,9 +69,28 @@ pub struct Shelf {
 }
 
 impl Home {
+    /// The shelves in this launch's order, each with its index in `rows`.
+    /// Each one's place comes from the seed and its own catalog, so none move
+    /// when more loads, a filter changes or a source comes or goes.
+    fn shelves(&self) -> Vec<(usize, &Shelf)> {
+        let mut shelves: Vec<_> = self.rows.iter().enumerate().collect();
+        if let Some(seed) = self.seed {
+            shelves.sort_by_cached_key(|(_, row)| {
+                let CatalogRef {
+                    base_url, kind, id, ..
+                } = &row.catalog;
+                let mut hasher = DefaultHasher::new();
+                (seed, base_url, kind, id).hash(&mut hasher);
+                hasher.finish()
+            });
+        }
+        shelves
+    }
+
     /// The billboard's title: one with artwork from the first row that has
-    /// titles. Rows are taken in order, waiting on one still loading, so the
-    /// pick doesn't change as later rows arrive. `None` while it loads.
+    /// titles. Rows are taken in the sources' order, best known first, waiting
+    /// on one still loading, so the pick doesn't change as later rows arrive.
+    /// `None` while it loads.
     fn featured(&self) -> Option<&Meta> {
         let items = self.rows.iter().find_map(|row| match &row.items {
             Load::Ready(items) if !items.is_empty() => Some(Some(items)),
@@ -86,7 +104,7 @@ impl Home {
             .collect();
         match pool.len() {
             0 => items.first(),
-            n => Some(pool[self.seed % n]),
+            n => Some(pool[self.seed.unwrap_or(0) as usize % n]),
         }
     }
 
@@ -159,23 +177,26 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
             .children(recently_added(s, scale));
     }
     let mut shown = false;
-    for (i, row) in s.home.rows.iter().enumerate() {
+    for (i, row) in s.home.shelves() {
         let body = match &row.items {
-            Load::Loading => skeleton_strip(),
+            Load::Loading => skeleton_strip(2),
             Load::Failed(err) => {
                 error_text(format!("Couldn't load this list: {err}")).mx(space::PAGE)
             }
-            Load::Ready(items) if filtered => {
-                let matches: Vec<_> = items.iter().filter(|m| s.home.filters.matches(m)).collect();
-                if matches.is_empty() {
+            Load::Ready(items) if items.is_empty() && !filtered => {
+                muted("Nothing here yet.").mx(space::PAGE)
+            }
+            Load::Ready(items) => {
+                let titles: Vec<_> = items.iter().filter(|m| s.home.filters.matches(m)).collect();
+                if titles.is_empty() {
                     continue;
                 }
-                strip(s, &format!("filtered-{i}"), matches.len(), POSTER_H, |i| {
-                    meta_card(s, i, matches[i], CARD_W, scale)
+                let key = if filtered { "filtered" } else { "home" };
+                let lines = lines_for(titles.len(), w);
+                strip(s, &format!("{key}-{i}"), titles.len(), lines, |i| {
+                    meta_card(s, i, titles[i], CARD_W, scale)
                 })
             }
-            Load::Ready(items) if items.is_empty() => muted("Nothing here yet.").mx(space::PAGE),
-            Load::Ready(items) => meta_strip(s, &format!("home-{i}"), items, scale),
         };
         shown = true;
         shelves = shelves.child(shelf(&row.catalog.title, body));
@@ -211,7 +232,7 @@ pub fn shelf(title: &str, body: El) -> El {
 
 /// A strip of catalog titles: clicking opens one, its Play plays it.
 pub fn meta_strip(s: &App, key: &str, items: &[Meta], scale: f32) -> El {
-    strip(s, key, items.len(), POSTER_H, |i| {
+    strip(s, key, items.len(), 1, |i| {
         meta_card(s, i, &items[i], CARD_W, scale)
     })
 }
@@ -248,7 +269,7 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
     if entries.is_empty() {
         return None;
     }
-    let cards = strip(s, "home-continue", entries.len(), POSTER_H, |i| {
+    let cards = strip(s, "home-continue", entries.len(), 1, |i| {
         let entry = &entries[i];
         let left = (entry.duration > 0.0).then(|| fmt_time_left(entry.position, entry.duration));
         let item = item_from_entry(entry);
@@ -281,7 +302,7 @@ fn recently_added(s: &App, scale: f32) -> Option<El> {
     if titles.is_empty() {
         return None;
     }
-    let cards = strip(s, "home-recent", titles.len(), POSTER_H, |i| {
+    let cards = strip(s, "home-recent", titles.len(), 1, |i| {
         let title = &titles[i];
         let target = DetailTarget::from_title(title);
         title_card_actions(
@@ -445,3 +466,6 @@ pub fn title_art(s: &App, meta: &Meta, w: f32, h: f32, font: rune::TextStyle) ->
         _ => name(),
     }
 }
+
+#[cfg(test)]
+mod tests;

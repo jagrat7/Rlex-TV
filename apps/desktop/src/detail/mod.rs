@@ -22,8 +22,8 @@ use crate::app::format::{fmt_runtime, fmt_time_left, short_episode};
 use crate::app::home::{backdrop_shade, meta_strip, shelf, title_art};
 use crate::app::images::px;
 use crate::app::play::{latest_relevant, next_up, play_item, play_label};
-use crate::app::poster::skeleton_strip;
 use crate::app::ratings::badges;
+use crate::app::strip::skeleton_strip;
 use crate::app::theme::{float_shadow, motion, space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, icons};
@@ -687,7 +687,7 @@ fn body(s: &App, d: &Detail, scale: f32) -> El {
 /// Popular titles in the same genre, Netflix's "More like this".
 fn similar(s: &App, d: &Detail, scale: f32) -> Option<El> {
     let body = match d.similar.as_ref()? {
-        Load::Loading => skeleton_strip(),
+        Load::Loading => skeleton_strip(1),
         Load::Ready(items) if !items.is_empty() => {
             meta_strip(s, &format!("similar-{}", d.id), items, scale)
         }
