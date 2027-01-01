@@ -117,7 +117,8 @@ impl App {
         let local = target.is_local();
         if !local {
             self.bg.run(
-                self.core.meta(&target.kind, &target.id),
+                self.catalog
+                    .meta(self.prefs.sources(), &target.kind, &target.id),
                 move |s, meta, tx| match meta {
                     Ok(meta) => s.meta_loaded(id, meta, tx),
                     Err(err) => {
@@ -130,7 +131,7 @@ impl App {
         }
         let files = match local {
             true => {
-                let files = self.core.library.files.iter();
+                let files = self.collection.library.files.iter();
                 let mine = files.filter(|f| f.meta_id() == target.id);
                 mine.map(|f| f.path.clone()).collect()
             }
@@ -169,10 +170,10 @@ impl App {
             return;
         }
         let series = meta.kind == "series";
-        self.core.line_up(&meta);
+        self.collection.line_up(&mut self.history, &meta);
         // A series opens on the season you're watching, else its first.
         let relevant = series
-            .then(|| latest_relevant(&meta, &self.core.watch))
+            .then(|| latest_relevant(&meta, &self.history.watch))
             .flatten();
         let season = relevant
             .and_then(|v| v.season)
@@ -217,8 +218,9 @@ impl App {
         let Some(d) = self.detail_mut(id) else { return };
         d.streams = Some((video_id.clone(), Load::Loading));
         let kind = d.target.kind.clone();
-        self.bg
-            .run(self.core.streams(&kind, &video_id), move |s, results, _| {
+        self.bg.run(
+            self.catalog.streams(self.prefs.sources(), &kind, &video_id),
+            move |s, results, _| {
                 if let Some(d) = s.detail_mut(id)
                     && d.streams
                         .as_ref()
@@ -226,7 +228,8 @@ impl App {
                 {
                     d.streams = Some((video_id, Load::from_result(results)));
                 }
-            });
+            },
+        );
     }
 
     fn load_similar(&mut self, id: u64, meta: &Meta) {
@@ -235,7 +238,7 @@ impl App {
         };
         let own = meta.id.clone();
         self.bg
-            .run(self.core.genre(&meta.kind, genre), move |s, items, _| {
+            .run(self.catalog.genre(&meta.kind, genre), move |s, items, _| {
                 let items =
                     items.map(|items| items.into_iter().filter(|m| m.id != own).take(20).collect());
                 if let Some(d) = s.detail_mut(id) {
@@ -249,12 +252,12 @@ impl App {
 
     /// Refreshes a title's review scores, at most once at a time.
     pub fn load_ratings(&mut self, imdb_id: &str) {
-        let Some((key, request)) = self.core.ratings_request(imdb_id) else {
+        let Some((key, request)) = self.catalog.ratings_request(&self.prefs, imdb_id) else {
             return;
         };
         let imdb_id = imdb_id.to_string();
         self.bg.run(request, move |s, result, _| {
-            s.core.ratings_fetched(&imdb_id, key, result)
+            s.catalog.ratings_fetched(&s.prefs, &imdb_id, key, result)
         });
     }
 
@@ -300,26 +303,25 @@ impl App {
     /// the series' next-up episode, or an unmatched title's next file.
     /// `None` until there's something to play.
     fn primary(&self, d: &Detail) -> Option<(Primary, String)> {
-        let core = &self.core;
         let nothing_to_play = !d.target.is_local()
-            && core.sources().is_empty()
-            && core.local_files(&d.target.id, None).is_empty();
+            && self.prefs.sources().is_empty()
+            && self.collection.local_files(&d.target.id, None).is_empty();
         match &d.info {
             Info::Ready(_) if nothing_to_play => {
                 Some((Primary::NoSource, "Add a source to play".to_string()))
             }
             Info::Ready(meta) if meta.kind == "series" => {
-                let video = next_up(meta, &core.watch)?;
+                let video = next_up(meta, &self.history.watch)?;
                 let short = short_episode(&video.label());
-                let label = play_label(&core.watch, &video.id, Some(&short));
+                let label = play_label(&self.history.watch, &video.id, Some(&short));
                 Some((Primary::Video(play_item(&d.target, Some(video))), label))
             }
             Info::Ready(_) => Some((
                 Primary::Video(play_item(&d.target, None)),
-                play_label(&core.watch, &d.target.id, None),
+                play_label(&self.history.watch, &d.target.id, None),
             )),
             Info::Local => {
-                let title = core.library_title(&d.target.id)?;
+                let title = self.collection.library_title(&d.target.id)?;
                 (!title.files.is_empty()).then(|| (Primary::LocalTitle, "Play".to_string()))
             }
             Info::Loading | Info::Failed(_) => None,
@@ -463,7 +465,7 @@ fn hero(s: &App, d: &Detail, scale: f32) -> El {
     let scores = (!d.target.is_local())
         .then(|| {
             badges(
-                s.core.ratings(&d.target.id).as_ref(),
+                s.catalog.ratings(&d.target.id).as_ref(),
                 meta.and_then(|m| m.imdb_rating.as_deref()),
                 false,
             )
@@ -548,12 +550,12 @@ fn hero(s: &App, d: &Detail, scale: f32) -> El {
 fn resume_line(s: &App, d: &Detail) -> Option<El> {
     let meta = d.meta()?;
     let (video_id, episode) = if meta.kind == "series" {
-        let video = next_up(meta, &s.core.watch)?;
+        let video = next_up(meta, &s.history.watch)?;
         (video.id.clone(), Some(short_episode(&video.label())))
     } else {
         (d.target.id.clone(), None)
     };
-    let entry = s.core.watch.get(&video_id)?;
+    let entry = s.history.watch.get(&video_id)?;
     if entry.watched || entry.duration <= 0.0 || entry.position <= 0.0 {
         return None;
     }
@@ -617,7 +619,7 @@ fn actions(s: &App, d: &Detail) -> El {
             Some((_, Load::Ready(results))) => results.playable().count(),
             _ => 0,
         };
-        let count = found + s.core.local_files(&d.target.id, None).len();
+        let count = found + s.collection.local_files(&d.target.id, None).len();
         out = out.child(
             Button::new(if count == 0 {
                 "Sources".to_string()
@@ -656,7 +658,7 @@ fn body(s: &App, d: &Detail, width: f32, scale: f32) -> El {
         Info::Failed(err) => {
             let failed = error_text(format!("Couldn't load details: {err}"));
             // The files still play, and the title may be the wrong one.
-            match s.core.library_title(&d.target.id) {
+            match s.collection.library_title(&d.target.id) {
                 Some(_) => col()
                     .w_full()
                     .pt(12.0)

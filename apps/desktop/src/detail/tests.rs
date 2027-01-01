@@ -64,7 +64,7 @@ fn rate(rt: &mut Runtime<App>) {
             source: "TVmaze".into(),
             scores,
         };
-        s.core.episode_ratings_fetched("tt1", Ok(Some(ratings)));
+        s.catalog.episode_ratings_fetched("tt1", Ok(Some(ratings)));
     });
     settle(rt);
 }
@@ -89,8 +89,8 @@ fn library_sheet(files: Vec<LocalFile>) -> Runtime<App> {
     let mut rt = runtime();
     rt.set_viewport((1280.0, 1400.0), 1.0);
     rt.update(move |s, _| {
-        s.core.library.files = files;
-        let title = s.core.library.titles().remove(0);
+        s.collection.library.files = files;
+        let title = s.collection.library.titles().remove(0);
         s.open_detail(DetailTarget::from_title(&title));
     });
     settle(&mut rt);
@@ -132,7 +132,7 @@ fn no_detail_offers_to_mark_anything_watched() {
     let mut rt = runtime();
     rt.update(|s, _| {
         let target = DetailTarget::from_meta(&movie);
-        s.core
+        s.history
             .watch
             .record(&crate::app::play::play_item(&target, None), 99.0, 100.0);
     });
@@ -170,7 +170,7 @@ fn a_finished_episode_says_so_without_a_control() {
         let target = s.nav.details[0].target.clone();
         let video = s.nav.details[0].meta().unwrap().videos[1].clone();
         let item = crate::app::play::play_item(&target, Some(&video));
-        s.core.watch.record(&item, 99.0, 100.0);
+        s.history.watch.record(&item, 99.0, 100.0);
     });
     settle(&mut rt);
     assert_eq!(watched_words(&rt), ["Watched"]);
@@ -284,7 +284,7 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     assert_eq!(rt.state.nav.details.len(), 1);
     assert_eq!(rt.state.nav.details[0].target.id, "tt7");
     assert!(!has(&rt, "match-dialog"));
-    let matched = rt.state.core.library.files[0].matched.as_ref();
+    let matched = rt.state.collection.library.files[0].matched.as_ref();
     assert_eq!(matched.map(|m| m.id.as_str()), Some("tt7"));
 
     // The matched movie's sources offer to fix it.
@@ -297,9 +297,9 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     settle(&mut rt);
     press(&mut rt, "match");
     press(&mut rt, "Keep unmatched");
-    assert!(rt.state.core.library.files[0].matched.is_none());
+    assert!(rt.state.collection.library.files[0].matched.is_none());
     assert_eq!(rt.state.nav.details[0].target.id, "local:movie:homevideo");
-    let rules = &rt.state.core.library.rules;
+    let rules = &rt.state.collection.library.rules;
     assert!(rules.len() == 1 && rules[0].to.is_none());
 
     // The dialog says so, and an automatic match takes the choice back.
@@ -307,7 +307,7 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     assert!(says(&rt, "You chose to keep this unmatched"));
     rt.update(|s, _| {
         let mut trial = Library {
-            files: s.core.library.files.clone(),
+            files: s.collection.library.files.clone(),
             ..Library::default()
         };
         trial.files[0].matched = Some(home_video());
@@ -316,7 +316,7 @@ fn choosing_a_match_swaps_the_sheet_and_fix_match_undoes_it() {
     });
     settle(&mut rt);
     assert_eq!(rt.state.nav.details[0].target.id, "tt7");
-    assert!(rt.state.core.library.rules.is_empty());
+    assert!(rt.state.collection.library.rules.is_empty());
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn an_automatic_lookup_that_fails_leaves_the_users_choice() {
     press(&mut rt, "Keep unmatched");
     rt.update(|s, _| {
         let trial = Library {
-            files: s.core.library.files.clone(),
+            files: s.collection.library.files.clone(),
             ..Library::default()
         };
         let id = s.nav.details[0].id;
@@ -334,7 +334,7 @@ fn an_automatic_lookup_that_fails_leaves_the_users_choice() {
     });
     settle(&mut rt);
     assert!(says(&rt, "Couldn't look up an automatic match"));
-    assert_eq!(rt.state.core.library.rules.len(), 1);
+    assert_eq!(rt.state.collection.library.rules.len(), 1);
 }
 
 fn home_video() -> Match {
@@ -378,7 +378,7 @@ fn a_match_that_cant_be_saved_changes_nothing() {
     let mut rt = library_sheet(vec![unsaveable]);
     press(&mut rt, "match");
     press(&mut rt, "Keep unmatched");
-    assert!(rt.state.core.library.rules.is_empty());
+    assert!(rt.state.collection.library.rules.is_empty());
     assert!(has(&rt, "match-dialog"));
     assert!(says(&rt, "Couldn't save the match"));
 }
@@ -387,8 +387,8 @@ fn a_match_that_cant_be_saved_changes_nothing() {
 fn files_on_other_computers_alone_have_no_match_button() {
     let mut rt = runtime();
     rt.update(|s, _| {
-        s.core.library.shared = vec![file("/films/Theirs.mkv", "movie:theirs")];
-        let title = s.core.library.titles().remove(0);
+        s.collection.library.shared = vec![file("/films/Theirs.mkv", "movie:theirs")];
+        let title = s.collection.library.titles().remove(0);
         s.open_detail(DetailTarget::from_title(&title));
     });
     settle(&mut rt);
@@ -430,13 +430,13 @@ fn sheet(rt: &Runtime<App>) -> &str {
 #[test]
 fn a_match_chosen_during_a_scan_is_made_and_stays() {
     let mut rt = library_sheet(vec![file("/films/Home Video.mkv", "movie:homevideo")]);
-    let (_, scanned) = rt.state.core.begin_scan(false).unwrap();
+    let scanned = rt.state.collection.begin_scan(false).unwrap();
     press(&mut rt, "match");
     offer(&mut rt, home_video(), None);
     press(&mut rt, "match-tt7");
     assert_eq!(sheet(&rt), "tt7");
     rt.update(|s, _| s.take_library(scanned));
-    assert_eq!(rt.state.core.library.files[0].meta_id(), "tt7");
+    assert_eq!(rt.state.collection.library.files[0].meta_id(), "tt7");
 }
 
 /// The sheet's title is gone once the scan has matched its files, and the
@@ -496,7 +496,7 @@ fn one_file_moves_to_the_season_chosen_for_it() {
     press(&mut rt, "to-season-2");
     let ids: Vec<_> = rt
         .state
-        .core
+        .collection
         .library
         .files
         .iter()

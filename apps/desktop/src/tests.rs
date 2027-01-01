@@ -6,12 +6,16 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use crate::app::{Action, App, Bg, DetailTarget, Load, Page, on_key, play, poll, view};
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
-use rlex_core::state::Core;
+use rlex_core::store::Store;
 use rlex_player::{Player, Status, Track, TrackKind};
 
 pub(crate) fn runtime() -> Runtime<App> {
+    runtime_in(Store::temporary().read_only())
+}
+
+pub(crate) fn runtime_in(store: Store) -> Runtime<App> {
     let mut rt = Runtime::new(
-        App::with(Core::empty(), Bg::detached()),
+        App::with(store, Bg::detached()),
         view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
@@ -230,13 +234,13 @@ fn continue_watching_uses_independent_movie_and_show_preferences() {
 
     let mut movie_rt = runtime();
     movie_rt.update(|s, _| {
-        s.core.watch.record(
+        s.history.watch.record(
             &play::play_item(&target("movie", "movie"), None),
             10.0,
             100.0,
         );
-        s.core.settings.quick_play_movies = true;
-        s.core.settings.quick_play_shows = false;
+        s.prefs.settings.quick_play_movies = true;
+        s.prefs.settings.quick_play_shows = false;
     });
     settle(&mut movie_rt);
     press(&mut movie_rt, "home-continue/scroll/#0/0/poster");
@@ -259,11 +263,11 @@ fn continue_watching_uses_independent_movie_and_show_preferences() {
             description: None,
             rating: None,
         };
-        s.core
+        s.history
             .watch
             .record(&play::play_item(&show, Some(&video)), 10.0, 100.0);
-        s.core.settings.quick_play_movies = true;
-        s.core.settings.quick_play_shows = false;
+        s.prefs.settings.quick_play_movies = true;
+        s.prefs.settings.quick_play_shows = false;
     });
     settle(&mut show_rt);
     press(&mut show_rt, "home-continue/scroll/#0/0/poster");
@@ -303,7 +307,7 @@ fn async_show_metadata_reveals_resumed_episode_in_selected_season() {
         s.open_detail(target);
         let id = s.nav.details[0].id;
         let item = play::play_item(&s.nav.details[0].target, Some(&meta.videos[0]));
-        s.core.watch.record(&item, 10.0, 100.0);
+        s.history.watch.record(&item, 10.0, 100.0);
         s.meta_loaded(id, meta, tx);
     });
     settle(&mut rt);
@@ -405,7 +409,7 @@ fn escape_leaves_the_player_where_it_started_and_keeps_your_place() {
     assert!(rt.state.player.is_none());
     assert_eq!(rt.state.nav.details.len(), 1);
     let id = local("One").id;
-    assert_eq!(rt.state.core.watch.resume_position(&id), Some(103.0));
+    assert_eq!(rt.state.history.watch.resume_position(&id), Some(103.0));
 }
 
 #[test]
@@ -418,7 +422,7 @@ fn the_position_is_saved_every_few_seconds() {
             player.set_status(|status| status.position = position);
             s.player_changed(tx);
         });
-        assert_eq!(rt.state.core.watch.resume_position(&id), saved);
+        assert_eq!(rt.state.history.watch.resume_position(&id), saved);
     }
 }
 
@@ -437,7 +441,14 @@ fn a_video_that_ends_closes_and_one_that_fails_says_why() {
         settle(&mut rt);
         assert!(rt.state.player.is_none());
         assert_eq!(rt.find("toast-2").is_some(), toasts);
-        assert!(rt.state.core.watch.get(&local("One").id).unwrap().watched);
+        assert!(
+            rt.state
+                .history
+                .watch
+                .get(&local("One").id)
+                .unwrap()
+                .watched
+        );
     }
 }
 
@@ -512,12 +523,12 @@ fn a_refused_seek_keeps_the_place_you_were_at() {
     let mut rt = playing();
     let id = local("One").id;
     press(&mut rt, "seek");
-    assert_eq!(rt.state.core.watch.resume_position(&id), None);
+    assert_eq!(rt.state.history.watch.resume_position(&id), None);
     for _ in 0..90 {
         rt.frame(1.0 / 60.0);
     }
     key(&mut rt, Key::Escape);
-    let entry = rt.state.core.watch.get(&id);
+    let entry = rt.state.history.watch.get(&id);
     assert!(entry.is_none_or(|e| e.position <= 100.0 && !e.watched));
 }
 
@@ -533,7 +544,7 @@ fn rewinding_to_the_start_forgets_the_old_place() {
         });
     }
     key(&mut rt, Key::Escape);
-    assert_eq!(rt.state.core.watch.get(&id).unwrap().position, 0.0);
+    assert_eq!(rt.state.history.watch.get(&id).unwrap().position, 0.0);
 }
 
 #[test]
@@ -672,7 +683,7 @@ fn top_filters_intersect_and_clear_at_minimum_window_size() {
             {"type":"movie","name":"Anime film","id":"f","genre":["Anime","Comedy"]}
         ])).unwrap();
         s.home.rows = vec![crate::app::home::Shelf {
-            catalog: s.core.home_catalogs().remove(0),
+            catalog: s.catalog.home_catalogs(s.prefs.sources(),).remove(0),
             items: Load::Ready(titles),
         }];
     });
@@ -761,17 +772,10 @@ fn downloads_shortcut_reveals_settings_transfers() {
     assert_eq!(rt.state.nav.page, Page::Settings);
 }
 
-/// The backend is another crate, built without `cfg(test)`, so nothing there
-/// knows it's under test unless the test backend says so.
 #[test]
 fn the_test_backend_never_saves() {
-    let _rt = runtime();
-    let name = "test-probe.json";
-    rlex_core::store::save(name, &1).unwrap();
-    let path = rlex_core::store::data_dir().join(name);
-    let written = path.exists();
-    if written {
-        std::fs::remove_file(&path).unwrap();
-    }
-    assert!(!written, "the test backend wrote {}", path.display());
+    let store = Store::temporary().read_only();
+    let rt = runtime_in(store.clone());
+    rt.state.prefs.save_settings().unwrap();
+    assert!(!store.root().join("settings.json").exists());
 }

@@ -17,10 +17,9 @@ use crate::app::widgets::{
     Button, Size, Variant, busy, error_text, muted, ruled, section, setting_row,
 };
 use crate::app::{App, Page, icons};
-use rlex_core::library::Library;
-use rlex_core::server::{self, Ask, Event, Server};
+
+use rlex_core::server::{Ask, Event};
 use rlex_core::sharing::{self, Computer, Device, Nearby};
-use rlex_core::store;
 
 const REFRESH_SECS: f64 = 60.0;
 /// How often to look for computers that share, while their tab shows.
@@ -28,7 +27,6 @@ const LOOK_SECS: f64 = 5.0;
 
 #[derive(Default)]
 pub struct Computers {
-    serving: Option<Serving>,
     share_error: Option<String>,
     /// Computers waiting for the user to allow them, the longest first.
     asks: Vec<Ask>,
@@ -55,38 +53,14 @@ struct Asking {
     _keep: oneshot::Sender<()>,
 }
 
-struct Serving {
-    server: Server,
-    /// Where others find this computer.
-    address: String,
-    tailscale: Option<String>,
-}
-
 impl App {
     /// Starts the server, or starts it again so it forgets a removed device.
     pub fn start_sharing(&mut self) {
         self.stop_sharing();
         let bg = self.bg.clone();
         let tell = move |event| bg.update(move |s, _| s.hear(event));
-        let sharing = &self.core.sharing;
-        let server = Server::start(
-            sharing.port,
-            sharing.name.clone(),
-            sharing.devices.clone(),
-            store::data_dir().join(Library::FILE),
-            tell,
-        );
-        match server {
-            Ok(server) => {
-                let addresses = server::addresses();
-                let address = addresses.first().cloned().unwrap_or_default();
-                self.computers.serving = Some(Serving {
-                    server,
-                    tailscale: sharing::tailscale_address(&addresses).filter(|a| *a != address),
-                    address,
-                });
-            }
-            Err(err) => self.computers.share_error = Some(format!("{err:#}")),
+        if let Err(err) = self.sharing.start(tell) {
+            self.computers.share_error = Some(format!("{err:#}"));
         }
     }
 
@@ -100,21 +74,21 @@ impl App {
 
     fn answer(&mut self, ask: u64, allow: bool) {
         self.computers.asks.retain(|a| a.id != ask);
-        if let Some(serving) = &self.computers.serving {
-            serving.server.answer(ask, allow);
+        if let Some(active) = self.sharing.serving() {
+            active.server.answer(ask, allow);
         }
     }
 
     fn let_in(&mut self, device: Device) {
         self.toast_success(format!("{} can now watch from here", device.name));
-        self.core.sharing.devices.push(device);
+        self.sharing.config.devices.push(device);
         self.save_sharing();
     }
 
     fn set_sharing(&mut self, on: bool) {
-        let was = std::mem::replace(&mut self.core.sharing.on, on);
-        if let Err(err) = self.core.save_sharing() {
-            self.core.sharing.on = was;
+        let was = std::mem::replace(&mut self.sharing.config.on, on);
+        if let Err(err) = self.sharing.save_sharing() {
+            self.sharing.config.on = was;
             return self.toast_error(format!("{err:#}"));
         }
         if on {
@@ -125,21 +99,21 @@ impl App {
     }
 
     fn stop_sharing(&mut self) {
-        self.computers.serving = None;
+        self.sharing.stop();
         self.computers.asks.clear();
         self.computers.share_error = None;
     }
 
     fn save_sharing(&mut self) {
-        if let Err(err) = self.core.save_sharing() {
+        if let Err(err) = self.sharing.save_sharing() {
             self.toast_error(format!("{err:#}"));
         }
     }
 
     fn remove_device(&mut self, token: &str) {
-        self.core.sharing.devices.retain(|d| d.token != token);
+        self.sharing.config.devices.retain(|d| d.token != token);
         self.save_sharing();
-        if self.core.sharing.on {
+        if self.sharing.config.on {
             self.start_sharing();
         }
     }
@@ -191,7 +165,7 @@ impl App {
     /// Adds the computer that let this one in, or says why none did.
     fn connected(&mut self, paired: anyhow::Result<Computer>) -> bool {
         let added = paired.and_then(|computer| {
-            self.core.add_computer(computer.clone())?;
+            self.prefs.add_computer(computer.clone())?;
             Ok(computer)
         });
         match added {
@@ -228,7 +202,7 @@ impl App {
         let work = async move { sharing::files(&computer).await };
         self.bg.run(work, move |s, files, _| {
             // Removed while it was answering.
-            if !s.core.settings.computers.iter().any(|c| c.token == token) {
+            if !s.prefs.settings.computers.iter().any(|c| c.token == token) {
                 return;
             }
             let (files, found) = match files {
@@ -238,7 +212,7 @@ impl App {
                 }
                 Err(err) => (Vec::new(), Err(format!("{err:#}"))),
             };
-            s.core.set_shared(&token, files);
+            s.collection.set_shared(&token, files);
             s.computers.found.insert(token, found);
         });
     }
@@ -246,7 +220,7 @@ impl App {
     /// Asks the other computers what they share: once at launch, then once a
     /// minute while My Library or their tab shows.
     pub fn refresh_computers(&mut self, clock: f64, tx: &mut Tx) {
-        if !self.started || self.core.settings.computers.is_empty() {
+        if !self.started || self.prefs.settings.computers.is_empty() {
             return;
         }
         let showing = self.player.is_none()
@@ -259,7 +233,7 @@ impl App {
         if clock >= next {
             next = clock + REFRESH_SECS;
             self.computers.next = Some(next);
-            for computer in self.core.settings.computers.clone() {
+            for computer in self.prefs.settings.computers.clone() {
                 self.load_computer(computer);
             }
         }
@@ -270,7 +244,8 @@ impl App {
 
     fn remove_computer(&mut self, token: &str) {
         self.computers.found.remove(token);
-        if let Err(err) = self.core.remove_computer(token) {
+        self.collection.set_shared(token, Vec::new());
+        if let Err(err) = self.prefs.remove_computer(token) {
             self.toast_error(format!("{err:#}"));
         }
     }
@@ -278,8 +253,8 @@ impl App {
 
 pub fn settings(s: &App) -> El {
     let c = &s.computers;
-    let sharing = &s.core.sharing;
-    let computers = &s.core.settings.computers;
+    let sharing = &s.sharing.config;
+    let computers = &s.prefs.settings.computers;
     let devices = sharing.devices.iter().enumerate().map(|(i, device)| {
         let token = device.token.clone();
         computer_row(
@@ -321,7 +296,11 @@ pub fn settings(s: &App) -> El {
                     .color(t().text)
                     .mt(10.0),
             )
-            .child(nearby(c, computers))
+            .child(nearby(
+                c,
+                computers,
+                s.sharing.serving().map(|active| active.server.id()),
+            ))
             .children(c.connect_error.clone().map(error_text))
             .child(muted("Not listed, or away from home? Enter what it shows."))
             .child(connect_form(c))
@@ -330,7 +309,7 @@ pub fn settings(s: &App) -> El {
 }
 
 /// The computers found on this network, to connect to.
-fn nearby(c: &Computers, connected: &[Computer]) -> El {
+fn nearby(c: &Computers, connected: &[Computer], own: Option<u64>) -> El {
     if let Some(asking) = &c.asking {
         let name = &asking.computer.name;
         return ruled([panel_row(0)
@@ -358,7 +337,7 @@ fn nearby(c: &Computers, connected: &[Computer]) -> El {
     let Some(found) = &c.nearby else {
         return busy("Looking for computers that share…");
     };
-    let own = c.serving.as_ref().map(|serving| serving.server.id());
+
     let mut others = found
         .iter()
         .filter(|n| Some(n.id) != own)
@@ -447,9 +426,9 @@ pub fn ask_dialog(s: &App) -> Option<El> {
 }
 
 fn share_row(s: &App) -> El {
-    let on = s.core.sharing.on;
-    let port = s.core.sharing.port;
-    let what = match &s.computers.serving {
+    let on = s.sharing.config.on;
+    let port = s.sharing.config.port;
+    let what = match s.sharing.serving() {
         Some(serving) => col()
             .gap(8.0)
             .child(muted(
@@ -578,7 +557,7 @@ mod tests {
         let mut rt = runtime();
         rt.update(|s, tx| {
             s.started = true;
-            s.core.settings.computers.push(Computer {
+            s.prefs.settings.computers.push(Computer {
                 name: "den".into(),
                 addresses: vec!["192.0.2.1".into()],
                 token: "token".into(),

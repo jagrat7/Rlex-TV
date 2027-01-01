@@ -36,11 +36,13 @@ impl App {
         if target.kind != "series" {
             return self.play_begun(play_item(&target, None), None);
         }
-        let meta = self.core.meta(&target.kind, &target.id);
+        let meta = self
+            .catalog
+            .meta(self.prefs.sources(), &target.kind, &target.id);
         self.run_start(meta, move |s, meta, _| match meta {
             Ok(meta) => {
-                s.core.line_up(&meta);
-                let Some(video) = next_up(&meta, &s.core.watch) else {
+                s.collection.line_up(&mut s.history, &meta);
+                let Some(video) = next_up(&meta, &s.history.watch) else {
                     return s.start_failed(anyhow!("No episodes are listed for this show yet."));
                 };
                 let target = DetailTarget {
@@ -51,7 +53,7 @@ impl App {
                 s.play_begun(play_item(&target, Some(video)), None);
             }
             // Offline, a show in the library still plays from its files.
-            Err(_) if !s.core.local_files(&target.id, None).is_empty() => {
+            Err(_) if !s.collection.local_files(&target.id, None).is_empty() => {
                 s.play_local_title(&target)
             }
             Err(err) => s.start_failed(err),
@@ -81,7 +83,7 @@ impl App {
     fn play_begun(&mut self, item: PlayItem, known: Option<StreamResults>) {
         let movie = item.video_id == item.meta_id;
         let file = self
-            .core
+            .collection
             .local_files(&item.meta_id, (!movie).then_some(item.video_id.as_str()))
             .into_iter()
             .next()
@@ -94,7 +96,10 @@ impl App {
         }
         let lookup = match known {
             Some(results) => futures::future::ready(Ok(results)).left_future(),
-            None => self.core.streams(&item.kind, &item.video_id).right_future(),
+            None => self
+                .catalog
+                .streams(self.prefs.sources(), &item.kind, &item.video_id)
+                .right_future(),
         };
         self.run_start(lookup, move |s, results, _| {
             let picked =
@@ -122,8 +127,8 @@ impl App {
                 None => item.name.clone(),
             });
         }
-        if self.core.settings.stream_cache {
-            let cache = self.settings.cache.store.clone();
+        if self.prefs.settings.stream_cache {
+            let cache = self.p2p.cache.clone();
             let work = async move {
                 cache
                     .stream(
@@ -163,14 +168,14 @@ impl App {
 
     /// The P2P engine, starting it if it isn't running.
     pub fn start_engine(&mut self) -> EngineStart {
-        let (start, began) = self.core.start_engine();
+        let (start, began) = self.p2p.start_engine(self.prefs.settings.download_dir());
         if began {
             self.bg.run(start.clone(), |s, result, _| {
                 if let Err(err) = &result {
                     log::error!("P2P engine: {err}");
                     s.toast_error(format!("P2P engine didn't start: {err}"));
                 }
-                s.core.engine_started(&result);
+                s.p2p.engine_started(&result);
             });
         }
         start
@@ -199,7 +204,7 @@ impl App {
         let launch = Launch {
             target,
             token,
-            start: self.core.watch.resume_position(&item.video_id),
+            start: self.history.watch.resume_position(&item.video_id),
             volume,
             muted,
         };
@@ -223,8 +228,7 @@ impl App {
         self.run_start(open, move |s, opened, tx| match opened {
             Ok(player) => {
                 s.starting = None;
-                s.core.watch.started(&item);
-                s.core.save_watch();
+                s.history.started(&item);
                 s.show_player(player, item, tx);
                 if let Some(screen) = &mut s.player {
                     screen.cache_pin = pin;
@@ -239,7 +243,7 @@ impl App {
         if !item.meta_id.starts_with("local:") {
             return None;
         }
-        let title = self.core.library_title(&item.meta_id)?;
+        let title = self.collection.library_title(&item.meta_id)?;
         title
             .videos()
             .into_iter()
@@ -250,11 +254,11 @@ impl App {
     /// An unmatched title: the file in progress, else its first unfinished
     /// file, in episode order.
     fn play_local_title(&mut self, target: &DetailTarget) {
-        let Some(title) = self.core.library_title(&target.id) else {
+        let Some(title) = self.collection.library_title(&target.id) else {
             return self.start_failed(anyhow!("This title is no longer in the library."));
         };
         let videos = title.videos();
-        let watch = &self.core.watch;
+        let watch = &self.history.watch;
         let entry = |v: &LocalVideo| watch.get(&v.video_id);
         let in_progress = videos
             .iter()

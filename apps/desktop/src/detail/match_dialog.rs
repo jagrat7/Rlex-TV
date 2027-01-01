@@ -12,9 +12,7 @@ use crate::app::{App, DetailTarget, Load};
 pub use view::{button, dialog};
 
 use rlex_core::addons::Meta;
-use rlex_core::library::{
-    Library, LocalFile, Match, MatchRule, MatchSuggestion, Place, match_files,
-};
+use rlex_core::library::{Library, LocalFile, Match, MatchRule, MatchSuggestion, Place};
 
 /// The most groups of files offered; a few rows' worth.
 const MOST_SCOPES: usize = 10;
@@ -64,7 +62,7 @@ impl App {
     /// The files on this computer of a title. Ones on other computers are
     /// theirs to match.
     fn own_files(&self, meta_id: &str) -> Vec<&LocalFile> {
-        self.core
+        self.collection
             .library
             .files
             .iter()
@@ -148,7 +146,7 @@ impl App {
             return;
         }
         search.found = Load::Loading;
-        let work = self.core.suggest_matches(&query, Some(&kind));
+        let work = self.catalog.suggest_matches(&query, Some(&kind));
         self.bg.run(work, move |s, found, _| {
             if let Some(search) = s.match_search_mut(id)
                 && search.asked == asked
@@ -172,15 +170,18 @@ impl App {
             return;
         };
         search.seasons = Some((show.clone(), Load::Loading));
-        self.bg
-            .run(self.core.meta(&show.kind, &show.id), move |s, meta, _| {
+        self.bg.run(
+            self.catalog
+                .meta(self.prefs.sources(), &show.kind, &show.id),
+            move |s, meta, _| {
                 if let Some(search) = s.match_search_mut(id)
                     && let Some((asked, seasons)) = &mut search.seasons
                     && asked.id == show.id
                 {
                     *seasons = Load::from_result(meta.map(Box::new));
                 }
-            });
+            },
+        );
     }
 
     /// Emptying the box takes the results away with what was in it.
@@ -205,7 +206,7 @@ impl App {
             _ => None,
         };
         let known = |f: &&LocalFile| files.contains(&f.path);
-        if !self.core.library.files.iter().any(|f| known(&f)) {
+        if !self.collection.library.files.iter().any(|f| known(&f)) {
             self.close_match_dialog(id);
             return self.toast_error("Those files aren't in the library any more.");
         }
@@ -214,10 +215,10 @@ impl App {
             MatchChoice::Unmatched => (None, None),
             MatchChoice::Automatic => return self.look_up_match(id, &files),
         };
-        let rules = self.core.new_match_rules(&files, to.as_ref(), season);
-        let applied = self.core.apply_match_rules(rules);
+        let rules = self.collection.new_match_rules(&files, to.as_ref(), season);
+        let applied = self.collection.apply_match_rules(&mut self.history, rules);
         if let (Ok(()), Some(meta)) = (&applied, seasons) {
-            self.core.line_up(&meta);
+            self.collection.line_up(&mut self.history, &meta);
         }
         let done = applied.is_ok();
         self.matched(id, &files, applied);
@@ -239,9 +240,9 @@ impl App {
     /// chose for them.
     fn look_up_match(&mut self, id: u64, files: &HashSet<PathBuf>) {
         let asked = self.next_id();
-        let mut trial = Library {
+        let trial = Library {
             files: self
-                .core
+                .collection
                 .library
                 .files
                 .iter()
@@ -259,11 +260,7 @@ impl App {
         };
         search.asked = asked;
         search.applying = true;
-        let client = self.core.client.clone();
-        let work = async move {
-            match_files(&client, &mut trial).await;
-            trial
-        };
+        let work = self.catalog.match_files(trial);
         self.bg.run(work, move |s, trial, _| {
             // Cancelled while it looked.
             let Some(search) = s.match_search_mut(id).filter(|m| m.asked == asked) else {
@@ -283,7 +280,9 @@ impl App {
             return self.toast_error("Couldn't look up an automatic match.");
         }
         let files = trial.files.iter().map(|f| f.path.clone()).collect();
-        let applied = self.core.use_automatic_match(&files, &trial);
+        let applied = self
+            .collection
+            .use_automatic_match(&mut self.history, &files, &trial);
         self.matched(id, &files, applied);
     }
 
@@ -303,7 +302,7 @@ impl App {
         }
         // The same title again: its episodes are known already.
         if let Some(meta) = self.detail_mut(id).and_then(|d| d.meta().cloned()) {
-            self.core.line_up(&meta);
+            self.collection.line_up(&mut self.history, &meta);
             self.open_on_files(id);
         }
     }
@@ -347,7 +346,7 @@ impl App {
 
     /// The title that some files are in now.
     fn target_of(&self, files: &HashSet<PathBuf>) -> Option<DetailTarget> {
-        let library = &self.core.library;
+        let library = &self.collection.library;
         let file = library.files.iter().find(|f| files.contains(&f.path))?;
         let title = library.title(&file.meta_id())?;
         Some(DetailTarget::from_title(&title))
@@ -362,7 +361,7 @@ impl App {
             return;
         }
         let (files, title) = (d.files.clone(), d.target.id.clone());
-        if self.core.library_title(&title).is_none()
+        if self.collection.library_title(&title).is_none()
             && let Some(target) = self.target_of(&files)
         {
             self.swap_sheet(id, target);

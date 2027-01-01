@@ -33,12 +33,15 @@ pub enum EpisodesTab {
 impl App {
     /// Refreshes a series' episode scores. The sheet does without if none come.
     pub fn load_episode_ratings(&mut self, meta: &Meta) {
-        let Some(request) = self.core.episode_ratings_request(meta) else {
+        let Some(request) = self
+            .catalog
+            .episode_ratings_request(self.prefs.own_omdb_key(), meta)
+        else {
             return;
         };
         let meta_id = meta.id.clone();
         self.bg.run(request, move |s, result, _| {
-            s.core.episode_ratings_fetched(&meta_id, result)
+            s.catalog.episode_ratings_fetched(&meta_id, result)
         });
     }
 
@@ -371,7 +374,7 @@ fn score_cell(s: &App, id: u64, video: &Video, score: Option<f32>, range: Range,
         .focusable(true)
         .label(name.clone())
         .help(name);
-    if s.core.watch.get(&video.id).is_some_and(|e| e.watched) {
+    if s.history.watch.get(&video.id).is_some_and(|e| e.watched) {
         let ink = score.map_or(t().muted, |score| ramp(range.place(score)).1);
         cell = cell.child(el().size(5.0, 5.0).radius(2.5).fill(ink).pin(
             None,

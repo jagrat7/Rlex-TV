@@ -114,7 +114,7 @@ impl App {
         if url.is_empty() || self.settings.adding {
             return;
         }
-        let fetch = match self.core.fetch_addon(&url) {
+        let fetch = match self.catalog.fetch_addon(self.prefs.sources(), &url) {
             Ok(fetch) => fetch,
             Err(err) => return self.settings.add_error = Some(format!("{err:#}")),
         };
@@ -124,7 +124,7 @@ impl App {
             s.settings.adding = false;
             let added = addon.and_then(|addon| {
                 let name = addon.name().to_string();
-                s.core.add_addon(addon).map(|()| name)
+                s.prefs.add_addon(addon).map(|()| name)
             });
             match added {
                 Ok(name) => {
@@ -138,7 +138,7 @@ impl App {
     }
 
     fn remove_source(&mut self, base_url: &str) {
-        if let Err(err) = self.core.remove_addon(base_url) {
+        if let Err(err) = self.prefs.remove_addon(base_url) {
             self.toast_error(format!("{err:#}"));
         }
         self.sync_home();
@@ -148,7 +148,7 @@ impl App {
     fn save_key(&mut self) {
         let key = self.settings.omdb_key.text.trim().to_string();
         let empty = key.is_empty();
-        if let Err(err) = self.core.set_omdb_key(Some(key)) {
+        if let Err(err) = self.catalog.set_omdb_key(&mut self.prefs, Some(key)) {
             self.toast_error(format!("{err:#}"));
         }
         self.settings.key_test = None;
@@ -158,7 +158,7 @@ impl App {
     }
 
     fn remove_key(&mut self) {
-        if let Err(err) = self.core.set_omdb_key(None) {
+        if let Err(err) = self.catalog.set_omdb_key(&mut self.prefs, None) {
             self.toast_error(format!("{err:#}"));
         }
         self.settings.omdb_key.clear();
@@ -170,7 +170,10 @@ impl App {
         if self.settings.testing_key {
             return;
         }
-        let (key, request) = match self.core.omdb_test(&self.settings.omdb_key.text) {
+        let (key, request) = match self
+            .catalog
+            .omdb_test(&self.prefs, &self.settings.omdb_key.text)
+        {
             Ok(test) => test,
             Err(err) => return self.settings.key_test = Some(Err(format!("{err:#}"))),
         };
@@ -179,7 +182,7 @@ impl App {
         self.bg.run(request, move |s, result, _| {
             s.settings.testing_key = false;
             if result.is_ok() {
-                s.core.omdb_key_works(&key);
+                s.catalog.omdb_key_works(&s.prefs, &key);
             }
             s.settings.key_test = Some(result.map_err(|err| format!("{err:#}")));
         });
@@ -285,14 +288,14 @@ fn playback(s: &App) -> El {
                 quick_play_row(
                     "Movies",
                     "Click a movie poster to start playing immediately.",
-                    s.core.settings.quick_play_movies,
-                    |s| s.core.settings.quick_play_movies ^= true,
+                    s.prefs.settings.quick_play_movies,
+                    |s| s.prefs.settings.quick_play_movies ^= true,
                 ),
                 quick_play_row(
                     "TV shows",
                     "Click a TV show poster to jump straight into the next episode.",
-                    s.core.settings.quick_play_shows,
-                    |s| s.core.settings.quick_play_shows ^= true,
+                    s.prefs.settings.quick_play_shows,
+                    |s| s.prefs.settings.quick_play_shows ^= true,
                 ),
             ])),
     )
@@ -301,7 +304,7 @@ fn playback(s: &App) -> El {
 fn quick_play_row(title: &str, about: &str, on: bool, flip: impl Fn(&mut App) + 'static) -> El {
     let control = switch(title, on, move |s| {
         flip(s);
-        if let Err(err) = s.core.save_settings() {
+        if let Err(err) = s.prefs.save_settings() {
             flip(s); // Roll back the in-memory setting when disk save fails.
             s.toast_error(format!("Couldn't save settings: {err:#}"));
         }
@@ -322,8 +325,8 @@ pub(crate) fn panel_row(i: usize) -> El {
 
 fn folders(s: &App) -> El {
     let th = t();
-    let folders = &s.core.settings.library_folders;
-    let scanning = s.core.scanning;
+    let folders = &s.prefs.settings.library_folders;
+    let scanning = s.collection.scanning();
     let list = if folders.is_empty() {
         muted("No folders yet. Add one to start building your library.")
     } else {
@@ -388,10 +391,10 @@ fn folders(s: &App) -> El {
 fn sources(s: &App) -> El {
     let th = t();
     let form = &s.settings;
-    let list = if s.core.sources().is_empty() {
+    let list = if s.prefs.sources().is_empty() {
         muted("No sources added.")
     } else {
-        ruled(s.core.sources().iter().enumerate().map(|(i, addon)| {
+        ruled(s.prefs.sources().iter().enumerate().map(|(i, addon)| {
             let base_url = addon.base_url.clone();
             panel_row(i)
                 .items_start()
@@ -491,7 +494,7 @@ fn ratings(s: &App) -> El {
         Some(Err(err)) => Some(error_text(err.clone())),
         None if form.testing_key => Some(busy("Testing the key…")),
         None => s
-            .core
+            .catalog
             .ratings_error()
             .map(|err| error_text(err.to_string())),
     };
@@ -562,7 +565,7 @@ fn ratings(s: &App) -> El {
                             .build(),
                     )
                     .child(Button::new("Test").busy(form.testing_key).on_press(|s: &mut App, _| s.test_key()).build())
-                    .children(s.core.has_own_omdb_key().then(|| {
+                    .children(s.prefs.has_own_omdb_key().then(|| {
                         Button::new("Remove")
                             .with_icon(&icons::TRASH)
                             .variant(Variant::Ghost)

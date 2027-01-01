@@ -29,7 +29,6 @@ use librqbit_dualstack_sockets::{BindOpts, TcpListener};
 use tokio::io::AsyncReadExt as _;
 
 use crate::media_verify::{self, Rejected};
-use crate::store;
 
 use start::{Undo, Unverified, within};
 use storage::{Layouts, VideoOnly};
@@ -142,8 +141,8 @@ pub struct TransferInfo {
 impl Engine {
     /// Starts the session (resuming transfers from last time) and the local
     /// streaming server. Must run on the Tokio runtime.
-    pub async fn start(download_dir: PathBuf) -> anyhow::Result<Arc<Self>> {
-        Self::start_in(download_dir, migrated_session_dir(&store::data_dir()), true).await
+    pub(crate) async fn start(download_dir: PathBuf, root: PathBuf) -> anyhow::Result<Arc<Self>> {
+        Self::start_in(download_dir, migrated_session_dir(&root), true).await
     }
 
     /// `online` finds peers; without it, only those a transfer or its own
@@ -525,8 +524,8 @@ fn migrated_session_dir(data_dir: &Path) -> PathBuf {
 
 /// Whether the last session left transfers to resume, so the engine should
 /// start with the app rather than on the first P2P stream played.
-pub fn has_saved_transfers() -> bool {
-    has_transfers_in(&session_dir(&store::data_dir()))
+pub(crate) fn has_saved_transfers(root: &Path) -> bool {
+    has_transfers_in(&session_dir(root))
 }
 
 fn has_transfers_in(session_dir: &Path) -> bool {

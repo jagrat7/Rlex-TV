@@ -105,7 +105,7 @@ impl App {
     /// Reloads the shelves when the set of catalogs changed (a source was
     /// added or removed); otherwise leaves what's loaded alone.
     pub fn sync_home(&mut self) {
-        let catalogs = self.core.home_catalogs();
+        let catalogs = self.catalog.home_catalogs(self.prefs.sources());
         if catalogs
             .iter()
             .eq(self.home.rows.iter().map(|row| &row.catalog))
@@ -123,7 +123,7 @@ impl App {
             .collect();
         for (i, row) in self.home.rows.iter().enumerate() {
             self.bg
-                .run(self.core.catalog(&row.catalog), move |s, items, _| {
+                .run(self.catalog.catalog(&row.catalog), move |s, items, _| {
                     if s.home.generation != generation {
                         return;
                     }
@@ -238,7 +238,7 @@ pub fn meta_card(s: &App, i: usize, meta: &Meta, width: f32, scale: f32) -> El {
 }
 
 fn continue_watching(s: &App, scale: f32) -> Option<El> {
-    let entries = s.core.watch.continue_watching();
+    let entries = s.history.watch.continue_watching();
     if entries.is_empty() {
         return None;
     }
@@ -267,7 +267,7 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
 }
 
 fn recently_added(s: &App, scale: f32) -> Option<El> {
-    let titles = s.core.library.recently_added(20);
+    let titles = s.collection.library.recently_added(20);
     if titles.is_empty() {
         return None;
     }
@@ -336,7 +336,7 @@ fn billboard(s: &App, width: f32, height: f32) -> Option<El> {
             .gap(16.0)
             .center_y()
             .children(badges(
-                s.core.ratings(&meta.id).as_ref(),
+                s.catalog.ratings(&meta.id).as_ref(),
                 meta.imdb_rating.as_deref(),
                 false,
             ))

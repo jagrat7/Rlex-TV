@@ -41,7 +41,7 @@ impl App {
         }
         self.downloads.next = clock + 1.0;
         tx.wake_after(Duration::from_secs(1));
-        let list = self.core.transfers();
+        let list = self.p2p.transfers();
         let changed = list != self.downloads.list;
         self.downloads.list = list;
         changed
@@ -54,7 +54,7 @@ impl App {
     }
 
     fn transfer_command(&mut self, id: usize, command: Command) {
-        let engine = match self.core.ready_engine() {
+        let engine = match self.p2p.ready_engine() {
             Ok(engine) => engine,
             // The only way this fails, said without the core's wording.
             Err(_) => return self.toast_error("The P2P engine isn't running"),
@@ -84,7 +84,7 @@ enum Command {
 }
 
 pub fn settings(s: &App) -> El {
-    let folder = s.core.settings.download_dir();
+    let folder = s.prefs.settings.download_dir();
     let folder = panel()
         .padding(16.0)
         .gap(4.0)
@@ -111,15 +111,15 @@ pub fn settings(s: &App) -> El {
 }
 
 fn transfers(s: &App) -> El {
-    let status = match &s.core.engine {
-        EngineStatus::Starting => Some(busy("Starting the P2P engine…")),
+    let status = match s.p2p.status() {
+        EngineStatus::Starting(_) => Some(busy("Starting the P2P engine…")),
         EngineStatus::Failed(err) => {
             Some(error_text(format!("The P2P engine isn't running: {err}")))
         }
         EngineStatus::Off | EngineStatus::Ready(_) => None,
     };
     // The engine starts when needed, so "off" also means nothing downloading.
-    let idle = matches!(s.core.engine, EngineStatus::Ready(_) | EngineStatus::Off);
+    let idle = matches!(s.p2p.status(), EngineStatus::Ready(_) | EngineStatus::Off);
     let connecting = s.starting.as_ref().and_then(|s| s.connecting.as_deref());
     let content = col()
         .key("downloads")

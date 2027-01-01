@@ -405,15 +405,15 @@ impl RatingsCache {
     pub const FILE: &str = "ratings.json";
 
     /// The saved cache, without entries too old to use.
-    pub fn load() -> Self {
-        let mut cache: Self = store::load(Self::FILE);
+    pub fn load(store: &store::Store) -> Self {
+        let mut cache: Self = store.load(Self::FILE);
         let now = store::now();
         cache.entries.retain(|_, e| e.is_fresh(now));
         cache
     }
 
-    pub fn save(&self) {
-        if let Err(err) = store::save(Self::FILE, self) {
+    pub fn save(&self, store: &store::Store) {
+        if let Err(err) = store.save(Self::FILE, self) {
             log::error!("saving ratings: {err:#}");
         }
     }

@@ -1,0 +1,124 @@
+use super::WatchService;
+use crate::library::{Library, LibraryTitle, LocalFile, MATCHES_FILE};
+use crate::store::Store;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+mod matching;
+
+pub struct LibraryService {
+    store: Store,
+    pub library: Library,
+    scanning: bool,
+    decided: HashSet<PathBuf>,
+}
+
+impl LibraryService {
+    pub fn load(store: &Store) -> Self {
+        let mut library: Library = store.load(Library::FILE);
+        library.upgrade_matcher();
+        library.rules = store.load(MATCHES_FILE);
+
+        Self {
+            store: store.clone(),
+            library,
+            scanning: false,
+            decided: HashSet::new(),
+        }
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.scanning
+    }
+
+    pub fn end_scan(&mut self) {
+        self.scanning = false;
+        self.decided.clear();
+    }
+
+    pub fn scan(
+        &mut self,
+        folders: &[PathBuf],
+        retry_unmatched: bool,
+    ) -> Option<impl Future<Output = Result<Library, tokio::task::JoinError>> + Send + 'static>
+    {
+        let previous = self.begin_scan(retry_unmatched)?;
+        let folders = folders.to_owned();
+        // Walking the folders blocks, so it runs on Tokio's blocking pool.
+        let scan = async move {
+            tokio::task::spawn_blocking(move || {
+                let files = crate::library::scan(&folders, &previous);
+                Library { files, ..previous }
+            })
+            .await
+        };
+        Some(scan)
+    }
+
+    /// What a rescan starts from, marking one as running; `None` while one
+    /// already is. `retry_unmatched` asks Cinemeta again about files it
+    /// didn't know before.
+    pub fn begin_scan(&mut self, retry_unmatched: bool) -> Option<Library> {
+        if self.scanning {
+            return None;
+        }
+        self.scanning = true;
+        self.decided.clear();
+        let mut previous = self.library.clone();
+        if retry_unmatched {
+            previous.misses.clear();
+        }
+        Some(previous)
+    }
+
+    pub fn library_title(&self, meta_id: &str) -> Option<LibraryTitle> {
+        self.library.title(meta_id)
+    }
+
+    /// Local files of a title, or of one of its episodes; copies of a video
+    /// best first.
+    pub fn local_files(&self, meta_id: &str, video_id: Option<&str>) -> Vec<LocalFile> {
+        self.library.files_for(meta_id, video_id)
+    }
+
+    /// Takes the result of a scan. Other computers' files stay as they are, and
+    /// so does what the user decided while it ran.
+    pub fn set_library(&mut self, history: &mut WatchService, mut library: Library) {
+        library.keep_decisions(&self.library, &self.decided);
+        if library.carry_progress(&self.library, &mut history.watch) {
+            history.save_watch();
+        }
+        let shared = std::mem::take(&mut self.library.shared);
+        self.library = Library { shared, ..library };
+    }
+
+    /// Replaces what one computer shares.
+    pub fn set_shared(&mut self, token: &str, files: Vec<LocalFile>) {
+        let shared = &mut self.library.shared;
+        shared.retain(|f| f.remote.as_ref().is_some_and(|r| r.token != token));
+        shared.extend(files);
+    }
+
+    pub fn save_library(&self) {
+        if let Err(err) = self.store.save(Library::FILE, &self.library) {
+            log::error!("saving the library: {err:#}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_scan_can_be_restarted_without_stale_decisions() {
+        let mut service = LibraryService::load(&Store::temporary());
+        assert!(service.begin_scan(false).is_some());
+        service.decided.insert("film.mkv".into());
+        assert!(service.begin_scan(true).is_none());
+        assert_eq!(service.decided.len(), 1);
+        service.end_scan();
+        assert!(service.begin_scan(false).is_some());
+        assert!(service.decided.is_empty());
+    }
+}

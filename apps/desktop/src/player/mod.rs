@@ -235,7 +235,7 @@ impl App {
             }
             return;
         }
-        screen.follow_choices(&self.core.tracks);
+        screen.follow_choices(&self.history.tracks);
         if moved >= SAVE_EVERY_SECS {
             self.save_position();
         }
@@ -347,8 +347,7 @@ impl App {
             Cmd::Select(kind, id) => {
                 player.select(kind, id);
                 screen.by_hand.push(kind);
-                self.core.tracks.choose(&screen.status.tracks, kind, id);
-                self.core.save_tracks();
+                self.history.choose(&screen.status.tracks, kind, id);
             }
             Cmd::FullScreen => {
                 let full = !self.full.effective();
@@ -386,8 +385,7 @@ impl App {
         } = screen.status;
         if position != screen.saved {
             screen.saved = position;
-            self.core.watch.record(&screen.item, position, duration);
-            self.core.save_watch();
+            self.history.record(&screen.item, position, duration);
         }
     }
 

@@ -16,7 +16,7 @@ use crate::app::theme::{space, ty};
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{empty_state, error_text, heading, muted, page_title, skeleton};
 use crate::app::{App, Load, Page, icons, scroller};
-use rlex_core::state::{CatalogRow, Core};
+use rlex_core::state::{CatalogRow, CatalogService};
 
 #[cfg(test)]
 mod tests;
@@ -71,9 +71,9 @@ impl Search {
     }
 
     /// Searches for what's in the box, after the debounce.
-    pub fn run_now(&mut self, core: &Core) {
+    pub fn run_now(&mut self, catalog: &CatalogService, addons: &[rlex_core::addons::Addon]) {
         let query = self.query().to_string();
-        let work = core.search(&query);
+        let work = catalog.search(addons, &query);
         self.latest.request((query, work), |(query, work)| {
             let rows = rlex_core::runtime::get()
                 .block_on(work)
@@ -134,7 +134,7 @@ impl App {
         self.nav.parked.clear();
         // Another query's results start at the top.
         tx.scroll_to_instant(Page::Search.key(), 0.0, 0.0);
-        self.search.run_now(&self.core);
+        self.search.run_now(&self.catalog, self.prefs.sources());
     }
 }
 

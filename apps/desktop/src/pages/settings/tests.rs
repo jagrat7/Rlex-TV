@@ -103,37 +103,16 @@ fn shortcuts_and_add_a_source_open_their_tabs_from_the_top() {
     assert_eq!(rect(&rt, "settings")[1], top);
 }
 
-/// Saving goes to the data folder, so this runs itself again with a throwaway
-/// one. Only Linux lets the environment move it.
 #[test]
-#[cfg(target_os = "linux")]
 fn quick_play_switches_toggle_and_are_saved() {
-    const CHILD: &str = "RLEX_TEST_THROWAWAY_DATA";
-    let Some(data) = std::env::var_os(CHILD) else {
-        let data = std::env::temp_dir().join(format!("rlex-settings-{}", std::process::id()));
-        let (_, module) = module_path!().split_once("::").unwrap();
-        let test = format!("{module}::quick_play_switches_toggle_and_are_saved");
-        let run = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test.as_str()])
-            .env("XDG_DATA_HOME", &data)
-            .env(CHILD, &data)
-            .output()
-            .unwrap();
-        // Nothing there when the child failed before saving: its output says why.
-        std::fs::remove_dir_all(&data).ok();
-        let out = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success() && out.contains("1 passed"), "{out}");
-        return;
-    };
+    let store = rlex_core::store::Store::temporary();
     let saved = |key: &str| {
-        let file = std::path::Path::new(&data).join("rlex/settings.json");
+        let file = store.root().join("settings.json");
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         json[key].as_bool().unwrap()
     };
-    let mut rt = runtime();
-    // The test backend saves nothing; this run's data folder is its own.
-    rlex_core::store::set_writable();
+    let mut rt = crate::tests::runtime_in(store.clone());
     open_settings(&mut rt);
     press(&mut rt, &SettingsTab::Playback.key());
     for (row, key) in [

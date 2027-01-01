@@ -29,7 +29,10 @@ pub use rlex_core::addons::Meta;
 use crate::awake::Awake;
 use crate::instance::Instance;
 use rlex_core::library::LibraryTitle;
-use rlex_core::state::Core;
+use rlex_core::state::{
+    CatalogService, LibraryService, P2pService, Preferences, SharingService, WatchService,
+};
+use rlex_core::store::Store;
 use rlex_core::watch::{PlayItem, WatchEntry};
 
 pub fn run(instance: Option<Instance>) {
@@ -65,7 +68,6 @@ pub fn run(instance: Option<Instance>) {
         // A headless render starts loading straight away and waits for it in
         // `poll`; a window waits for its first frame.
         if rune::is_headless() {
-            rlex_core::store::set_read_only();
             app.start(false);
         }
         app
@@ -247,8 +249,8 @@ impl DetailTarget {
 impl App {
     pub fn quick_play_enabled(&self, kind: &str) -> bool {
         match kind {
-            "series" => self.core.settings.quick_play_shows,
-            _ => self.core.settings.quick_play_movies,
+            "series" => self.prefs.settings.quick_play_shows,
+            _ => self.prefs.settings.quick_play_movies,
         }
     }
 }
@@ -270,7 +272,12 @@ impl<T> Load<T> {
 }
 
 pub struct App {
-    pub core: Core,
+    pub prefs: Preferences,
+    pub collection: LibraryService,
+    pub history: WatchService,
+    pub catalog: CatalogService,
+    pub p2p: P2pService,
+    pub sharing: SharingService,
     pub bg: Bg,
     pub images: Images,
     pub strips: Strips,
@@ -299,12 +306,25 @@ pub struct App {
 
 impl App {
     fn new(bg: Bg) -> Self {
-        Self::with(Core::load(), bg)
+        let store = Store::new(rlex_core::store::data_dir());
+        Self::with(
+            if rune::is_headless() {
+                store.read_only()
+            } else {
+                store
+            },
+            bg,
+        )
     }
 
-    pub(crate) fn with(core: Core, bg: Bg) -> Self {
+    pub(crate) fn with(store: Store, bg: Bg) -> Self {
         Self {
-            core,
+            prefs: Preferences::load(&store),
+            collection: LibraryService::load(&store),
+            history: WatchService::load(&store),
+            catalog: CatalogService::load(&store),
+            p2p: P2pService::new(&store),
+            sharing: SharingService::load(&store),
             images: Images::new(bg.clone()),
             strips: Strips::new(bg.clone()),
             bg,
@@ -348,18 +368,18 @@ impl App {
             }
         );
         self.settings.omdb_key =
-            rune::TextEdit::new(self.core.settings.omdb_api_key.clone().unwrap_or_default());
+            rune::TextEdit::new(self.prefs.settings.omdb_api_key.clone().unwrap_or_default());
         self.sync_home();
         if in_window {
             self.start_cache();
             // P2P transfers left from last time resume downloading.
-            if rlex_core::p2p::has_saved_transfers() {
+            if self.p2p.has_saved_transfers() {
                 drop(self.start_engine());
             }
-            if !self.core.settings.library_folders.is_empty() {
+            if !self.prefs.settings.library_folders.is_empty() {
                 self.rescan(false);
             }
-            if self.core.sharing.on {
+            if self.sharing.config.on {
                 self.start_sharing();
             }
         }
