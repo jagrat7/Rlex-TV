@@ -148,11 +148,17 @@ def fixtures(port):
         "manifest.json": {
             "id": "local.verify", "version": "1.0.0", "name": "Verify Source",
             "description": "Local fixture for scripts/verify/rlex", "types": ["movie"],
-            "resources": ["catalog", "stream"],
+            "resources": ["catalog", "stream", "subtitles"],
             "catalogs": [{"type": "movie", "id": "picks", "name": "Verify Picks"}]},
         "catalog/movie/picks.json": {"metas": [film]},
         "stream/movie/tt1254207.json": {"streams": [
-            {"name": "Verify 180p", "title": "Fixture clip", "url": f"http://127.0.0.1:{port}/clip.mkv"}]},
+            {"name": "Verify 180p", "title": "Fixture clip", "url": f"http://127.0.0.1:{port}/clip.mkv"},
+            {"name": "Verify bare", "title": "Without subtitles", "url": f"http://127.0.0.1:{port}/bare.mkv"}]},
+        # A good one in two languages, and one that's a web page.
+        "subtitles/movie/tt1254207.json": {"subtitles": [
+            {"id": "1", "lang": "eng", "url": f"http://127.0.0.1:{port}/online.srt", "title": "Verify.bare.eng.srt"},
+            {"id": "2", "lang": "fre", "url": f"http://127.0.0.1:{port}/online.fr.srt", "title": "Verify.bare.fre.srt"},
+            {"id": "3", "lang": "ger", "url": f"http://127.0.0.1:{port}/page.srt", "title": "Not.subtitles.ger.srt"}]},
         # Nobody shares this one, so it looks for peers until it's cancelled or gives up.
         "stream/movie/tt1375666.json": {"streams": [
             {"name": "Verify P2P", "title": "Nobody shares this",
@@ -162,6 +168,11 @@ def fixtures(port):
         path = addon / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(body))
+    for name, line in (("online.srt", "Online fixture subtitle"), ("online.fr.srt", "Sous-titre en ligne")):
+        (addon / name).write_text(subtitles.read_text().replace("Fixture subtitle", line))
+    (addon / "page.srt").write_text("<!doctype html><script>alert(1)</script>")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-map", "0:v", "-map", "0:a", "-c", "copy",
+                    str(addon / "bare.mkv")], check=True)
     clip.rename(addon / "clip.mkv")
 
 

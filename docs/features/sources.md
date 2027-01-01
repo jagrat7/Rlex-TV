@@ -10,6 +10,7 @@ then appear on Home and its streams in a title's details.
 - `source-reject` explains what's wrong with a bad address.
 - `source-catalog` adds the source's rows to Home.
 - `source-stream` lists and plays the source's streams.
+- `source-subtitles` lists its subtitles in the player. See [Playback](./playback.md) for the recipe.
 - `source-p2p-give-up` stops looking for a P2P stream's peers: on Cancel, when something else is
   played, or after 30 seconds.
 - `source-remove` forgets the source.
@@ -29,8 +30,8 @@ Preconditions: the baseline, and `URL` set to the source address `up` printed.
   `$R type "$URL"`, `$R key Return`, `$R wait "Added Verify Source"`. `$R data settings.json` has it
   under `addons`.
 - **Catalog.** `$R click Home`, `$R wait "Verify Picks"`.
-- **Streams.** `$R click "Big Buck Bunny"`, `$R wait "Sources (1)"`, `$R click "Sources (1)"`. The
-  stream is listed as `Verify Source`, tagged `Direct`.
+- **Streams.** `$R click "Big Buck Bunny"`, `$R wait "Sources (2)"`, `$R click "Sources (2)"`. The
+  streams are listed as `Verify Source`, tagged `Direct`.
 - **Play a stream.** `$R click Play --nth 1`, `$R wait "Pause"`. The time counts up:
   `$R tree ":"`. `$R key Escape`, `$R click Close`.
 - **Give up on a P2P stream.** `$R click "My Library"`, `$R click Inception`, `$R click "Sources (3)"`.

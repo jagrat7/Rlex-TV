@@ -77,7 +77,8 @@ broken connection from the next byte. It never follows a redirect.
 A fresh copy of Rlex starts before normal UI and single-instance setup with a separate
 environment. libmpv reads `rlex://video` through its stream callbacks and renders on the CPU.
 The UI chooses the dimensions and copies one raw picture from a shared memory object into
-a GPU page off the UI thread. The worker has no GPU handle. Playback reports have a 64 KiB
+a GPU page off the UI thread. The worker has no GPU handle. Subtitles from outside the video come to
+it as checked text in a command, so it still opens no file or address. Playback reports have a 64 KiB
 limit, with checks on times, track counts, IDs, labels and volume. A watchdog allows up to 180
 seconds for the worker to start (failing promptly if it exits), then stops the player after ten
 seconds without an answer or 65 seconds without playback progress unless paused. Rlex reports
