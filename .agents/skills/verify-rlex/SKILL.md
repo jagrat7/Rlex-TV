@@ -81,7 +81,7 @@ was stored. The binary's own `--help` lists the script events.
 
 ```sh
 $R shot after-marking          # after-marking.png and after-marking.txt (the tree)
-$R data watch.json             # prints and keeps settings.json, library.json or watch.json
+$R data watch                  # dumps watch/library/matches/tracks from rlex.db, or prints settings.json/sharing.json
 ```
 
 Everything lands in `target/verify/<time>-<name>/`, which git ignores and `cargo clean` deletes.
@@ -130,7 +130,7 @@ $R = 'scripts\verify\rlex.ps1'       # `Get-Help $R` lists every command
 & $R click "My Library"
 & $R wait "Zorbl Quux"
 & $R shot library                    # to %USERPROFILE%\rlex-evidence
-& $R data library.json
+& $R data settings.json               # or rlex.db (copies the database and WAL into evidence)
 & $R down                            # deletes the throwaway data, keeps the evidence
 ```
 

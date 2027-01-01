@@ -11,7 +11,8 @@
   scroll DY               turn the wheel over the middle of the window (positive: down)
   wait TEXT [--gone] [--timeout S]     until some element's name contains TEXT
   shot NAME               screenshot and tree, into the evidence folder
-  data FILE               a file Rlex saved (settings.json, library.json, watch.json),
+  data NAME               a saved file (settings.json, sharing.json) or SQLite domain
+                          (library, matches, watch, tracks, ratings, episode_ratings, rlex.db),
                           also copied into the evidence folder
   point                   move the mouse a little (brings back a playing video's controls)
   snap NAME [RUNE ARGS]   headless render of this instance's data, e.g. --scene library --at 1
@@ -28,6 +29,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -237,17 +239,28 @@ def start(args, evidence):
           f"library folder: {RUN / 'library'}\nevidence: {evidence}")
 
 
+def library_revision(db_path):
+    if not db_path.exists():
+        return 0
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = 'library.revision'").fetchone()
+            return int(row[0]) if row else 0
+    except (sqlite3.Error, ValueError):
+        return 0
+
+
 def launch():
     st = state()
-    library = RUN / "data/rlex/library.json"
-    before = library.stat().st_mtime_ns if library.exists() else 0
+    db_path = RUN / "data/rlex/rlex.db"
+    before = library_revision(db_path)
     app = subprocess.Popen([str(BIN)], env=st["env"], stdout=open(RUN / "app.log", "a"),
                            stderr=subprocess.STDOUT, start_new_session=True)
     STATE.write_text(json.dumps(st | {"app": app.pid, "built": BIN.stat().st_mtime_ns}))
     until(lambda: any(e["name"] == "My Library" for e in elements()), 30, "Rlex's window (see app.log)")
     if json.loads((RUN / "data/rlex/settings.json").read_text() if (RUN / "data/rlex/settings.json").exists()
                   else "{}").get("library_folders"):
-        until(lambda: library.exists() and library.stat().st_mtime_ns > before, 40, "the library scan")
+        until(lambda: library_revision(db_path) > before, 40, "the library scan")
 
 
 def restart(_):
@@ -410,11 +423,54 @@ def shot(args):
     print(f"{out}.png\n{out}.txt")
 
 
+SQLITE_DOMAINS = {
+    "library": ["library_files", "library_misses"],
+    "library.json": ["library_files", "library_misses"],
+    "matches": ["match_rules"],
+    "matches.json": ["match_rules"],
+    "watch": ["watch_entries"],
+    "watch.json": ["watch_entries"],
+    "tracks": ["track_choices"],
+    "tracks.json": ["track_choices"],
+    "ratings": ["ratings_cache"],
+    "ratings.json": ["ratings_cache"],
+    "episode_ratings": ["episode_ratings_series", "episode_ratings"],
+    "episode_ratings.json": ["episode_ratings_series", "episode_ratings"],
+    "rlex.db": [
+        "meta",
+        "library_files",
+        "library_misses",
+        "match_rules",
+        "watch_entries",
+        "track_choices",
+        "ratings_cache",
+        "episode_ratings_series",
+        "episode_ratings",
+    ],
+}
+
+
 def data(args):
+    evidence = Path(state()["evidence"])
+    tables = SQLITE_DOMAINS.get(args.file)
+    if tables is not None:
+        db_path = RUN / "data/rlex/rlex.db"
+        if not db_path.exists():
+            die("Rlex hasn't saved rlex.db")
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+            conn.row_factory = sqlite3.Row
+            dump = {
+                table: [dict(row) for row in conn.execute(f"SELECT * FROM {table}")]
+                for table in tables
+            }
+        text = json.dumps(dump, indent=2)
+        print(text)
+        stem = Path(args.file).stem
+        (evidence / f"{time.strftime('%H%M%S')}-{stem}.json").write_text(text + "\n")
+        return
     path = RUN / "data/rlex" / args.file
     if not path.exists():
         die(f"Rlex hasn't saved {args.file}")
-    evidence = Path(state()["evidence"])
     print(path.read_text())
     shutil.copy(path, evidence / f"{time.strftime('%H%M%S')}-{Path(args.file).name}")
 

@@ -59,7 +59,7 @@ keeping the screen on, the window's icon and the taskbar.
 | `server.rs` | Sends this library to them |
 | `tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
 | `watch.rs` | Watch history, resume points, Continue watching |
-| `store.rs` | Per-profile roots, read-only previews and atomic JSON writes |
+| `store.rs`, `store/` | Per-profile roots, read-only previews, atomic JSON (`settings.json`, `sharing.json`) and SQLite WAL storage (`rlex.db`) |
 | `runtime.rs` | The Tokio runtime |
 | **`crates/rlex-player/src/`** | |
 | `lib.rs` | Playback with libmpv: commands, status, and pictures for Rune to draw |

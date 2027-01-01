@@ -241,7 +241,8 @@ and sends future P2P streams to Downloads.
 
 | What | Where |
 | --- | --- |
-| Settings, sources, other computers, library index, watch history | `~/.local/share/rlex/*.json` |
+| Settings, sources, other computers | `~/.local/share/rlex/settings.json`, `sharing.json` |
+| Library index, match rules, watch history, track preferences, ratings caches | `~/.local/share/rlex/rlex.db` |
 | P2P session (resumes on launch) | `~/.local/share/rlex/p2p/` |
 | Stream cache and pins | `~/.local/share/rlex/stream-cache/` |
 | Downloads | `~/Downloads/Rlex/` |
