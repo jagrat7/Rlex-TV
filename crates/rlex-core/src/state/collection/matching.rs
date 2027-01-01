@@ -1,22 +1,19 @@
-//! Manual library-match operations on [`Core`], kept separate so the backend
-//! state module stays small enough to review.
-
+//! Manual library matches and watch progress migration.
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::future::Future;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 
+use super::{LibraryService, WatchService};
 use crate::addons::Meta;
 use crate::library::{
-    Catalog, Library, LocalFile, MATCHES_FILE, Match, MatchRule, MatchSuggestion, Place, normalize,
-    rule_for,
+    Catalog, Library, LocalFile, MATCHES_FILE, Match, MatchRule, Place, normalize, rule_for,
 };
-use crate::state::Core;
 use crate::store;
 use crate::watch::PlayItem;
 
-impl Core {
+impl LibraryService {
     // Manual library matches
 
     /// Rules that match these files on this computer with `to`, in `season` when
@@ -72,14 +69,18 @@ impl Core {
     /// Adds rules, in place of any they leave nothing to decide, and moves
     /// watch history to the corrected video ids. Nothing changes unless the
     /// rules are on disk first.
-    pub fn apply_match_rules(&mut self, new: Vec<MatchRule>) -> anyhow::Result<()> {
+    pub fn apply_match_rules(
+        &mut self,
+        history: &mut WatchService,
+        new: Vec<MatchRule>,
+    ) -> anyhow::Result<()> {
         let mut rules = self.library.rules.clone();
         rules.retain(|known| !new.iter().any(|rule| rule.replaces(known)));
         rules.extend(new.iter().cloned());
-        save_match_rules(&rules)?;
+        save_match_rules(&self.store, &rules)?;
         let before = self.progress_snapshot(|file| new.iter().any(|rule| rule.applies_to(file)));
         self.library.rules = rules;
-        self.finish_match_change(before);
+        self.finish_match_change(history, before);
         Ok(())
     }
 
@@ -89,6 +90,7 @@ impl Core {
     /// the choices are gone from the disk first.
     pub fn use_automatic_match(
         &mut self,
+        history: &mut WatchService,
         files: &HashSet<PathBuf>,
         found: &Library,
     ) -> anyhow::Result<()> {
@@ -115,7 +117,7 @@ impl Core {
             })
         }));
         if !removed.is_empty() {
-            save_match_rules(&rules)?;
+            save_match_rules(&self.store, &rules)?;
         }
         let before = self.progress_snapshot(mine);
         self.library.rules = rules;
@@ -127,7 +129,7 @@ impl Core {
             }
         }
         self.library.take_matches(found);
-        self.finish_match_change(before);
+        self.finish_match_change(history, before);
         Ok(())
     }
 
@@ -142,7 +144,7 @@ impl Core {
 
     /// Finds the episodes of a show's files in its catalog, `meta`, where they're
     /// numbered another way: on from the season before, or from the first.
-    pub fn line_up(&mut self, meta: &Meta) {
+    pub fn line_up(&mut self, history: &mut WatchService, meta: &Meta) {
         if meta.kind != "series" || meta.videos.is_empty() {
             return;
         }
@@ -155,21 +157,8 @@ impl Core {
         let files = self.library.files.iter_mut().filter(|file| of_show(file));
         let changed = files.fold(false, |changed, file| file.line_up(&catalog) | changed);
         if changed {
-            self.finish_match_change(before);
+            self.finish_match_change(history, before);
         }
-    }
-
-    /// Match candidates for a manual fix. They are suggestions only; nothing
-    /// is applied here. `kind` is the likelier one, and goes first.
-    pub fn suggest_matches(
-        &self,
-        query: &str,
-        kind: Option<&str>,
-    ) -> impl Future<Output = anyhow::Result<Vec<MatchSuggestion>>> + Send + 'static {
-        let client = self.client.clone();
-        let query = query.to_string();
-        let kind = kind.map(str::to_string);
-        async move { crate::library::suggest_matches(&client, &query, kind.as_deref()).await }
     }
 
     /// Old video ids for files a change touches, keyed by their index in
@@ -184,7 +173,7 @@ impl Core {
             .collect()
     }
 
-    fn finish_match_change(&mut self, before: HashMap<usize, String>) {
+    fn finish_match_change(&mut self, history: &mut WatchService, before: HashMap<usize, String>) {
         crate::library::apply_rules(&mut self.library.files, &self.library.rules);
         if self.scanning {
             let files = &self.library.files;
@@ -206,21 +195,21 @@ impl Core {
                 (item.video_id != old).then_some((old, item))
             })
             .collect::<Vec<_>>();
-        if self.watch.move_progress(moves, &still_used) {
-            self.save_watch();
+        if history.watch.move_progress(moves, &still_used) {
+            history.save_watch();
         }
         self.save_library();
     }
 }
 
-fn save_match_rules(rules: &[MatchRule]) -> anyhow::Result<()> {
+fn save_match_rules(store: &store::Store, rules: &[MatchRule]) -> anyhow::Result<()> {
     if let Some(rule) = rules.iter().find(|rule| rule.folder.to_str().is_none()) {
         bail!(
             "“{}” has characters that can't be saved. Rename it, then try again.",
             rule.folder.display()
         );
     }
-    store::save(MATCHES_FILE, &rules)
+    store.save(MATCHES_FILE, &rules)
 }
 
 /// The folder all of `files` are in, above any that only name a season.

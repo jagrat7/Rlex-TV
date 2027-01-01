@@ -8,14 +8,13 @@ use rune::{Env, Runtime};
 use crate::app::{App, Bg, DetailTarget, Page, play, settings::SettingsTab, view};
 use crate::tests::{press, settle};
 use rlex_core::library::LocalFile;
-use rlex_core::state::{Core, FoundStream};
+use rlex_core::state::FoundStream;
 use rlex_core::watch::PlayItem;
 
 /// A P2P engine that never answers, and results held until [`land`].
 fn stalled() -> Runtime<App> {
-    let mut core = Core::empty();
-    core.stall_engine();
-    let app = App::with(core, Bg::held());
+    let mut app = App::with(rlex_core::store::Store::temporary().read_only(), Bg::held());
+    app.p2p.stall_engine();
     let mut rt = Runtime::new(app, view, (1280.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -205,9 +204,9 @@ fn pressing_what_is_starting_again_lets_it_go_on() {
 fn a_start_that_never_plays_leaves_the_history_alone() {
     let mut rt = stalled();
     rt.update(|s, _| {
-        s.core.watch.set_watched(&item("Seen"), true);
+        s.history.record(&item("Seen"), 100., 100.);
         s.play_file(gone("seen"), item("Seen"));
     });
     land(&mut rt, "it to fail", |rt| rt.state.starting.is_none());
-    assert!(rt.state.core.watch.get("Seen").unwrap().watched);
+    assert!(rt.state.history.watch().get("Seen").unwrap().watched);
 }

@@ -1,5 +1,5 @@
 //! Stream cache preferences and the per-file pin list.
-use std::sync::Arc;
+
 use std::time::Duration;
 
 use rune::{El, TextEdit, Tx, col, row, text};
@@ -9,10 +9,9 @@ use crate::app::settings::{SettingsTab, panel_row, switch};
 use crate::app::theme::{t, ty};
 use crate::app::widgets::{Button, Size, muted, ruled, setting_row};
 use crate::app::{App, Page};
-use rlex_core::p2p::cache::{Cache, GB, Item};
+use rlex_core::p2p::cache::{GB, Item};
 
 pub struct Form {
-    pub store: Arc<Cache>,
     size: TextEdit,
     items: Vec<Item>,
     pending: bool,
@@ -22,7 +21,6 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
-            store: Cache::new(rlex_core::store::data_dir().join("stream-cache"), 10 * GB),
             size: TextEdit::new("10"),
             items: vec![],
             pending: false,
@@ -33,8 +31,8 @@ impl Default for Form {
 
 impl App {
     fn saved_cache_gb(&self) -> u64 {
-        self.core
-            .settings
+        self.prefs
+            .settings()
             .cache_gb
             .filter(|n| (1..=u64::MAX / GB).contains(n))
             .unwrap_or(10)
@@ -43,8 +41,10 @@ impl App {
     pub(crate) fn start_cache(&mut self) {
         let size = self.saved_cache_gb();
         self.settings.cache.size = TextEdit::new(size.to_string());
-        self.settings.cache.store.set_limit(size * GB);
-        if self.core.settings.stream_cache {
+        if let Some(cache) = self.p2p.cache() {
+            cache.set_limit(size * GB);
+        }
+        if self.prefs.settings().stream_cache {
             self.refresh_cache(None);
         }
     }
@@ -52,7 +52,7 @@ impl App {
     pub(crate) fn poll_cache(&mut self, clock: f64, tx: &mut Tx) {
         if self.nav.page != Page::Settings
             || self.settings.tab != SettingsTab::Downloads
-            || !self.core.settings.stream_cache
+            || !self.prefs.settings().stream_cache
             || rune::is_headless()
         {
             self.settings.cache.next = 0.;
@@ -70,7 +70,9 @@ impl App {
     }
 
     pub(crate) fn refresh_cache(&mut self, pin: Option<(String, bool)>) {
-        let cache = self.settings.cache.store.clone();
+        let Some(cache) = self.p2p.cache().cloned() else {
+            return;
+        };
         self.settings.cache.pending = true;
         let work = async move {
             tokio::task::spawn_blocking(move || {
@@ -102,19 +104,19 @@ impl App {
     /// Turns the cache on or off, or saves a new size. A size is read from the
     /// field when turning it on, and whenever `resize` asks.
     fn save_cache(&mut self, enabled: bool, resize: bool) {
-        let old = self.core.settings.clone();
-        if resize || (enabled && !old.stream_cache) {
+        let old = self.prefs.settings();
+        let limit = if resize || (enabled && !old.stream_cache) {
             let Ok(gb) = self.settings.cache.size.text.trim().parse::<u64>() else {
                 return self.toast_error("Enter a whole number of GB.");
             };
             if gb == 0 || gb.checked_mul(GB).is_none() {
                 return self.toast_error("Enter a valid capacity of at least 1 GB.");
             }
-            self.core.settings.cache_gb = Some(gb);
-        }
-        self.core.settings.stream_cache = enabled;
-        if let Err(err) = self.core.save_settings() {
-            self.core.settings = old;
+            Some(gb)
+        } else {
+            old.cache_gb
+        };
+        if let Err(err) = self.prefs.set_cache(enabled, limit) {
             return self.toast_error(format!("{err:#}"));
         }
         self.start_cache();
@@ -123,7 +125,7 @@ impl App {
 
 pub fn settings(s: &App) -> El {
     let form = &s.settings.cache;
-    let enabled = s.core.settings.stream_cache;
+    let enabled = s.prefs.settings().stream_cache;
     let about = if enabled {
         "Reuse built-in P2P streams across restarts. Oldest pieces go first. Active streams can exceed the limit until playback stops."
     } else {

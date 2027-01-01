@@ -16,7 +16,7 @@ use crate::app::theme::space;
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{Button, Size, Variant, busy, empty_state, page_title};
 use crate::app::{Action, App, DetailTarget, Page, icons, scroller};
-use rlex_core::library::{self, Library, LibraryTitle};
+use rlex_core::library::{Library, LibraryTitle};
 
 impl App {
     /// Asks for a folder and adds it to the library.
@@ -33,21 +33,17 @@ impl App {
     }
 
     pub fn add_folder(&mut self, folder: PathBuf) {
-        if self.core.add_folder(folder) {
-            self.save_settings();
-            self.rescan(false);
+        match self.prefs.add_folder(folder) {
+            Ok(true) => self.rescan(false),
+            Ok(false) => {}
+            Err(err) => self.toast_error(format!("{err:#}")),
         }
     }
 
     pub fn remove_folder(&mut self, folder: &PathBuf) {
-        self.core.remove_folder(folder);
-        self.save_settings();
-        self.rescan(false);
-    }
-
-    pub fn save_settings(&mut self) {
-        if let Err(err) = self.core.save_settings() {
-            self.toast_error(format!("{err:#}"));
+        match self.prefs.remove_folder(folder) {
+            Ok(()) => self.rescan(false),
+            Err(err) => self.toast_error(format!("{err:#}")),
         }
     }
 
@@ -55,35 +51,24 @@ impl App {
     /// `retry_unmatched` also asks Cinemeta again about files it didn't
     /// know before.
     pub fn rescan(&mut self, retry_unmatched: bool) {
-        let Some((folders, previous)) = self.core.begin_scan(retry_unmatched) else {
+        let Some(scan) = self
+            .collection
+            .scan(&self.prefs.settings().library_folders, retry_unmatched)
+        else {
             return;
-        };
-        // Walking the folders blocks, so it runs on Tokio's blocking pool.
-        let scan = async move {
-            tokio::task::spawn_blocking(move || {
-                let files = library::scan(&folders, &previous);
-                Library { files, ..previous }
-            })
-            .await
         };
         self.bg.run(scan, |s, scanned, _| match scanned {
             Err(err) => {
-                s.core.scanning = false;
+                s.collection.end_scan();
                 s.toast_error(format!("Library scan failed: {err:#}"));
             }
             Ok(library) => {
                 // Show the files straight away; posters follow once matched.
                 s.take_library(library.clone());
-                let client = s.core.client.clone();
-                let matched = async move {
-                    let mut library = library;
-                    library::match_files(&client, &mut library).await;
-                    library
-                };
+                let matched = s.catalog.match_files(library);
                 s.bg.run(matched, |s, library, _| {
-                    s.core.scanning = false;
-                    s.take_library(library);
-                    s.core.save_library();
+                    s.collection.finish_scan(&mut s.history, library);
+                    s.refresh_library_sheets();
                 });
             }
         });
@@ -94,7 +79,11 @@ impl App {
     /// Shows what a scan found, in open sheets as well: one about an unmatched
     /// title is about nothing once the scan has matched its files.
     pub(crate) fn take_library(&mut self, library: Library) {
-        self.core.set_library(library);
+        self.collection.set_library(&mut self.history, library);
+        self.refresh_library_sheets();
+    }
+
+    fn refresh_library_sheets(&mut self) {
         let sheets = self.nav.details.iter().chain(&self.nav.parked);
         for id in sheets.map(|d| d.id).collect::<Vec<_>>() {
             self.follow_files(id);
@@ -103,7 +92,7 @@ impl App {
 }
 
 pub fn page(s: &App, cx: &mut Cx<App>) -> El {
-    let titles: Rc<[LibraryTitle]> = s.core.library.titles().into();
+    let titles: Rc<[LibraryTitle]> = s.collection.library().titles().into();
     if titles.is_empty() {
         return scroller(s, Page::Library,
             col().key("library")
@@ -114,10 +103,10 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
                 .child(
                     empty_state(
                         &icons::FOLDER_OPEN,
-                        if s.core.scanning { "Looking for videos…" } else { "Your library is empty" },
+                        if s.collection.scanning() { "Looking for videos…" } else { "Your library is empty" },
                         "Add a folder of movies or shows. Rlex matches the file names to titles and shows them here.",
                     )
-                    .children((!s.core.scanning).then(|| add_folder_button("library-add-empty", Size::Large))),
+                    .children((!s.collection.scanning()).then(|| add_folder_button("library-add-empty", Size::Large))),
                 ),
         );
     }
@@ -168,7 +157,7 @@ fn header(s: &App) -> El {
             row()
                 .gap(16.0)
                 .center_y()
-                .children(s.core.scanning.then(|| busy("Scanning folders…")))
+                .children(s.collection.scanning().then(|| busy("Scanning folders…")))
                 .child(add_folder_button("library-add", Size::Medium)),
         )
 }

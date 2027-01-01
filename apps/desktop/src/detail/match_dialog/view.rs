@@ -181,7 +181,7 @@ pub fn dialog(s: &App, d: &Detail, window_h: f32, scale: f32) -> Option<El> {
                 ),
             )
             .children(
-                chosen(&s.core.rules_for(files))
+                chosen(&s.collection.rules_for(files))
                     .map(|chosen| text(chosen).font(ty::CAPTION).color(th.muted)),
             )
             .child(results),

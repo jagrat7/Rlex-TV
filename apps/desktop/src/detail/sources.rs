@@ -25,18 +25,18 @@ use rlex_core::state::{FoundStream, StreamResults};
 use rlex_core::watch::PlayItem;
 
 pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El {
-    let scores = s.core.episode_ratings(&meta.id);
+    let scores = s.catalog.episode_ratings(&meta.id);
     let covered = scores.filter(|scores| scores.covers(meta));
     let heat = covered.filter(|_| d.tab == EpisodesTab::Ratings);
     let seasons = meta.seasons();
     let season = d.season.or_else(|| seasons.first().copied());
-    let next = next_up(meta, &s.core.watch).map(|v| v.id.clone());
+    let next = next_up(meta, s.history.watch()).map(|v| v.id.clone());
     // Cinemeta gives one typical episode length per series.
     let runtime = meta.runtime.as_deref().and_then(runtime_minutes);
 
     let mut picker = row().key("seasons").gap(8.0).flex_wrap().role("tablist");
     // Absolute numbering and extras need not have a corresponding catalog episode.
-    let library = &s.core.library;
+    let library = s.collection.library();
     let on_disk = library
         .files
         .iter()
@@ -152,10 +152,10 @@ fn episode_row(
     let id = d.id;
     let expanded = d.episode.as_deref() == Some(video.id.as_str());
     let starting = s.is_starting(&video.id);
-    let entry = s.core.watch.get(&video.id);
+    let entry = s.history.watch().get(&video.id);
     let watched = entry.is_some_and(|e| e.watched);
     let progress_done = entry.map(|e| e.progress()).filter(|p| *p > 0.0 && !watched);
-    let files = s.core.local_files(&d.target.id, Some(&video.id));
+    let files = s.collection.local_files(&d.target.id, Some(&video.id));
     let item = play_item(&d.target, Some(video));
 
     // The player's own duration beats the series' typical one.
@@ -266,7 +266,7 @@ fn episode_row(
     }
 
     // With nothing to play from, a click goes where a source is added.
-    let no_source = files.is_empty() && s.core.sources().is_empty();
+    let no_source = files.is_empty() && s.prefs.sources().is_empty();
     let play = item.clone();
     let video_id = video.id.clone();
     let row_el = row()
@@ -345,7 +345,7 @@ fn episode_row(
 
 /// A movie's sources, folded out under the hero.
 pub fn movie_sources(s: &App, d: &Detail, meta: &Meta) -> El {
-    let files = s.core.local_files(&meta.id, None);
+    let files = s.collection.local_files(&meta.id, None);
     col()
         .w_full()
         .pt(16.0)
@@ -363,7 +363,7 @@ pub fn movie_sources(s: &App, d: &Detail, meta: &Meta) -> El {
 /// A title that matched nothing online: its own files, and nothing else.
 pub fn local_body(s: &App, d: &Detail) -> El {
     let videos = s
-        .core
+        .collection
         .library_title(&d.target.id)
         .map(|title| title.videos())
         .unwrap_or_default();
@@ -398,7 +398,11 @@ pub fn local_body(s: &App, d: &Detail) -> El {
             .episode_label
             .clone()
             .unwrap_or_else(|| video.versions[0].file_name());
-        let watched = s.core.watch.get(&item.video_id).is_some_and(|e| e.watched);
+        let watched = s
+            .history
+            .watch()
+            .get(&item.video_id)
+            .is_some_and(|e| e.watched);
         out = out.child(
             col()
                 .key(format!("local-{i}"))
@@ -426,8 +430,8 @@ pub fn local_body(s: &App, d: &Detail) -> El {
 /// Play: the best local copy, resuming where the history says.
 fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
     let resume = s
-        .core
-        .watch
+        .history
+        .watch()
         .get(&item.video_id)
         .and_then(|e| e.resume_position());
     let mut out = row().gap(10.0).center_y();

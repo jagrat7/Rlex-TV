@@ -25,7 +25,8 @@ pub const SCENES: &[Scene] = &[
     }),
     ("settings", |s| s.nav.page = Page::Settings),
     ("search", |s| {
-        let rows = rlex_core::runtime::get().block_on(s.core.search("star wars"));
+        let rows =
+            rlex_core::runtime::get().block_on(s.catalog.search(s.prefs.sources(), "star wars"));
         s.nav.page = Page::Search;
         s.search.show("star wars", rows);
     }),

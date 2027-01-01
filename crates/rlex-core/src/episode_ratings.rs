@@ -68,15 +68,15 @@ pub struct EpisodeRatingsCache {
 impl EpisodeRatingsCache {
     pub const FILE: &str = "episode_ratings.json";
 
-    pub fn load() -> Self {
-        let mut cache: Self = store::load(Self::FILE);
+    pub fn load(store: &store::Store) -> Self {
+        let mut cache: Self = store.load(Self::FILE);
         let now = store::now();
         cache.entries.retain(|_, entry| entry.is_fresh(now));
         cache
     }
 
-    pub fn save(&self) {
-        if let Err(err) = store::save(Self::FILE, self) {
+    pub fn save(&self, store: &store::Store) {
+        if let Err(err) = store.save(Self::FILE, self) {
             log::error!("saving episode ratings: {err:#}");
         }
     }
@@ -92,32 +92,18 @@ impl EpisodeRatingsCache {
     }
 }
 
-/// In-flight/cache state owned by `Core`.
+/// In-flight/cache state owned by the catalog.
 pub struct EpisodeRatingsState {
     pub(crate) cache: EpisodeRatingsCache,
     pub(crate) in_flight: HashSet<String>,
 }
 
 impl EpisodeRatingsState {
-    pub fn new() -> Self {
+    pub(crate) fn load(store: &store::Store) -> Self {
         Self {
-            cache: EpisodeRatingsCache::load(),
+            cache: EpisodeRatingsCache::load(store),
             in_flight: HashSet::new(),
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn empty() -> Self {
-        Self {
-            cache: EpisodeRatingsCache::default(),
-            in_flight: HashSet::new(),
-        }
-    }
-}
-
-impl Default for EpisodeRatingsState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

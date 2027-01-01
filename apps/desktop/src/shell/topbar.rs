@@ -92,7 +92,7 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
                 s.search_changed(tx);
                 true
             })
-            .on_submit(|s: &mut App, _| s.search.run_now(&s.core))
+            .on_submit(|s: &mut App, _| s.search.run_now(&s.catalog, s.prefs.sources()))
             .build(&th.kit)
             .key(search::FIELD)
             // Takes the room the bar has left, ahead of the spacer.
