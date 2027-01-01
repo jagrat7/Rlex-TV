@@ -17,12 +17,13 @@ a sheet over the page. Typing anywhere searches.
 ## How to get to it (user POV)
 
 - **Home** in the top bar, the Rlex logo, or Ctrl+1.
-- On Home, the **Type** and **Genre** icon buttons beside the search box each open a panel, which stays
-  open while you choose several. Pressing the other button swaps the panels. A button with a
-  choice turns orange and keeps its size: Type shows the chosen type's own icon, or layers and a
-  count for several, and Genre shows a tag and a count. Their tooltips list the choices. A title must match any
-  selected category and any selected genre. Click a choice again to remove it. **All** clears
-  categories and **All genres** clears genres. Escape or a click outside closes the panel.
+- On Home, the filter button beside the search box shows a type icon and a genre tag, and opens one
+  panel with the types above the genres. It stays open while you choose several. Each icon turns
+  orange when it has a choice: the first becomes the chosen type's own icon, or layers and a count
+  for several, and the tag gets a count. The button keeps its size, and its tooltip lists every
+  choice. A title must match any selected category and any selected genre. Click a choice again to
+  remove it. **All** clears categories and **All genres** clears genres. Escape or a click outside
+  closes the panel.
 - A poster or **More info** opens details; **Close**, Escape or a click outside closes them.
 - The search box, Ctrl+F, Ctrl+K, `/`, or typing with nothing focused.
 
@@ -31,11 +32,11 @@ a sheet over the page. Typing anywhere searches.
 Preconditions: the baseline.
 
 - **Home.** `$R wait "Popular movies"`. `$R shot home` shows artwork, `Play` and `More info`.
-- **Filters.** `$R click Type`, `$R click Movies`, `$R click Genre`,
-  `$R click Comedy`, `$R key Escape`. Home shows only matching rows and the buttons are an
-  orange film strip and an orange tag with a `1`. Their accessible names are now `Type: Movies` and `Genre: Comedy`; reopen them
-  and add **TV Shows** and **Action**. Check that all four choices stay checked and both movies and
-  shows appear. Choosing **All** and **All genres** restores Home.
+- **Filters.** `$R click Filters`, `$R click Movies`, `$R click Comedy`, `$R key Escape`. Home shows
+  only matching rows, and the button has an orange film strip and an orange tag with a `1`. Its
+  accessible name is now `Filters: Movies · Comedy`; reopen it and add **TV Shows** and **Action**.
+  Check that all four choices stay checked and both movies and shows appear. Choosing **All** and
+  **All genres** restores Home.
 - **Details.** `$R click "More info"`, `$R wait "About"`. The sheet has the title's facts and
   cast. `$R key Escape` closes it.
 - **Search by typing.** `$R type "breaking bad"`, `$R wait "Results for “breaking bad”"`. The page
