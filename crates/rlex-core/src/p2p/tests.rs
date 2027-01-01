@@ -222,6 +222,20 @@ async fn a_download_is_kept_and_goes_on_after_a_restart() {
         .expect("it all happens on this computer");
 }
 
+#[test]
+fn packed_subtitles_fit_in_memory_together() {
+    const MAX: u64 = crate::subtitles::MAX_BYTES as u64;
+    let mut files = vec![file("film.mkv", 1), file("film.huge.ass", MAX + 1)];
+    files.extend((0..10).map(|n| file(&format!("film.{n}.ass"), MAX)));
+    let wanted = super::subtitles::with_video(&files, 0);
+    assert_eq!(wanted, [2, 3, 4, 5]);
+    // One too many doesn't keep out a smaller one after it.
+    files[5].len = 1000;
+    files.push(file("film.en.srt", 1000));
+    let wanted = super::subtitles::with_video(&files, 0);
+    assert_eq!(wanted, [2, 3, 4, 5, 12]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn packed_subtitles_come_along_and_nothing_else_does() {
     let tmp = tempfile::tempdir().unwrap();

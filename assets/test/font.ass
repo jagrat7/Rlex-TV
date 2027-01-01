@@ -1,0 +1,29 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Rlex Block,60,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+
+[Fonts]
+fontname: rlex_block_0.ttf
+!!%!!!!+!)!!!Q!A4V-P-E5"2=5!!!%I!!!!9'.N98!!>!"=!!!"E!!!!$RH<(FG!WY&Y!!!!>1!!!!;
+;'6B:$'[GFI!!!#M!!!!.GBI:7%(#A-C!!!!Z!!!!#2I<82Y!_A!!!!!!9A!!!!)<'^D91!!!!U!!!(-
+!!!!#'VB?(!!"1!'!!!"#!!!!#"O97VF<C#/'!!!!@!!!!$`='^T>!!)!#1!!!,Q!!!!+!!"!!!!!1!!
+PBWLV&]0005!!Q0I!!!!!/>>KZ%!!!!!ZVWLE1!!`TA$[!-A!!!!!Q!#!!!!!!!!!!%!!!-A`TA!!!0I
+!!!!!!0I!!%!!!!!!!!!!!!!!!!!!!!"!!%!!!!$!!1!!1!!!!!!!A!!!!!!!!!!!!!!!!!!!!!!!Q0I
+!:!!"1!%!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"!!!!!!!!!!!!!!!!0T]`0Q!!
+!#!!11-A`TA!!!-A!-A!!!!"!!!!!!!!!!!!!!!A!!!$[!!!!!!!!!!!!!)!!!!$!!!!&!!$!!%!!!!5
+!!1!+!!!!!9!"!!"!!)!)!""``]!!!!A!%(````B`]%!!1!!!!!!!!!!!!!!!!!.!!%!!0]Y!_A$)!!$
+!!!6%3%2!_D)!_D]'!!!!!!!!!I!@A!"!!!!!!!"!!I!!!!"!!!!!!!#!!=!#A!"!!!!!!!$!!E!%1!"
+!!!!!!!%!!I!!!!"!!!!!!!'!"%!'A!$!!%%#1!"!"1!+Q!$!!%%#1!#!!Y!0Q!$!!%%#1!$!")!41!$
+!!%%#1!%!"1!+Q!$!!%%#1!'!#)!8V*M:8AA1GRP9WN3:7>V<'&S5GRF?%*M<W.L5GRF?%*M<W.L,6*F
+:X6M98)!5A"M!'5!?!!A!%)!<!"P!'-!;Q"3!'5!:Q"V!'Q!91"S!&)!<!"F!(A!1A"M!']!9Q"L!&)!
+<!"F!(A!1A"M!']!9Q"L!#U!5A"F!'=!>1"M!'%!=A!!!A!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!$!!!!!Q!E
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:12.00,Default,,0,0,0,,AAA

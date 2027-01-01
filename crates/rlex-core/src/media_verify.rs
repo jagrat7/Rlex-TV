@@ -219,6 +219,11 @@ pub fn validate_p2p_subtitle_path(path: &Path) -> Result<(), Rejected> {
     safe_name(plain_parts(path)?, crate::subtitles::EXTENSIONS)
 }
 
+/// The same for a font inside a subtitle file, which only has a name.
+pub(crate) fn validate_font_name(name: &str) -> Result<(), Rejected> {
+    safe_name([name], &["ttf", "otf", "ttc", "otc", "woff", "woff2"])
+}
+
 fn plain_parts(path: &Path) -> Result<Vec<&str>, Rejected> {
     let mut parts = Vec::new();
     for component in path.components() {

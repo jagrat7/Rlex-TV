@@ -7,12 +7,18 @@
 use std::fmt;
 use std::sync::Arc;
 
+use super::script;
 use crate::media_verify::{self, INSPECT_LEN};
 
-/// The biggest subtitle file worth reading. A long film's is about 200 kB.
-pub const MAX_BYTES: usize = 10 << 20;
+/// The biggest subtitle file worth reading, with the fonts it carries. Those of an
+/// anime's script can be many MB.
+pub const MAX_BYTES: usize = 32 << 20;
 
-/// More text than this for each cue isn't a script, whatever it starts with.
+/// The most of it that isn't fonts. A long film's text is about 200 kB.
+const MAX_TEXT_BYTES: usize = 10 << 20;
+
+/// More text than this for each cue, not counting fonts, isn't a script, whatever
+/// it starts with.
 const MAX_BYTES_PER_CUE: usize = 16 << 10;
 
 pub const EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "ssa"];
@@ -41,7 +47,8 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// The text of a subtitle file that passed [`Self::read`]: SRT, WebVTT or ASS, in
-/// UTF-8 without a byte order mark, control characters or embedded files.
+/// UTF-8 without a byte order mark, control characters or embedded files other than
+/// fonts.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SubtitleText(Arc<str>);
 
@@ -103,14 +110,14 @@ fn decode(bytes: &[u8]) -> Option<String> {
 }
 
 /// `text` if it's subtitles from its first line on, without the files an ASS
-/// script can carry.
+/// script can carry, except fonts.
 fn cues(text: String) -> Result<String, Refused> {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let first = lines.next().ok_or(Refused::NoCues)?;
-    let (text, count) = if first.eq_ignore_ascii_case("[script info]") {
-        let text = without_attachments(&text);
+    let (text, fonts, count) = if first.eq_ignore_ascii_case("[script info]") {
+        let (text, fonts) = script::with_only_fonts(&text);
         let count = text.lines().filter(|line| is_dialogue(line)).count();
-        (text, count)
+        (text, fonts, count)
     } else {
         let vtt = first
             .strip_prefix("WEBVTT")
@@ -127,41 +134,17 @@ fn cues(text: String) -> Result<String, Refused> {
         } else {
             text
         };
-        (text, count)
+        (text, 0, count)
     };
-    if count == 0 || text.len() / count > MAX_BYTES_PER_CUE {
+    let plain = text.len() - fonts;
+    // UTF-16 can also take up more as UTF-8.
+    if plain > MAX_TEXT_BYTES || text.len() > MAX_BYTES {
+        return Err(Refused::TooLarge);
+    }
+    if count == 0 || plain / count > MAX_BYTES_PER_CUE {
         return Err(Refused::NoCues);
     }
     Ok(text)
-}
-
-/// Leaves out an ASS script's `[Fonts]` and `[Graphics]`: whole files, as text.
-fn without_attachments(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut attached = false;
-    for line in text.lines() {
-        let name = line.trim();
-        // Encoded data can start with a bracket, but has no section's name.
-        if let Some(name) = name
-            .strip_prefix('[')
-            .and_then(|name| name.strip_suffix(']'))
-        {
-            let is = |section: &str| name.eq_ignore_ascii_case(section);
-            if is("fonts") || is("graphics") {
-                attached = true;
-            } else if name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'+'))
-            {
-                attached = false;
-            }
-        }
-        if !attached {
-            kept.push_str(line);
-            kept.push('\n');
-        }
-    }
-    kept
 }
 
 /// `00:01:02,345 --> 00:01:04,000`, and WebVTT's settings after it.
@@ -310,26 +293,254 @@ pub(crate) mod tests {
         );
     }
 
+    /// With a real font in it, encoded by another program.
+    const WITH_FONT: &str = include_str!("../../../../assets/test/font.ass");
+
+    fn encoded(bytes: &[u8]) -> String {
+        let mut text = String::new();
+        for three in bytes.chunks(3) {
+            let bits = (0..3).fold(0, |bits, i| {
+                bits << 8 | u32::from(three.get(i).copied().unwrap_or_default())
+            });
+            let four = [18, 12, 6, 0].map(|by| char::from((bits >> by & 63) as u8 + 0x21));
+            text.extend(&four[..=three.len()]);
+        }
+        let lines: Vec<_> = text.as_bytes().chunks(80).collect();
+        String::from_utf8(lines.join(&b'\n')).unwrap()
+    }
+
+    /// One entry of `[Fonts]`.
+    fn font(name: &str, bytes: &[u8]) -> String {
+        format!("fontname: {name}\n{}\n", encoded(bytes))
+    }
+
+    fn with_fonts(fonts: &str) -> String {
+        ASS.replace("[Events]", &format!("[Fonts]\n{fonts}\n[Events]"))
+    }
+
+    fn read(text: &str) -> String {
+        let read = SubtitleText::read(text.as_bytes()).unwrap();
+        read.as_str().to_owned()
+    }
+
     #[test]
-    fn a_scripts_attached_files_are_left_out() {
-        let fonts = format!(
-            "{ASS}\n[Fonts]\nfontname: a.ttf\n[!\"#$]\n{}\n[Graphics]\nfilename: b.png\nAAAA\n[Extra]\nkept\n",
+    fn a_scripts_fonts_are_kept_as_they_were() {
+        assert_eq!(read(WITH_FONT), WITH_FONT);
+        let starts: [&[u8]; 7] = [
+            b"\0\x01\0\0",
+            b"OTTO",
+            b"true",
+            b"typ1",
+            b"ttcf",
+            b"wOFF",
+            b"wOF2",
+        ];
+        let names = [
+            "a.ttf",
+            "Arial_B0.ttf",
+            "B 0.OTF",
+            "\u{6587}.ttc",
+            "c.woff",
+            "d.woff2",
+        ];
+        for name in names {
+            for start in starts {
+                // However many bytes the last characters make.
+                for end in [&b""[..], b"1", b"22"] {
+                    let text = with_fonts(&font(name, &[start, end].concat()));
+                    assert_eq!(read(&text), text);
+                }
+            }
+        }
+        // At the end of the file too.
+        let text = format!("{ASS}[fonts]\n{}", font("a.ttf", b"OTTO"));
+        assert_eq!(read(&text), text);
+    }
+
+    #[test]
+    fn what_isnt_a_font_is_left_out_of_a_scripts_fonts() {
+        let good = font("good.ttf", b"OTTO, a font");
+        let only_good = read(&with_fonts(&good));
+        let mut bad: Vec<String> = [
+            &b"MZ\x90\0"[..],
+            b"\x7fELF",
+            b"PK\x03\x04",
+            b"Rar!",
+            b"7z\xbc\xaf\x27\x1c",
+            b"#!/bin/sh\n",
+            b"<script>",
+            b"\x89PNG",
+            b"MZOTTO",
+            b"OTT",
+            b"",
+        ]
+        .map(|bytes| font("bad.ttf", bytes))
+        .into();
+        bad.extend(
+            [
+                "../bad.ttf",
+                "/etc/bad.ttf",
+                "C:\\bad.ttf",
+                "a\\bad.ttf",
+                "CON.ttf",
+                "bad.exe",
+                "bad.ttf.exe",
+                "bad",
+                "bad\u{202e}.ttf",
+                "",
+            ]
+            .map(|name| font(name, b"OTTO, a font")),
+        );
+        let whole = encoded(b"OTTO, a font");
+        bad.extend([
+            format!("fontname: bad.ttf\n{whole}!\n"),
+            format!("fontname: bad.ttf\n{whole}\nlower case\n"),
+            format!("fontname: bad.ttf\n{whole}\u{e9}\n"),
+            format!("fontname: bad.ttf\n!{whole}\n"),
+            format!("{whole}\n"),
+            "echo bad\n".into(),
+        ]);
+        for bad in bad {
+            // A font that goes before it ends where it starts.
+            let fonts = [&bad, &good, &bad].map(String::as_str);
+            let fonts = if bad.starts_with("fontname:") {
+                fonts.concat()
+            } else {
+                fonts[..2].concat()
+            };
+            assert_eq!(
+                read(&with_fonts(&fonts)).replace("\n\n", "\n"),
+                only_good.replace("\n\n", "\n"),
+                "{bad}"
+            );
+            let alone = read(&with_fonts(&bad));
+            assert!(
+                !alone.contains("ont") && alone.contains("Dialogue:"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_of_a_font_isnt_taken_for_a_section() {
+        let data = encoded(b"OTTO, a font");
+        for line in ["[AB]", "[]23", "[GRAPHIC]234", "[!\"#$]23"] {
+            let text = with_fonts(&format!("fontname: a.ttf\n{data}\n{line}\n{data}\n"));
+            assert_eq!(read(&text), text);
+        }
+    }
+
+    /// libass has its own idea of where the fonts start and end.
+    #[test]
+    fn nothing_is_hidden_from_or_added_to_a_scripts_fonts() {
+        let program = font("bad.ttf", b"MZ\x90\0");
+        for header in [
+            "[fonts] x",
+            " \t[FONTS]",
+            "\u{feff}[Fonts]",
+            "[Fonts][Extra]",
+        ] {
+            let text = read(&format!("{ASS}{header}\n{program}"));
+            assert!(!text.to_lowercase().contains("font"), "{header}");
+        }
+        let fonts = format!("[Fonts]\n{}", font("a.ttf", b"OTTO"));
+        // It takes these for more of the font.
+        for header in ["[Extra]", "[Graphics]", "[Aegisub Extradata]"] {
+            let text = read(&format!("{ASS}{fonts}{header}\nDATA\n[Extra]\nDATA\n"));
+            assert_eq!(text, format!("{ASS}{fonts}"));
+        }
+        for header in ["[Script Info]", "[v4 styles]", "[V4+ Styles] x", "[Events]"] {
+            let text = format!("{ASS}{fonts}{header}\nkept\n[Extra]\nkept\n");
+            assert_eq!(read(&text), text);
+            assert_eq!(
+                read(&text.replace(header, &format!("\u{feff} {header}"))),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn a_scripts_pictures_are_left_out() {
+        let pictures = format!(
+            "{ASS}\n[Graphics]\nfilename: b.png\n[!\"#$]\n{}\n[Extra]\nkept\n",
             "M".repeat(1 << 20)
         );
-        let text = SubtitleText::read(fonts.as_bytes()).unwrap();
-        assert!(text.as_str().contains("Dialogue:") && text.as_str().contains("kept"));
-        for gone in ["ttf", "MMMM", "png", "AAAA", "#$"] {
-            assert!(!text.as_str().contains(gone), "{gone}");
+        let text = read(&pictures);
+        assert!(text.contains("Dialogue:") && text.contains("kept"));
+        for gone in ["Graphics", "MMMM", "png", "#$"] {
+            assert!(!text.contains(gone), "{gone}");
         }
+    }
+
+    #[test]
+    fn only_fonts_can_be_large() {
+        let payload = |bytes: usize| {
+            let mut font = b"OTTO".to_vec();
+            font.resize(bytes, b'x');
+            font
+        };
+        let large = font("a.ttf", &payload(20 << 20));
+        let text = with_fonts(&large);
+        assert_eq!(read(&text), text);
+
+        let (_, data) = large.split_once('\n').unwrap();
+        for hidden in [
+            format!("{ASS}{}", &data[..1 << 20]),
+            ASS.replace("[Events]", &format!("{}\n[Events]", &data[..1 << 20])),
+            with_fonts(&font(&format!("{}.ttf", "a".repeat(1 << 20)), b"OTTO")),
+        ] {
+            let read = SubtitleText::read(hidden.as_bytes());
+            assert_eq!(read, Err(Refused::NoCues));
+        }
+        let many = ASS.lines().last().unwrap();
+        let many = format!(
+            "{ASS}{}",
+            format!("{many}\n").repeat((11 << 20) / many.len())
+        );
+        let too_large = font("a.ttf", &payload(MAX_BYTES / 4 * 3));
+        for text in [many, with_fonts(&too_large)] {
+            let read = SubtitleText::read(text.as_bytes());
+            assert_eq!(read, Err(Refused::TooLarge));
+        }
+    }
+
+    /// A font stays whatever's in it and however it's split into lines, and
+    /// anything that starts as something else goes.
+    #[tear_pbt::test]
+    fn prop_fonts_stay_and_nothing_else_does() {
+        use tear_pbt::prelude::*;
+        let start = gens::constant_from([&b"OTTO"[..], b"\0\x01\0\0", b"wOF2", b"MZ", b""]);
+        property(
+            (start, gens::bytes_len(0..=300), gens::usize_range(1..=90)),
+            |_cx, (start, rest, width)| {
+                let is_font = ["OTTO", "\0\x01\0\0", "true", "typ1", "ttcf", "wOFF", "wOF2"];
+                let bytes = [start, &rest].concat();
+                let is_font = is_font
+                    .iter()
+                    .any(|font| bytes.starts_with(font.as_bytes()));
+                let data = encoded(&bytes).replace('\n', "");
+                let lines: Vec<_> = data.as_bytes().chunks(width).collect();
+                let data = String::from_utf8(lines.join(&b'\n')).unwrap();
+                let text = with_fonts(&format!("fontname: a.ttf\n{data}\n"));
+                let read = SubtitleText::read(text.as_bytes()).unwrap();
+                if is_font {
+                    prop_assert!(read.as_str() == text);
+                } else {
+                    prop_assert!(!read.as_str().contains("ont"));
+                }
+                prop_assert!(read.as_str().contains("Dialogue:"));
+            },
+        )
+        .check();
     }
 
     /// Whatever comes in, what comes out has nothing but text in it, and passes again.
     #[tear_pbt::test]
     fn prop_what_passes_is_clean() {
         use tear_pbt::prelude::*;
-        let base = gens::constant_from([SRT, VTT, ASS]);
+        let base = gens::constant_from([SRT, VTT, ASS, WITH_FONT]);
         property(
-            (base, gens::bytes_len(0..=64), gens::usize_range(0..=200)),
+            (base, gens::bytes_len(0..=64), gens::usize_range(0..=2000)),
             |_cx, (base, junk, at)| {
                 let mut bytes = base.as_bytes().to_vec();
                 let at = at.min(bytes.len());
@@ -341,7 +552,8 @@ pub(crate) mod tests {
                             .chars()
                             .any(|c| c.is_ascii_control() && c != '\n' && c != '\t')
                     );
-                    prop_assert!(SubtitleText::read(text.as_str().as_bytes()).is_ok());
+                    let again = SubtitleText::read(text.as_str().as_bytes());
+                    prop_assert!(again.is_ok_and(|again| again == text));
                 }
             },
         )

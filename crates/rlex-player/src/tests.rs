@@ -178,6 +178,15 @@ mod live_tests {
         SubtitleText::read(text.as_bytes()).unwrap()
     }
 
+    /// With an `A` that's a solid block in the font it carries.
+    const WITH_FONT: &str = include_str!("../../../assets/test/font.ass");
+
+    /// [`WITH_FONT`] as large as they come, by what a font ignores after its tables.
+    fn with_large_font() -> String {
+        let more = format!("{}\n", "M".repeat(80)).repeat((30 << 20) / 81);
+        WITH_FONT.replace("\n\n[Events]", &format!("\n{more}\n[Events]"))
+    }
+
     /// For a file, a stream, and a linked video in the worker, where a long one
     /// takes more than a pipe holds at once.
     #[test]
@@ -204,9 +213,56 @@ mod live_tests {
             let long = SubtitleText::read(long.as_bytes()).unwrap();
             player.add_subtitles(&long, None, None);
             wait(&player, "the long ones", |s| s.tracks.len() == before + 2);
+            let large = SubtitleText::read(with_large_font().as_bytes()).unwrap();
+            player.add_subtitles(&large, None, None);
+            wait(&player, "the large font", |s| {
+                s.tracks.len() == before + 3 && s.tracks[before + 2].selected
+            });
             let at = player.status().position;
             wait(&player, "playback to go on", |s| s.position > at);
         }
+    }
+
+    #[test]
+    #[ignore = "needs libmpv"]
+    fn live_shows_subtitles_in_the_font_they_carry() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = |name: &str, ass: &str| {
+            let text = SubtitleText::read(ass.as_bytes()).unwrap();
+            let player = open(CLIP, None);
+            wait(&player, "the start", |s| !s.loading && s.video.is_some());
+            player.toggle_pause();
+            wait(&player, "the pause", |s| s.paused);
+            let serial = player.seek_to(2.0).expect("the seek was accepted");
+            wait(&player, "the seek", |s| !s.loading && s.settled >= serial);
+            player.add_subtitles(&text, Some(name), None);
+            wait(&player, "the subtitles", |s| {
+                let added = |t: &Track| t.title.as_deref() == Some(name) && t.selected;
+                s.tracks.iter().any(added)
+            });
+            let path = dir.path().join(format!("{name}.png"));
+            player.command(&["screenshot-to-file", path.to_str().unwrap(), "subtitles"]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let png_end = b"IEND\xaeB`\x82";
+            while !std::fs::read(&path).is_ok_and(|png| png.ends_with(png_end)) {
+                assert!(Instant::now() < deadline, "no picture of {name}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            player.toggle_pause();
+            wait(&player, "playback to go on", |s| s.position > 2.1);
+            std::fs::read(path).unwrap()
+        };
+        let with = shot("with", WITH_FONT);
+        assert!(
+            with == shot("again", WITH_FONT),
+            "pictures of the same differ"
+        );
+        let program = WITH_FONT.replace("\n!!%!!!!+", "\n46K1!!!!+");
+        assert!(with != shot("without", &program), "the font isn't used");
+        assert!(
+            with == shot("large", &with_large_font()),
+            "the large font isn't used"
+        );
     }
 
     #[test]

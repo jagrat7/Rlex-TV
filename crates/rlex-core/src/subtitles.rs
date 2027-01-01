@@ -4,6 +4,7 @@
 
 mod archive;
 pub mod online;
+mod script;
 mod text;
 
 use std::collections::HashSet;
