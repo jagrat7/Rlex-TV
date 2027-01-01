@@ -3,7 +3,7 @@ name = "rlex-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Rlex's headless library, source, sharing, ratings and torrent backend."
+description = "Rlex's headless library, source, sharing, ratings and P2P backend."
 publish = false
 
 [features]

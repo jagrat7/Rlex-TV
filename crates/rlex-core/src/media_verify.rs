@@ -1,6 +1,6 @@
-//! First-bytes and path checks before a torrent or stream is allowed near a player.
+//! First-bytes and path checks before a P2P transfer or stream is allowed near a player.
 //!
-//! Torrents are untrusted input twice over: their paths decide what appears on
+//! P2P transfers are untrusted input twice over: their paths decide what appears on
 //! disk, and their first bytes decide whether mpv is really being handed a
 //! video container. The denylist runs before sniffing so a polyglot that only
 //! later resembles a video is still refused.
@@ -204,12 +204,12 @@ fn is_mpeg_ts(head: &[u8]) -> bool {
     (0..188).any(|start| repeats(188, start)) || repeats(192, 4)
 }
 
-/// Whether `path` may be materialized from a torrent as one video file.
+/// Whether `path` may be materialized from a P2P transfer as one video file.
 ///
-/// This deliberately rejects more than Linux itself would: torrents are
+/// This deliberately rejects more than Linux itself would: transfers are
 /// portable input, and a component that is harmless here can be a device name,
 /// separator or trailing-dot alias on Windows.
-pub fn validate_torrent_path(path: &Path) -> Result<(), Rejected> {
+pub fn validate_p2p_path(path: &Path) -> Result<(), Rejected> {
     let mut parts = Vec::new();
     for component in path.components() {
         let Component::Normal(part) = component else {
@@ -220,14 +220,14 @@ pub fn validate_torrent_path(path: &Path) -> Result<(), Rejected> {
         };
         parts.push(part);
     }
-    validate_torrent_components(parts)
+    validate_p2p_components(parts)
 }
 
-/// Validates raw bencoded torrent path components before `PathBuf` joins them.
+/// Validates raw bencoded P2P path components before `PathBuf` joins them.
 ///
 /// On Windows, `Path` splits on `\`, so checking raw components catches a
-/// single torrent path element containing an embedded `\` or `/`.
-pub fn validate_torrent_components<I, S>(parts: I) -> Result<(), Rejected>
+/// single P2P path element containing an embedded `\` or `/`.
+pub fn validate_p2p_components<I, S>(parts: I) -> Result<(), Rejected>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -291,7 +291,7 @@ const HLS_FORMATS: &str = "hls,webvtt,aac,ac3,eac3,mp3";
 /// mpv options for opening one remote video stream and nothing else.
 ///
 /// `is_remote_peer` is for files served by another Rlex computer, whose
-/// embedded fonts are not needed and are not worth parsing. Torrents and
+/// embedded fonts are not needed and are not worth parsing. P2P files and
 /// ordinary HTTP streams keep embedded fonts enabled for ASS subtitles.
 ///
 /// HLS is admitted only for a URL whose path is explicitly `.m3u8`. It's made
@@ -420,13 +420,13 @@ mod tests {
     }
 
     #[test]
-    fn validates_torrent_paths() {
+    fn validates_p2p_paths() {
         for good in [
             "movie.mkv",
             "Show/Season 1/www.site.com.S01E01.mkv",
             "Show/Extras/Featurette.webm",
         ] {
-            assert!(validate_torrent_path(Path::new(good)).is_ok(), "{good}");
+            assert!(validate_p2p_path(Path::new(good)).is_ok(), "{good}");
         }
         for bad in [
             "../movie.mkv",
@@ -445,7 +445,7 @@ mod tests {
             "trailing /movie.mkv",
             "bad\u{202e}.mkv",
         ] {
-            assert!(validate_torrent_path(Path::new(bad)).is_err(), "{bad}");
+            assert!(validate_p2p_path(Path::new(bad)).is_err(), "{bad}");
         }
         for bad_parts in [
             vec!["bad\\name.mkv"],
@@ -454,7 +454,7 @@ mod tests {
             vec!["..", "movie.mkv"],
         ] {
             assert!(
-                validate_torrent_components(&bad_parts).is_err(),
+                validate_p2p_components(&bad_parts).is_err(),
                 "{bad_parts:?}"
             );
         }
@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn prop_torrent_path_rules() {
+    fn prop_p2p_path_rules() {
         use tear_pbt::prelude::*;
         let component = gens::alphanumeric().min_len(1).max_len(12);
         let ext = gens::constant_from(["mkv", "mp4", "exe", "txt"]);
@@ -547,7 +547,7 @@ mod tests {
             let leaf = parts.last().unwrap().clone();
             path.pop();
             path.push(format!("{leaf}.{ext}"));
-            let result = validate_torrent_path(&path);
+            let result = validate_p2p_path(&path);
             if VIDEO_EXTENSIONS.contains(&ext) {
                 prop_assert!(result.is_ok(), "{path:?}");
             } else {

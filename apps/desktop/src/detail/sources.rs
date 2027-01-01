@@ -586,7 +586,7 @@ fn stream_row(s: &App, i: usize, found: &FoundStream, item: &PlayItem) -> El {
     if let Some(quality) = found.stream.quality() {
         title = title.child(tag(quality, Tone::Neutral));
     }
-    title = title.child(if found.stream.is_torrent() {
+    title = title.child(if found.stream.is_p2p() {
         tag("P2P", Tone::Warning)
     } else {
         tag("Direct", Tone::Success)

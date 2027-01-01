@@ -1,6 +1,6 @@
-//! Each selected torrent file owns its metadata and numbered pieces. The engine
+//! Each selected P2P file owns its metadata and numbered pieces. The engine
 //! rechecks them on open, so a crash or partial eviction cannot leave stale
-//! fast-resume bits. No download path or torrent-supplied filename is used.
+//! fast-resume bits. No download path or peer-supplied filename is used.
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -37,6 +37,21 @@ struct State {
     limit: u64,
 }
 
+/// What the engine needs to open an entry again; its age is the last play's.
+const DESCRIPTOR: &str = "source.p2p";
+/// Its name up to v0.0.17.
+const OLD_DESCRIPTOR: &str = "source.torrent";
+
+/// Where the entry in `dir` has its descriptor, giving an old one its new name.
+/// One that can't be renamed is used as it is.
+fn descriptor(dir: &Path) -> PathBuf {
+    let (new, old) = (dir.join(DESCRIPTOR), dir.join(OLD_DESCRIPTOR));
+    if !new.exists() && old.exists() && fs::rename(&old, &new).is_err() {
+        return old;
+    }
+    new
+}
+
 fn valid_key(key: &str) -> bool {
     key.split_once('-').is_some_and(|(hash, file)| {
         hash.len() == 40
@@ -67,7 +82,7 @@ impl Cache {
             if !valid_key(&key) || !key.starts_with(hash) || !entry.file_type().ok()?.is_dir() {
                 return None;
             }
-            let bytes = fs::read(entry.path().join("source.torrent")).ok()?;
+            let bytes = fs::read(descriptor(&entry.path())).ok()?;
             (librqbit::torrent_from_bytes(&bytes)
                 .ok()?
                 .info_hash
@@ -89,11 +104,11 @@ impl Cache {
         fs::create_dir_all(&self.root)?;
         ensure!(self.root.symlink_metadata()?.is_dir(), "Invalid cache root");
         let dir = self.root.join(&key);
-        let fresh = !dir.join("source.torrent").try_exists()?;
+        let fresh = !descriptor(&dir).try_exists()?;
         fs::create_dir_all(&dir)?;
         ensure!(dir.symlink_metadata()?.is_dir(), "Invalid cache directory");
         // Replacing the descriptor also records the last play across restarts.
-        for (file, bytes) in [("name", name.as_bytes()), ("source.torrent", metadata)] {
+        for (file, bytes) in [("name", name.as_bytes()), (DESCRIPTOR, metadata)] {
             let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
             tmp.write_all(bytes)?;
             tmp.persist(dir.join(file))?;
@@ -152,7 +167,7 @@ impl Cache {
                 continue;
             }
             let dir = entry.path();
-            let descriptor = dir.join("source.torrent");
+            let descriptor = descriptor(&dir);
             if !descriptor.try_exists()? {
                 continue;
             }
@@ -196,7 +211,7 @@ impl Cache {
                 }
                 if item.bytes == 0 {
                     let dir = self.root.join(&item.key);
-                    fs::remove_file(dir.join("source.torrent"))?;
+                    fs::remove_file(descriptor(&dir))?;
                     fs::remove_file(dir.join("name")).ok();
                     fs::remove_file(dir.join("verified")).ok();
                     fs::remove_dir(dir).ok();
@@ -257,7 +272,7 @@ impl Lease {
                 let owned = is_piece(&path)
                     || matches!(
                         path.file_name().and_then(|name| name.to_str()),
-                        Some("source.torrent" | "name" | "verified" | "pinned")
+                        Some(DESCRIPTOR | "name" | "verified" | "pinned")
                     );
                 if owned {
                     fs::remove_file(&path).ok();
@@ -404,7 +419,7 @@ impl TorrentStorage for Storage {
     }
 }
 
-// A session scoped to the player keeps cached torrents out of the persistent
+// A session scoped to the player keeps cached streams out of the persistent
 // Downloads session (including when the same hash exists in both).
 pub struct Playback {
     session: Arc<librqbit::Session>,
@@ -498,7 +513,7 @@ impl Cache {
             .info
             .iter_file_details()
             .map(|f| {
-                super::TorrentFile::from_components(
+                super::P2pFile::from_components(
                     f.filename.to_pathbuf(),
                     f.filename.iter_components(),
                     f.len,

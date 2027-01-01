@@ -285,7 +285,7 @@ impl Video {
     }
 }
 
-/// One way to play a video: a direct URL (debrid, HTTP) or a torrent.
+/// One way to play a video: a direct URL (debrid, HTTP) or a P2P stream.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stream {
@@ -317,13 +317,13 @@ pub struct BehaviorHints {
 }
 
 impl Stream {
-    /// Only URL and torrent streams can be played; YouTube ids and external
+    /// Only URL and P2P streams can be played; YouTube ids and external
     /// web pages are skipped.
     pub fn is_playable(&self) -> bool {
         self.info_hash.is_some() || self.url.as_deref().is_some_and(|u| u.starts_with("http"))
     }
 
-    pub fn is_torrent(&self) -> bool {
+    pub fn is_p2p(&self) -> bool {
         self.info_hash.is_some()
     }
 

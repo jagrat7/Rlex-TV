@@ -57,7 +57,7 @@ pub(super) fn magnet(info_hash: &str, trackers: &[String], public: &[&str]) -> S
     magnet
 }
 
-/// A torrent's files, without adding it. A magnet link's come from its peers,
+/// A P2P source's files, without adding it. A magnet link's come from its peers,
 /// and librqbit looks for those until it's stopped.
 pub(super) async fn list(
     session: &Arc<Session>,
@@ -87,23 +87,23 @@ pub(super) fn forget_unresolved(session_dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let mut session: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
-    let torrents = session
+    let transfers = session
         .get_mut("torrents")
-        .and_then(|torrents| torrents.as_object_mut())
-        .context("no torrents in session.json")?;
-    let before = torrents.len();
-    torrents.retain(|_, torrent| {
-        torrent["info_hash"].as_str().is_some_and(|hash| {
+        .and_then(|transfers| transfers.as_object_mut())
+        .context("no transfers in session.json")?;
+    let before = transfers.len();
+    transfers.retain(|_, transfer| {
+        transfer["info_hash"].as_str().is_some_and(|hash| {
             session_dir
                 .join(format!("{hash}.torrent"))
                 .metadata()
                 .is_ok_and(|saved| saved.len() > 0)
         })
     });
-    if torrents.len() < before {
+    if transfers.len() < before {
         log::warn!(
             "forgot {} P2P transfers saved without their metadata",
-            before - torrents.len()
+            before - transfers.len()
         );
         let mut tmp = tempfile::NamedTempFile::new_in(session_dir)?;
         serde_json::to_writer(&mut tmp, &session)?;

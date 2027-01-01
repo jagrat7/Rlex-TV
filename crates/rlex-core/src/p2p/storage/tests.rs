@@ -11,19 +11,19 @@ fn folder_names_are_safe_on_windows_too() {
 
 const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// A torrent of `paths`, with the first selected, on disk under `dir`.
-struct Torrent {
+/// A transfer of `paths`, with the first selected, on disk under `dir`.
+struct Transfer {
     factory: VideoOnly,
     storage: Storage,
 }
 
-fn open(dir: &Path, paths: &[&str]) -> Torrent {
+fn open(dir: &Path, paths: &[&str]) -> Transfer {
     let downloads = dir.join("downloads");
     fs::create_dir_all(&downloads).unwrap();
     let layouts = Layouts::load(downloads.clone(), &dir.join("session"));
-    let files: Vec<TorrentFile> = paths
+    let files: Vec<P2pFile> = paths
         .iter()
-        .map(|path| TorrentFile::from_path(path.into(), 10, false))
+        .map(|path| P2pFile::from_path(path.into(), 10, false))
         .collect();
     let layout = layouts.plan(HASH, Some("show"), &files, 0);
     let entries: OpenEntries = files
@@ -44,7 +44,7 @@ fn open(dir: &Path, paths: &[&str]) -> Torrent {
     let mut controls = factory.controls.lock().unwrap();
     controls.insert(HASH.into(), entries.clone());
     drop(controls);
-    Torrent {
+    Transfer {
         factory,
         storage: Storage {
             open: RwLock::new(true),
@@ -56,22 +56,22 @@ fn open(dir: &Path, paths: &[&str]) -> Torrent {
     }
 }
 
-fn read(torrent: &Torrent, index: usize) -> Vec<u8> {
+fn read(transfer: &Transfer, index: usize) -> Vec<u8> {
     let mut bytes = [0; 4];
-    torrent.storage.pread_exact(index, 0, &mut bytes).unwrap();
+    transfer.storage.pread_exact(index, 0, &mut bytes).unwrap();
     bytes.into()
 }
 
 #[test]
 fn somebody_elses_file_is_neither_written_nor_removed() {
     let tmp = tempfile::tempdir().unwrap();
-    let torrent = open(tmp.path(), &["film.mkv"]);
-    // It turns up after the torrent was planned.
+    let transfer = open(tmp.path(), &["film.mkv"]);
+    // It turns up after the transfer was planned.
     let real = tmp.path().join("downloads/film.mkv");
     fs::write(&real, b"mine").unwrap();
-    torrent.storage.pwrite_all(0, 0, b"data").unwrap();
-    assert_eq!(read(&torrent, 0), b"data");
-    torrent
+    transfer.storage.pwrite_all(0, 0, b"data").unwrap();
+    assert_eq!(read(&transfer, 0), b"data");
+    transfer
         .storage
         .remove_file(0, Path::new("film.mkv"))
         .unwrap();
@@ -88,39 +88,39 @@ fn its_own_file_is_still_its_own_after_a_restart() {
         .unwrap();
     assert_eq!(fs::read(&real).unwrap(), b"half");
 
-    let torrent = open(tmp.path(), &["film.mkv"]);
-    assert_eq!(read(&torrent, 0), b"half");
-    torrent.storage.pwrite_all(0, 4, b"done").unwrap();
+    let transfer = open(tmp.path(), &["film.mkv"]);
+    assert_eq!(read(&transfer, 0), b"half");
+    transfer.storage.pwrite_all(0, 4, b"done").unwrap();
     assert_eq!(fs::read(&real).unwrap(), b"halfdone");
-    torrent
+    transfer
         .storage
         .remove_file(0, Path::new("film.mkv"))
         .unwrap();
     assert!(!real.exists());
 
     // Once it's removed, a file with that name is somebody else's.
-    torrent.factory.forget(HASH);
+    transfer.factory.forget(HASH);
     fs::write(&real, b"mine").unwrap();
-    let torrent = open(tmp.path(), &["film.mkv"]);
-    torrent.storage.pwrite_all(0, 0, b"data").unwrap();
+    let transfer = open(tmp.path(), &["film.mkv"]);
+    transfer.storage.pwrite_all(0, 0, b"data").unwrap();
     assert_eq!(fs::read(&real).unwrap(), b"mine");
 }
 
 #[test]
 fn choosing_a_file_later_keeps_what_was_already_fetched_of_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let torrent = open(tmp.path(), &["1.mkv", "2.mkv", "setup.exe"]);
-    torrent.storage.pwrite_all(1, 0, b"edge").unwrap();
-    torrent.storage.pwrite_all(2, 0, b"MZ..").unwrap();
+    let transfer = open(tmp.path(), &["1.mkv", "2.mkv", "setup.exe"]);
+    transfer.storage.pwrite_all(1, 0, b"edge").unwrap();
+    transfer.storage.pwrite_all(2, 0, b"MZ..").unwrap();
     let show = tmp.path().join("downloads/show");
     assert!(!show.join("2.mkv").exists());
-    torrent.factory.select(HASH, 1).unwrap();
+    transfer.factory.select(HASH, 1).unwrap();
     assert_eq!(fs::read(show.join("2.mkv")).unwrap(), b"edge");
-    assert_eq!(read(&torrent, 1), b"edge");
-    assert!(!torrent.storage.layouts.fragment(HASH, 1).exists());
+    assert_eq!(read(&transfer, 1), b"edge");
+    assert!(!transfer.storage.layouts.fragment(HASH, 1).exists());
     // Never what isn't a video, even when asked.
-    torrent.factory.select(HASH, 2).unwrap();
-    assert_eq!(read(&torrent, 2), b"MZ..");
+    transfer.factory.select(HASH, 2).unwrap();
+    assert_eq!(read(&transfer, 2), b"MZ..");
     assert!(!show.join("setup.exe").exists());
 }
 
@@ -137,19 +137,19 @@ fn a_sparse_copy_is_the_same_file() {
 }
 
 #[test]
-fn only_empty_folders_inside_the_torrents_own_are_removed() {
+fn only_empty_folders_inside_the_transfers_own_are_removed() {
     let tmp = tempfile::tempdir().unwrap();
-    let torrent = open(tmp.path(), &["a/1.mkv", "a/2.mkv"]);
+    let transfer = open(tmp.path(), &["a/1.mkv", "a/2.mkv"]);
     let downloads = tmp.path().join("downloads");
     fs::create_dir_all(downloads.join("show/a")).unwrap();
     fs::create_dir_all(downloads.join("mine")).unwrap();
     let outside = downloads.join("mine");
     for bad in [Path::new("../mine"), &outside, Path::new("a/../../mine")] {
-        assert!(torrent.storage.remove_directory_if_empty(bad).is_err());
+        assert!(transfer.storage.remove_directory_if_empty(bad).is_err());
     }
     assert!(outside.exists());
     for own in ["a", ""] {
-        torrent
+        transfer
             .storage
             .remove_directory_if_empty(Path::new(own))
             .unwrap();
@@ -158,8 +158,8 @@ fn only_empty_folders_inside_the_torrents_own_are_removed() {
 
     // One file has no folder of its own, and the download folder stays.
     let tmp = tempfile::tempdir().unwrap();
-    let torrent = open(tmp.path(), &["film.mkv"]);
-    torrent
+    let transfer = open(tmp.path(), &["film.mkv"]);
+    transfer
         .storage
         .remove_directory_if_empty(Path::new(""))
         .unwrap();
@@ -170,12 +170,12 @@ fn only_empty_folders_inside_the_torrents_own_are_removed() {
 #[test]
 fn a_link_in_the_way_is_never_followed() {
     let tmp = tempfile::tempdir().unwrap();
-    let torrent = open(tmp.path(), &["a/1.mkv", "a/2.mkv"]);
+    let transfer = open(tmp.path(), &["a/1.mkv", "a/2.mkv"]);
     let outside = tmp.path().join("outside");
     fs::create_dir_all(&outside).unwrap();
     fs::create_dir_all(tmp.path().join("downloads/show")).unwrap();
     std::os::unix::fs::symlink(&outside, tmp.path().join("downloads/show/a")).unwrap();
-    assert!(torrent.storage.pwrite_all(0, 0, b"data").is_err());
+    assert!(transfer.storage.pwrite_all(0, 0, b"data").is_err());
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 
@@ -184,7 +184,7 @@ fn colliding_plans_get_a_hash_suffix() {
     let tmp = tempfile::tempdir().unwrap();
     let session = tmp.path().join("session");
     let layouts = Layouts::load(tmp.path().join("downloads"), &session);
-    let files = vec![TorrentFile::from_path(PathBuf::from("film.mkv"), 10, false)];
+    let files = vec![P2pFile::from_path(PathBuf::from("film.mkv"), 10, false)];
     fs::create_dir_all(tmp.path().join("downloads")).unwrap();
     fs::write(tmp.path().join("downloads/film.mkv"), b"mine").unwrap();
     let entry = layouts.plan(

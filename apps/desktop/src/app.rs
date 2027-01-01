@@ -334,7 +334,7 @@ impl App {
     }
 
     /// The slow work of launch: home rows, then (in a window) the library
-    /// rescan, torrents to resume and sharing.
+    /// rescan, P2P transfers to resume and sharing.
     fn start(&mut self, in_window: bool) {
         if std::mem::replace(&mut self.started, true) {
             return;
@@ -352,8 +352,8 @@ impl App {
         self.sync_home();
         if in_window {
             self.start_cache();
-            // Torrents left from last time resume downloading.
-            if rlex_core::torrent::has_saved_torrents() {
+            // P2P transfers left from last time resume downloading.
+            if rlex_core::p2p::has_saved_transfers() {
                 drop(self.start_engine());
             }
             if !self.core.settings.library_folders.is_empty() {

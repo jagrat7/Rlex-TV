@@ -1,5 +1,5 @@
 //! The backend every page shares: settings, the local library, watch
-//! history, installed sources, review scores and the torrent engine.
+//! history, installed sources, review scores and the P2P engine.
 //!
 //! Nothing here knows about the UI. Slow work is handed back as `Send`
 //! futures for the UI to run on Tokio ([`crate::ui::Bg`]); what they return
@@ -17,10 +17,10 @@ use futures::future::{BoxFuture, Shared, join_all};
 use crate::addons::{self, Addon, CINEMETA_URL, Meta, Stream};
 use crate::episode_ratings::EpisodeRatingsState;
 use crate::library::{Library, LibraryTitle, LocalFile, MATCHES_FILE};
+use crate::p2p::{Engine, TransferInfo};
 use crate::ratings::{Fetched, OmdbError, Ratings, RatingsCache, Sources};
 use crate::sharing::{Computer, Sharing};
 use crate::store::{self, Settings};
-use crate::torrent::{Engine, TorrentInfo};
 use crate::tracks::TrackChoices;
 use crate::watch::WatchState;
 
@@ -30,8 +30,8 @@ const SETTINGS_FILE: &str = "settings.json";
 pub type EngineStart = Shared<BoxFuture<'static, Result<Arc<Engine>, String>>>;
 
 pub enum EngineStatus {
-    /// Not needed yet: it starts when a torrent first plays, or with the app
-    /// when there are torrents to resume.
+    /// Not needed yet: it starts when a P2P stream first plays, or with the app
+    /// when there are transfers to resume.
     Off,
     Starting,
     Ready(Arc<Engine>),
@@ -149,7 +149,7 @@ impl Core {
         self.engine_start = Some(futures::future::pending().boxed().shared());
     }
 
-    /// The torrent engine's start, beginning it if it isn't running; `true`
+    /// The P2P engine's start, beginning it if it isn't running; `true`
     /// with a start that just began, for the caller to follow. After a
     /// failed start, the next call tries again.
     pub fn start_engine(&mut self) -> (EngineStart, bool) {
@@ -500,7 +500,7 @@ impl Core {
                             let rejected = stream
                                 .info_hash
                                 .as_deref()
-                                .is_some_and(crate::torrent::is_hash_rejected);
+                                .is_some_and(crate::p2p::is_hash_rejected);
                             if !rejected && seen.insert(stream.dedupe_key()) {
                                 out.streams.push(FoundStream {
                                     source: addon.name().to_string(),
@@ -521,9 +521,9 @@ impl Core {
     // Downloads
 
     /// Empty unless the engine is running.
-    pub fn torrents(&self) -> Vec<TorrentInfo> {
+    pub fn transfers(&self) -> Vec<TransferInfo> {
         match &self.engine {
-            EngineStatus::Ready(engine) => engine.torrents(),
+            EngineStatus::Ready(engine) => engine.transfers(),
             _ => Vec::new(),
         }
     }

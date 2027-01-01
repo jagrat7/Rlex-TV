@@ -2,10 +2,10 @@
 Type=Application
 Name=Rlex
 GenericName=Media Center
-Comment=Your folders, Stremio addons and torrent streaming
+Comment=Your folders, Stremio addons and P2P streaming
 Exec=rlex
 Icon=rlex
 Terminal=false
 Categories=AudioVideo;Video;Player;
-Keywords=media;movies;tv;torrent;stremio;plex;
+Keywords=media;movies;tv;p2p;stremio;plex;
 StartupWMClass=rlex

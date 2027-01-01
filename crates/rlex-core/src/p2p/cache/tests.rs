@@ -21,7 +21,7 @@ fn entry(cache: &Arc<Cache>, file: usize, sizes: &[usize]) -> Result<Lease> {
         fs::write(&path, vec![1; size])?;
         stamp(&path, i as u64 + 1)?;
     }
-    stamp(&dir.join("source.torrent"), file as u64 + 1)?;
+    stamp(&dir.join(DESCRIPTOR), file as u64 + 1)?;
     Ok(lease)
 }
 
@@ -83,6 +83,27 @@ fn only_the_file_that_was_checked_counts_as_checked() -> Result<()> {
 }
 
 #[test]
+fn an_entry_from_before_the_rename_keeps_its_place() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cache = Cache::new(tmp.path().to_owned(), 16);
+    drop(entry(&cache, 0, &[8])?);
+    drop(entry(&cache, 1, &[8])?);
+    let dir = tmp.path().join(key(0));
+    fs::rename(dir.join(DESCRIPTOR), dir.join(OLD_DESCRIPTOR))?;
+
+    let items = cache.trim()?;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].key, key(0), "still the one played longest ago");
+    assert_eq!(fs::read(dir.join(DESCRIPTOR))?, b"metadata");
+    assert!(!dir.join(OLD_DESCRIPTOR).exists());
+
+    fs::rename(dir.join(DESCRIPTOR), dir.join(OLD_DESCRIPTOR))?;
+    let lease = cache.acquire(key(0), "replay", b"metadata")?;
+    assert!(!lease.fresh, "it was cached before");
+    Ok(())
+}
+
+#[test]
 fn replay_promotes_the_older_episode() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let cache = Cache::new(tmp.path().to_owned(), 16);
@@ -104,7 +125,7 @@ async fn offline_restart_serves_retained_piece_after_a_hole() -> Result<()> {
     let source = tmp.path().join("episode.mkv");
     const N: usize = 16384;
     fs::write(&source, [vec![1; N], vec![2; N]].concat())?;
-    let torrent = create_torrent(
+    let metadata = create_torrent(
         &source,
         CreateTorrentOptions {
             piece_length: Some(N as u32),
@@ -113,10 +134,10 @@ async fn offline_restart_serves_retained_piece_after_a_hole() -> Result<()> {
         &BlockingSpawner::new(2),
     )
     .await?;
-    let hash = torrent.info_hash().as_string();
+    let hash = metadata.info_hash().as_string();
     let key = format!("{hash}-0");
     let cache = Cache::new(root.clone(), N as u64);
-    let lease = cache.acquire(key.clone(), "episode.mkv", &torrent.as_bytes()?)?;
+    let lease = cache.acquire(key.clone(), "episode.mkv", &metadata.as_bytes()?)?;
     let storage = Storage {
         dir: root.join(&key),
         open: RwLock::new(true),
@@ -130,6 +151,11 @@ async fn offline_restart_serves_retained_piece_after_a_hole() -> Result<()> {
     drop(cache);
     fs::remove_file(source)?;
     assert!(!storage.dir.join("0.piece").exists());
+    // As v0.0.17 left it.
+    fs::rename(
+        root.join(&key).join(DESCRIPTOR),
+        root.join(&key).join(OLD_DESCRIPTOR),
+    )?;
     // It can't be checked again without its first piece.
     fs::write(root.join(&key).join("verified"), &key)?;
     let cache = Cache::new(root, N as u64);
@@ -225,7 +251,7 @@ fn prop_rolling_cache_preserves_pins_bounds_unpinned_and_keeps_decoys() {
                             stamp(&path, tick).unwrap();
                         }
                         tick += 1;
-                        stamp(&dir.join("source.torrent"), tick).unwrap();
+                        stamp(&dir.join(DESCRIPTOR), tick).unwrap();
                         if pin_live && !pinned_bytes.contains_key(&k) {
                             cache.pin(&k, true).unwrap();
                             cx.collect("pinned");
