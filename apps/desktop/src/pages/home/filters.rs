@@ -1,10 +1,10 @@
 //! Filters apply to the catalog rows. Personal shelves have no genre metadata.
-use rune::{Color, Cursor, El, col, row, text};
+use rune::{Color, Cursor, El, Icon, TextStyle, col, icon, row, text};
 use rune_kit::{Placement, popover};
 use std::collections::BTreeSet;
 
 use crate::app::theme::{t, ty};
-use crate::app::widgets::{Button, Size, Variant};
+use crate::app::widgets::{Button, Variant};
 use crate::app::{App, Load, Meta, Page, icons};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -20,6 +20,14 @@ impl Category {
             Category::Movies => "Movies",
             Category::Shows => "TV Shows",
             Category::Anime => "Anime",
+        }
+    }
+
+    fn icon(self) -> &'static Icon {
+        match self {
+            Category::Movies => &icons::FILM,
+            Category::Shows => &icons::TV,
+            Category::Anime => &icons::SPARKLES,
         }
     }
 }
@@ -94,40 +102,10 @@ impl Filters {
         self.open = None;
     }
 
-    /// What `menu` has chosen, short enough for its button. `None` when
-    /// nothing is.
-    fn choice(&self, menu: Menu) -> Option<String> {
-        let names: Vec<&str> = match menu {
+    fn chosen(&self, menu: Menu) -> Vec<&str> {
+        match menu {
             Menu::Category => self.categories.iter().map(|c| c.label()).collect(),
             Menu::Genre => self.genres.iter().map(String::as_str).collect(),
-        };
-        match names.len() {
-            0 => None,
-            1 | 2 => Some(names.join(" + ")),
-            n => Some(format!("{n} {}s", menu.name().to_lowercase())),
-        }
-    }
-
-    pub fn title(&self) -> String {
-        let single = self.genres.len() == 1 && self.categories.len() == 1;
-        let categories = self
-            .categories
-            .iter()
-            .map(|c| match (c, single) {
-                (Category::Movies, true) => "movies",
-                (Category::Shows, true) => "TV shows",
-                (Category::Anime, true) => "anime",
-                (c, false) => c.label(),
-            })
-            .collect::<Vec<_>>()
-            .join(" + ");
-        let genres = self.choice(Menu::Genre).unwrap_or_default();
-        match (categories.is_empty(), genres.is_empty()) {
-            (true, true) => "Everything".into(),
-            (true, false) => genres,
-            (false, true) => categories,
-            _ if single => format!("{genres} {categories}"),
-            _ => format!("{categories} · {genres}"),
         }
     }
 }
@@ -185,7 +163,6 @@ pub fn buttons(s: &App, layer: &mut Vec<El>) -> El {
             &t().kit,
             content,
             menu.key(),
-            // The edge that stays put as the button's label grows.
             Placement::BottomEnd,
             8.0,
         ));
@@ -193,17 +170,26 @@ pub fn buttons(s: &App, layer: &mut Vec<El>) -> El {
     row()
         .key("filters")
         .gap(6.0)
-        .shrink()
         .children([Menu::Category, Menu::Genre].map(|menu| button(&s.home.filters, menu)))
 }
 
+/// An icon that never changes size. Its name and tooltip list every choice.
 fn button(filters: &Filters, menu: Menu) -> El {
     let open = filters.open == Some(menu);
-    let choice = filters.choice(menu);
-    let button = Button::new(choice.as_deref().unwrap_or(menu.name()))
+    let chosen = filters.chosen(menu);
+    let name = match chosen.len() {
+        0 => menu.name().into(),
+        _ => format!("{}: {}", menu.name(), chosen.join(" + ")),
+    };
+    let only = filters.categories.first().filter(|_| chosen.len() == 1);
+    let (glyph, count) = match (menu, only) {
+        // A single type's own icon already says what's chosen.
+        (Menu::Category, Some(category)) => (category.icon(), 0),
+        (Menu::Category, None) => (&icons::LAYERS, chosen.len()),
+        (Menu::Genre, _) => (&icons::TAG, chosen.len()),
+    };
+    let mut button = Button::icon(glyph, name)
         .key(menu.key())
-        .size(Size::Compact)
-        .trailing(&icons::CHEVRON_DOWN)
         .variant(if open { Variant::Glass } else { Variant::Ghost })
         .on_press(move |s: &mut App, tx| {
             let open = &mut s.home.filters.open;
@@ -211,19 +197,19 @@ fn button(filters: &Filters, menu: Menu) -> El {
             // Choices change what's at the top, so show it.
             tx.scroll_to_instant(Page::Home.key(), 0.0, 0.0);
         });
-    let (button, name) = match choice {
-        Some(choice) => (
-            button
-                .ink(t().accent_hover)
-                .build()
-                .min_w(60.0)
-                .max_w(150.0)
-                .shrink(),
-            format!("{}: {choice}", menu.name()),
-        ),
-        None => (button.build(), menu.name().into()),
-    };
-    button.label(name).expanded(open)
+    if !chosen.is_empty() {
+        button = button.ink(t().accent_hover);
+    }
+    let button = button.build().expanded(open).children((count > 0).then(|| {
+        text(count.to_string())
+            .key("count")
+            .font(TextStyle::new(10.0, 700.0).lh(10.0))
+            .color(t().accent_hover)
+            .pin(Some(26.0), Some(4.0), None, None)
+            .a11y_hidden()
+    }));
+    // The panel says it all, and a tooltip would cover it.
+    if open { button.help("") } else { button }
 }
 
 fn panel(s: &App, menu: Menu) -> El {
@@ -247,9 +233,10 @@ fn categories(filters: &Filters) -> El {
         Some(Category::Shows),
         Some(Category::Anime),
     ];
-    col().w(132.0).gap(2.0).children(choices.map(|category| {
+    col().w(148.0).gap(2.0).children(choices.map(|category| {
         choice(
             category.map_or("All", Category::label),
+            Some(category.map_or(&icons::LAYERS, Category::icon)),
             category.map_or(filters.categories.is_empty(), |c| {
                 filters.categories.contains(&c)
             }),
@@ -266,7 +253,7 @@ fn genre_grid(s: &App) -> El {
         .map(|genre| {
             let selected = genre.map_or(filters.genres.is_empty(), |g| filters.genres.contains(g));
             let value = genre.map(str::to_owned);
-            choice(genre.unwrap_or("All genres"), selected, move |s| {
+            choice(genre.unwrap_or("All genres"), None, selected, move |s| {
                 toggle(&mut s.home.filters.genres, value.clone())
             })
             .w(120.0)
@@ -280,12 +267,20 @@ fn genre_grid(s: &App) -> El {
     grid
 }
 
-fn choice(label: &str, selected: bool, choose: impl Fn(&mut App) + 'static) -> El {
+fn choice(
+    label: &str,
+    glyph: Option<&'static Icon>,
+    selected: bool,
+    choose: impl Fn(&mut App) + 'static,
+) -> El {
     let th = t();
+    let ink = if selected { th.text } else { th.muted };
     row()
         .key(format!("choice-{label}"))
         .h(30.0)
         .px(10.0)
+        .gap(8.0)
+        .hover_group()
         .center_y()
         .radius(6.0)
         .fill(if selected {
@@ -301,7 +296,7 @@ fn choice(label: &str, selected: bool, choose: impl Fn(&mut App) + 'static) -> E
         .focusable(true)
         .focus_selected(selected)
         .on_press(choose)
-        .justify_between()
+        .children(glyph.map(|i| icon(i, 16.0).color(ink).group_color(th.text)))
         .child(
             text(label)
                 .font(if selected {
@@ -309,11 +304,12 @@ fn choice(label: &str, selected: bool, choose: impl Fn(&mut App) + 'static) -> E
                 } else {
                     ty::SMALL
                 })
-                .color(if selected { th.text } else { th.muted })
+                .color(ink)
                 .group_color(th.text)
-                .truncate(),
+                .truncate()
+                .grow(1.0),
         )
-        .children(selected.then(|| rune::icon(&icons::CHECK, 14.0).color(th.text)))
+        .children(selected.then(|| icon(&icons::CHECK, 14.0).color(th.text)))
 }
 
 #[cfg(test)]

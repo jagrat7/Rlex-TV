@@ -60,8 +60,7 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
             back(Button::new(label).with_icon(&icons::ARROW_LEFT))
                 .min_w(72.0)
                 .max_w(220.0)
-                // Shortens before the filter buttons do.
-                .shrink_by(10_000.0)
+                .shrink()
         });
     }
     bar.child(brand(s))

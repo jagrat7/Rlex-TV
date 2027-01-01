@@ -235,6 +235,9 @@ fn a_filter_panel_opens_at_the_top_and_closes_from_anywhere_else() {
         scroll_home(&mut rt, scrolled);
         press(&mut rt, button);
         assert_eq!(open_panels(&rt), [panel]);
+        let elements = rt.elements();
+        let pressed = elements.iter().find(|e| e.key.as_deref() == Some(button));
+        assert_eq!(pressed.unwrap().help, None, "no tooltip over the panel");
         let (_, poster) = rt.find(POSTER).unwrap();
         assert!(poster > BAR_H + 2.0, "{button} shows the top of the page");
 
@@ -262,7 +265,7 @@ fn a_filter_panel_opens_at_the_top_and_closes_from_anywhere_else() {
 }
 
 #[test]
-fn the_filter_buttons_show_their_choices_and_fit_every_window() {
+fn the_filter_buttons_keep_their_size_and_name_every_choice() {
     let mut rt = runtime();
     let titles: Vec<Meta> = serde_json::from_value(serde_json::json!([{
         "id": "tt1", "type": "movie", "name": "Film",
@@ -288,8 +291,20 @@ fn the_filter_buttons_show_their_choices_and_fit_every_window() {
             "TV Shows",
             ["Type: Movies + TV Shows", "Genre: Adventure + Documentary"],
         ),
-        ("Action", ["Type: Movies + TV Shows", "Genre: 3 genres"]),
-        ("Anime", ["Type: 3 types", "Genre: 3 genres"]),
+        (
+            "Action",
+            [
+                "Type: Movies + TV Shows",
+                "Genre: Action + Adventure + Documentary",
+            ],
+        ),
+        (
+            "Anime",
+            [
+                "Type: Movies + TV Shows + Anime",
+                "Genre: Action + Adventure + Documentary",
+            ],
+        ),
     ];
     for (chosen, labels) in steps {
         if !chosen.is_empty() {
@@ -300,8 +315,18 @@ fn the_filter_buttons_show_their_choices_and_fit_every_window() {
         }
         for ((button, _), label) in MENUS.into_iter().zip(labels) {
             let elements = rt.elements();
-            let button = elements.iter().find(|e| e.key.as_deref() == Some(button));
-            assert_eq!(button.unwrap().label.as_deref(), Some(label));
+            let found = elements.iter().find(|e| e.key.as_deref() == Some(button));
+            let found = found.unwrap();
+            assert_eq!(found.label.as_deref(), Some(label));
+            assert_eq!(found.help.as_deref(), Some(label), "the tooltip");
+            // No count when nothing is chosen, or when a type's own icon says it.
+            let chosen = label.split(": ").nth(1).map(|c| c.split(" + ").count());
+            let count = chosen.filter(|n| *n > 1 || label.starts_with("Genre"));
+            let shown = elements.iter().find_map(|e| {
+                let text = e.text.clone()?;
+                e.path.contains(&format!("{button}/")).then_some(text)
+            });
+            assert_eq!(shown, count.map(|n| n.to_string()), "{label}");
         }
         for parked in [false, true] {
             rt.update(move |s, _| {
@@ -337,7 +362,7 @@ fn the_filter_buttons_show_their_choices_and_fit_every_window() {
                     x + settings <= w - 31.0,
                     "{w}, {chosen}, back {parked}: {x}"
                 );
-                assert!(bar[2].1[2] >= 60.0 && bar[3].1[2] >= 60.0 && bar[4].1[2] >= 129.0);
+                assert!(bar[2].1[2] == 34.0 && bar[3].1[2] == 34.0 && bar[4].1[2] >= 129.0);
             }
         }
         rt.update(|s, _| s.nav.parked = Vec::new());
