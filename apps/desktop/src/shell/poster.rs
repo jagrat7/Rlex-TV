@@ -182,7 +182,7 @@ impl Card {
         }
         if let Some(label) = &self.availability {
             frame = frame.child(
-                el().absolute(8.0, h - 32.0)
+                el().absolute(8.0, if self.rating.is_some() { 36.0 } else { 8.0 })
                     .max_w(w - 16.0)
                     .px(7.0)
                     .py(4.0)
