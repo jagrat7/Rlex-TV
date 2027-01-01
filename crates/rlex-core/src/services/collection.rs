@@ -1,7 +1,7 @@
 use super::WatchService;
-use crate::library::{Library, LibraryTitle, LocalFile};
+use crate::library::{Catalog, Library, LibraryTitle, LocalFile};
 use crate::store::Store;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 mod matching;
@@ -9,6 +9,8 @@ mod matching;
 pub struct LibraryService {
     store: Store,
     library: Library,
+    // Metadata can arrive before a peer responds, and outlive its next refresh.
+    catalogs: HashMap<String, Catalog>,
     scanning: bool,
     decided: HashSet<PathBuf>,
     db_files_synced: bool,
@@ -21,6 +23,7 @@ impl LibraryService {
         Self {
             store: store.clone(),
             library,
+            catalogs: HashMap::new(),
             scanning: false,
             decided: HashSet::new(),
             db_files_synced: true,
@@ -97,8 +100,25 @@ impl LibraryService {
         self.db_files_synced = false;
     }
 
+    /// A resume from Home may be the first time we need this show's catalog.
+    pub fn needs_shared_alignment(&self, id: &str) -> bool {
+        !self.catalogs.contains_key(id)
+            && self.library.shared.iter().any(|f| {
+                f.matched.as_ref().is_some_and(|m| m.id == id)
+                    && f.place.episode.is_none()
+                    && f.parsed.episode.is_some()
+            })
+    }
+
     /// Replaces what one computer shares.
-    pub fn set_shared(&mut self, token: &str, files: Vec<LocalFile>) {
+    pub fn set_shared(&mut self, token: &str, mut files: Vec<LocalFile>) {
+        for file in &mut files {
+            if let Some(m) = &file.matched
+                && let Some(catalog) = self.catalogs.get(&m.id)
+            {
+                file.align_shared(catalog);
+            }
+        }
         let shared = &mut self.library.shared;
         shared.retain(|f| f.remote.as_ref().is_some_and(|r| r.token != token));
         shared.extend(files);
