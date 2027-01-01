@@ -7,6 +7,7 @@
 
 pub mod play;
 pub mod start;
+mod subtitles;
 mod view;
 
 pub use view::view;
@@ -44,7 +45,9 @@ pub struct Screen {
     by_hand: Vec<TrackKind>,
     controls: bool,
     menu: bool,
-    menu_at: Option<usize>,
+    menu_at: Option<Choice>,
+    /// `None` until the video's file is known, and in tests.
+    subtitles: Option<subtitles::Finder>,
     drag_seek: Option<f32>,
     drag_from: Option<f32>,
     drag_sent: Option<(f32, f64)>,
@@ -114,8 +117,50 @@ impl Screen {
         self.drag_seek.is_none() && self.landing.is_none()
     }
 
-    fn highlighted(&self) -> Option<(TrackKind, Option<i64>)> {
-        choices(&self.status.tracks).get(self.menu_at?).copied()
+    fn highlighted(&self) -> Option<Choice> {
+        self.menu_at.filter(|at| self.choices().contains(at))
+    }
+
+    /// Whether the track menu has anything in it.
+    fn has_choices(&self) -> bool {
+        let count = |kind| self.status.tracks.iter().filter(|t| t.kind == kind).count();
+        count(TrackKind::Audio) > 1 || self.lists_subtitles()
+    }
+
+    fn lists_subtitles(&self) -> bool {
+        self.status.tracks.iter().any(|t| t.kind == TrackKind::Sub)
+            || self
+                .subtitles
+                .as_ref()
+                .is_some_and(|finder| finder.has_any())
+    }
+
+    /// Everything the track menu lists, in its order.
+    fn choices(&self) -> Vec<Choice> {
+        let of_kind = |kind| {
+            let ids = self.status.tracks.iter().filter(move |t| t.kind == kind);
+            ids.map(move |t| Choice::Track(kind, Some(t.id)))
+        };
+        let mut all: Vec<_> = of_kind(TrackKind::Audio).collect();
+        if self.lists_subtitles() {
+            all.push(Choice::Track(TrackKind::Sub, None));
+            all.extend(of_kind(TrackKind::Sub));
+        }
+        if let Some(finder) = &self.subtitles {
+            let listed = finder.listed(true).chain(finder.listed(false));
+            all.extend(listed.map(Choice::Offer));
+        }
+        all
+    }
+
+    fn choice_name(&self, choice: Choice) -> String {
+        match (choice, &self.subtitles) {
+            (Choice::Track(kind, id), _) => choice_name(&self.status.tracks, kind, id),
+            (Choice::Offer(at), Some(finder)) => {
+                choice_name(finder.tracks(), TrackKind::Sub, Some(at as i64))
+            }
+            (Choice::Offer(_), None) => String::new(),
+        }
     }
 
     fn seek_fraction(&self) -> f32 {
@@ -162,6 +207,24 @@ impl Screen {
     }
 }
 
+/// A row of the track menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// One of the video's tracks, or `None` for subtitles off.
+    Track(TrackKind, Option<i64>),
+    /// Subtitles that aren't in the video yet, by their place in the finder's list.
+    Offer(usize),
+}
+
+impl Choice {
+    fn key(self) -> String {
+        match self {
+            Self::Track(kind, id) => format!("track-{kind:?}-{id:?}"),
+            Self::Offer(at) => format!("offer-{at}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
     Close,
@@ -174,7 +237,7 @@ pub enum Cmd {
     Mute,
     Menu,
     MenuMove(isize),
-    Select(TrackKind, Option<i64>),
+    Select(Choice),
     FullScreen,
     Moved,
 }
@@ -210,6 +273,7 @@ impl App {
             controls: true,
             menu: false,
             menu_at: None,
+            subtitles: None,
             drag_seek: None,
             drag_from: None,
             drag_sent: None,
@@ -239,6 +303,7 @@ impl App {
         if moved >= SAVE_EVERY_SECS {
             self.save_position();
         }
+        self.add_missing_subtitles();
         self.sync_player();
     }
 
@@ -334,20 +399,35 @@ impl App {
             }
             Cmd::Mute => player.set_muted(!screen.status.muted),
             Cmd::Menu => {
-                screen.menu = !screen.menu && has_choices(&screen.status.tracks);
+                screen.menu = !screen.menu && screen.has_choices();
                 screen.menu_at = None;
+                if screen.menu {
+                    self.look_online();
+                }
             }
             Cmd::MenuMove(by) => {
-                let count = choices(&screen.status.tracks).len() as isize;
-                let next = screen.menu_at.map_or(0, |at| at as isize + by);
-                screen.menu_at = Some(next.clamp(0, count - 1) as usize);
+                let choices = screen.choices();
+                let at = choices.iter().position(|c| Some(*c) == screen.menu_at);
+                let next = at.map_or(0, |at| at.saturating_add_signed(by));
+                screen.menu_at = choices.get(next).or(choices.last()).copied();
                 self.sync_player();
                 return self.reveal_choice(tx);
             }
-            Cmd::Select(kind, id) => {
+            Cmd::Select(Choice::Track(kind, id)) => {
                 player.select(kind, id);
                 screen.by_hand.push(kind);
                 self.history.choose(&screen.status.tracks, kind, id);
+                if let Some(finder) = screen.subtitles.as_mut().filter(|_| kind == TrackKind::Sub) {
+                    finder.leave_it();
+                }
+            }
+            Cmd::Select(Choice::Offer(at)) => {
+                if let Some(finder) = &screen.subtitles {
+                    screen.by_hand.push(TrackKind::Sub);
+                    let id = Some(at as i64);
+                    self.history.choose(finder.tracks(), TrackKind::Sub, id);
+                    self.take_offer(at, true);
+                }
             }
             Cmd::FullScreen => {
                 let full = !self.full.effective();
@@ -368,10 +448,9 @@ impl App {
         let Some(screen) = &self.player else {
             return;
         };
-        let Some((kind, id)) = screen.highlighted() else {
-            return;
-        };
-        tx.scroll_into_view(choice_key(kind, id));
+        if let Some(choice) = screen.highlighted() {
+            tx.scroll_into_view(choice.key());
+        }
     }
 
     /// Remembers how far the video got, once it's where the user means to be:
@@ -475,7 +554,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down | Key::Tab if screen.menu => Cmd::MenuMove(1),
         Key::Up if screen.menu => Cmd::MenuMove(-1),
         Key::Enter if screen.menu => match screen.highlighted() {
-            Some((kind, id)) => Cmd::Select(kind, id),
+            Some(choice) => Cmd::Select(choice),
             None => return true,
         },
         Key::Escape if s.full.effective() => Cmd::FullScreen,
@@ -496,28 +575,6 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     s.play_cmd(cmd, tx);
     true
-}
-
-fn has_choices(tracks: &[Track]) -> bool {
-    let count = |kind| tracks.iter().filter(|t| t.kind == kind).count();
-    count(TrackKind::Audio) > 1 || count(TrackKind::Sub) > 0
-}
-
-fn choices(tracks: &[Track]) -> Vec<(TrackKind, Option<i64>)> {
-    let of_kind = |kind| {
-        let ids = tracks.iter().filter(move |t| t.kind == kind);
-        ids.map(move |t| (kind, Some(t.id)))
-    };
-    let mut all: Vec<_> = of_kind(TrackKind::Audio).collect();
-    if of_kind(TrackKind::Sub).next().is_some() {
-        all.push((TrackKind::Sub, None));
-        all.extend(of_kind(TrackKind::Sub));
-    }
-    all
-}
-
-fn choice_key(kind: TrackKind, id: Option<i64>) -> String {
-    format!("track-{kind:?}-{id:?}")
 }
 
 fn choice_name(tracks: &[Track], kind: TrackKind, id: Option<i64>) -> String {

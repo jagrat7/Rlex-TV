@@ -367,13 +367,7 @@ impl App {
                 ""
             }
         );
-        self.settings.omdb_key = rune::TextEdit::new(
-            self.prefs
-                .settings()
-                .omdb_api_key
-                .clone()
-                .unwrap_or_default(),
-        );
+        self.settings.load_keys(&self.prefs);
         self.sync_home();
         if in_window {
             self.start_cache();

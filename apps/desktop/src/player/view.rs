@@ -11,12 +11,10 @@ use crate::app::icons;
 use crate::app::theme::{space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, spinner};
 use rlex_player::picture::picture;
-use rlex_player::{Status, Track, TrackKind};
+use rlex_player::{Status, TrackKind};
 
-use super::{
-    Cmd, LARGE_ICON_INSET, Quality, SKIP_SECS, Screen, choice_key, choice_name, choices,
-    has_choices,
-};
+use super::subtitles::Online;
+use super::{Choice, Cmd, LARGE_ICON_INSET, Quality, SKIP_SECS, Screen};
 
 pub fn view(p: &Screen, full: bool, cx: &mut Cx<App>) -> El {
     let root = el().key("player").w_full().h_full();
@@ -57,7 +55,7 @@ pub fn view(p: &Screen, full: bool, cx: &mut Cx<App>) -> El {
         root = root.child(top(p)).child(bottom(p, full));
     }
     if p.controls && p.menu {
-        root = root.child(menu(&p.status.tracks, p.highlighted()));
+        root = root.child(menu(p));
     }
     root
 }
@@ -176,7 +174,7 @@ fn bottom(p: &Screen, full: bool) -> El {
     if let Some(quality) = &p.quality {
         buttons = buttons.child(video_pill(quality));
     }
-    if has_choices(&st.tracks) {
+    if p.has_choices() {
         buttons = buttons.child(control(
             &icons::CAPTIONS,
             "Audio and subtitles (C)",
@@ -279,25 +277,16 @@ fn control(glyph: &'static Icon, help: &str, cmd: Cmd) -> El {
         .focusable(false)
 }
 
-fn menu(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>) -> El {
+fn menu(p: &Screen) -> El {
     const MAX_H: f32 = 360.0;
     const PADDING: f32 = 14.0;
-    let list = |title: &'static str, kind: TrackKind| {
-        let mut of_kind = tracks.iter().filter(|t| t.kind == kind);
-        let on = of_kind.find(|t| t.selected).map(|t| t.id);
-        let ids = choices(tracks).into_iter().filter(|(k, _)| *k == kind);
-        let rows = ids.map(|(_, id)| {
-            choice(
-                choice_name(tracks, kind, id),
-                id == on,
-                highlighted == Some((kind, id)),
-                kind,
-                id,
-            )
-        });
+    const HEADING_H: f32 = 30.0;
+    let highlighted = p.highlighted();
+    let choices = p.choices();
+    let list = |title: &'static str, w: f32, rows: Vec<El>| {
         col()
             .key(title)
-            .w(220.0)
+            .w(w)
             .min_h(0.0)
             .max_h(MAX_H - 2.0 * PADDING)
             .gap(8.0)
@@ -305,6 +294,40 @@ fn menu(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>) -> El {
             .child(rune_kit::popover::fit_scroll(
                 col().w_full().gap(2.0).children(rows),
             ))
+    };
+    let row_of = |choice: Choice| {
+        let (selected, fetching) = match choice {
+            Choice::Track(kind, id) => {
+                let mut of_kind = p.status.tracks.iter().filter(|t| t.kind == kind);
+                (of_kind.find(|t| t.selected).map(|t| t.id) == id, false)
+            }
+            Choice::Offer(at) => {
+                let fetching = p.subtitles.as_ref().and_then(|finder| finder.fetching);
+                (false, fetching == Some(at))
+            }
+        };
+        let mark = if fetching {
+            spinner(16.0, t().text)
+        } else {
+            icon(&icons::CHECK, 16.0).color(if selected {
+                t().accent_hover
+            } else {
+                Color::TRANSPARENT
+            })
+        };
+        choice_row(
+            p.choice_name(choice),
+            selected,
+            highlighted == Some(choice),
+            mark,
+            choice,
+        )
+    };
+    let tracks = |wanted: TrackKind| {
+        let of_kind = choices
+            .iter()
+            .filter(move |c| matches!(c, Choice::Track(kind, _) if *kind == wanted));
+        of_kind.copied().map(row_of).collect::<Vec<_>>()
     };
     let mut panel = row()
         .key("tracks")
@@ -318,33 +341,77 @@ fn menu(tracks: &[Track], highlighted: Option<(TrackKind, Option<i64>)>) -> El {
         .role("menu")
         .label("Audio and subtitles")
         .transition(Transition::opacity());
-    for (title, kind) in [("Audio", TrackKind::Audio), ("Subtitles", TrackKind::Sub)] {
-        if tracks.iter().any(|t| t.kind == kind) {
-            panel = panel.child(list(title, kind));
+    let audio = tracks(TrackKind::Audio);
+    if !audio.is_empty() {
+        panel = panel.child(list("Audio", 220.0, audio));
+    }
+    let mut subtitles = tracks(TrackKind::Sub);
+    let mut w = 220.0;
+    if let Some(finder) = &p.subtitles {
+        let group = |title: &'static str| {
+            row()
+                .key(title)
+                .h(HEADING_H)
+                .px(10.0)
+                .center_y()
+                .child(text(title).font(ty::TINY).color(t().muted))
+        };
+        let packed: Vec<_> = finder.listed(true).map(Choice::Offer).map(row_of).collect();
+        let online: Vec<_> = finder
+            .listed(false)
+            .map(Choice::Offer)
+            .map(row_of)
+            .collect();
+        // Room for the names of releases.
+        if !packed.is_empty() || !online.is_empty() {
+            w = 360.0;
+        }
+        if !packed.is_empty() {
+            subtitles.push(group("With this video"));
+            subtitles.extend(packed);
+        }
+        let note = match finder.online {
+            Online::Unasked | Online::Looking => Some("Looking for more…"),
+            Online::Failed => Some("Nobody answered. Open this menu again to retry."),
+            Online::Found if online.is_empty() => Some("No others found."),
+            Online::Found | Online::Unavailable => None,
+        };
+        if finder.online != Online::Unavailable || !online.is_empty() {
+            subtitles.push(group("Online"));
+            subtitles.extend(online);
+        }
+        if let Some(note) = note {
+            let note = text(note).font(ty::SMALL).color(t().muted).wrap();
+            subtitles.push(
+                row()
+                    .key("online-note")
+                    .w_full()
+                    .px(10.0)
+                    .py(6.0)
+                    .child(note),
+            );
         }
     }
+    if !subtitles.is_empty() {
+        panel = panel.child(list("Subtitles", w, subtitles));
+    }
     // The keyboard stays with the window, so there's no focus to announce.
-    if let Some((kind, id)) = highlighted {
+    if let Some(choice) = highlighted {
         panel = panel.child(
             el().key("highlighted")
                 .absolute(0.0, 0.0)
                 .role("status")
                 .live_region(rune::LiveRegion::Polite)
-                .label(choice_name(tracks, kind, id)),
+                .label(p.choice_name(choice)),
         );
     }
     panel
 }
 
-fn choice(name: String, selected: bool, highlighted: bool, kind: TrackKind, id: Option<i64>) -> El {
+fn choice_row(name: String, selected: bool, highlighted: bool, mark: El, choice: Choice) -> El {
     let th = t();
-    let tick = icon(&icons::CHECK, 16.0).color(if selected {
-        th.accent_hover
-    } else {
-        Color::TRANSPARENT
-    });
     row()
-        .key(choice_key(kind, id))
+        .key(choice.key())
         .w_full()
         .h(34.0)
         .px(10.0)
@@ -361,12 +428,13 @@ fn choice(name: String, selected: bool, highlighted: bool, kind: TrackKind, id: 
         .role("menuitemradio")
         .label(name.clone())
         .checked(selected)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.play_cmd(Cmd::Select(kind, id), tx))
-        .child(tick)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.play_cmd(Cmd::Select(choice), tx))
+        .child(mark)
         .child(
-            text(name)
+            text(name.clone())
                 .font(ty::SMALL)
                 .color(if selected { th.text } else { th.muted })
-                .truncate(),
+                .truncate()
+                .help_when_truncated(name),
         )
 }
