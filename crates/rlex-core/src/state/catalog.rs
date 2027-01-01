@@ -454,7 +454,11 @@ impl CatalogService {
         } else {
             self.ratings.cache.insert(imdb_id, ratings);
         }
-        self.ratings.cache.save(&self.store);
+        if let Some(entry) = self.ratings.cache.get(imdb_id)
+            && let Err(err) = self.store.upsert_rating(imdb_id, entry)
+        {
+            log::error!("saving ratings: {err:#}");
+        }
     }
 
     /// Saves the user's own OMDb key (`None` or blank removes it, going back
@@ -470,11 +474,12 @@ impl CatalogService {
         self.ratings.key_error = None;
         self.ratings.in_flight.clear();
         self.ratings.cache.drop_incomplete();
-        self.ratings.cache.save(&self.store);
         // A new key can promote a Cinemeta fallback to OMDb on the next view.
         self.episode_ratings.cache.entries.clear();
-        self.episode_ratings.cache.save(&self.store);
         self.episode_ratings.in_flight.clear();
+        if let Err(err) = self.store.invalidate_ratings_for_key_change() {
+            log::error!("invalidating ratings caches: {err:#}");
+        }
         Ok(())
     }
 

@@ -3,18 +3,18 @@
 //! - `POST /ask?name=NAME&number=NUMBER` answers with a token once the user here allows it.
 //!   `NUMBER` shows on both screens, so they know who's asking.
 //! - `POST /pair?code=CODE&name=NAME` trades the code for a token. Each code works once.
-//! - `GET /library` is `library.json`.
-//! - `GET /file?path=PATH` is a video, or part of one: only those in `library.json`.
+//! - `GET /library` is the library file list as JSON (never manual match rules).
+//! - `GET /file?path=PATH` is a video, or part of one: only those listed in `rlex.db`.
 //!
 //! All but `/ask` and `/pair` need `Authorization: Bearer TOKEN`.
 //!
 //! It also answers [`WHO`], broadcast over UDP by computers looking for one that shares.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use axum::extract::{Query, Request, State};
@@ -29,7 +29,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use tower_http::services::ServeFile;
 
-use crate::library::Library;
+use crate::library::LocalFile;
 use crate::sharing::Device;
 
 /// A wrong code holds off the next try this long, for everyone: 40-bit codes
@@ -57,20 +57,31 @@ pub struct Server {
 
 struct Shared {
     name: String,
-    library: PathBuf,
-    listed: Mutex<Listed>,
+    db_path: PathBuf,
+    reader: Mutex<Option<DbReader>>,
     guests: Mutex<Guests>,
     asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
     tell: Box<dyn Fn(Event) + Send + Sync>,
 }
 
-/// The videos in `library.json`. A player asks for many parts of one, and
-/// reading the whole file for each would hold them all up.
-#[derive(Default)]
-struct Listed {
-    /// When the file they're from was written, and its length.
-    from: Option<(SystemTime, u64)>,
-    videos: HashSet<PathBuf>,
+struct DbReader {
+    identity: FileIdentity,
+    conn: rusqlite::Connection,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+}
+
+#[derive(Serialize)]
+struct SharedLibrary {
+    files: Vec<LocalFile>,
 }
 
 /// What the interface hears of, on another thread.
@@ -114,18 +125,18 @@ pub struct Paired {
 }
 
 impl Server {
-    /// `library` is the file to share.
+    /// `db_path` is the SQLite profile database (`rlex.db`) to share from.
     pub fn start(
         port: u16,
         name: String,
         devices: Vec<Device>,
-        library: PathBuf,
+        db_path: PathBuf,
         tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let shared = Arc::new(Shared {
             name,
-            library,
-            listed: Mutex::default(),
+            db_path,
+            reader: Mutex::default(),
             guests: Mutex::new(Guests {
                 devices,
                 code: new_code(),
@@ -294,7 +305,16 @@ async fn library_file(State(s): State<Arc<Shared>>, request: Request) -> Respons
     if !s.lets_in(request.headers()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    send(ServeFile::new(&s.library), request).await
+    let shared = s.clone();
+    match tokio::task::spawn_blocking(move || shared.shared_library_json()).await {
+        Ok(Some(body)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -345,26 +365,53 @@ impl Shared {
         Json(paired).into_response()
     }
 
-    /// Whether `library.json` has `video` in it, reading it again only once it
-    /// has changed.
-    async fn lists(&self, video: &Path) -> bool {
-        // Looked at first, so a change while it's read shows the next time.
-        let from = tokio::fs::metadata(&self.library)
-            .await
-            .and_then(|file| Ok((file.modified()?, file.len())))
-            .ok();
-        {
-            let listed = self.listed.lock().unwrap();
-            if from.is_some() && listed.from == from {
-                return listed.videos.contains(video);
+    /// Whether `rlex.db` lists `video`, queried directly via its primary-key
+    /// index on a read-only WAL connection.
+    async fn lists(self: &Arc<Self>, video: &Path) -> bool {
+        let shared = self.clone();
+        let path = video.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            shared
+                .with_reader(|conn| crate::store::library::db_lists_video(conn, &path))
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    fn shared_library_json(&self) -> Option<Vec<u8>> {
+        let files = self.with_reader(crate::store::library::read_library_files)?;
+        serde_json::to_vec(&SharedLibrary { files }).ok()
+    }
+
+    fn with_reader<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> anyhow::Result<T>,
+    ) -> Option<T> {
+        let Some(identity) = file_identity(&self.db_path) else {
+            *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return None;
+        };
+        let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|r| r.identity != identity) {
+            *guard = match crate::store::db::open_ro_live(&self.db_path) {
+                Ok(Some(conn)) => Some(DbReader { identity, conn }),
+                Ok(None) => None,
+                Err(err) => {
+                    log::warn!("sharing: can't open {}: {err:#}", self.db_path.display());
+                    None
+                }
+            };
+        }
+        let conn = &guard.as_ref()?.conn;
+        match f(conn) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                log::warn!("sharing: query failed: {err:#}");
+                *guard = None;
+                None
             }
         }
-        let library = tokio::fs::read(&self.library).await.unwrap_or_default();
-        let library: Library = serde_json::from_slice(&library).unwrap_or_default();
-        let videos: HashSet<PathBuf> = library.files.into_iter().map(|file| file.path).collect();
-        let listed = videos.contains(video);
-        *self.listed.lock().unwrap() = Listed { from, videos };
-        listed
     }
 
     fn lets_in(&self, headers: &HeaderMap) -> bool {
@@ -379,6 +426,24 @@ impl Shared {
 /// Takes as long however much of `a` is right.
 fn same(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some(FileIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(FileIdentity {
+            created: meta.created().ok(),
+        })
+    }
 }
 
 /// Eight characters that can't be mistaken for one another when read aloud or
@@ -454,309 +519,4 @@ pub fn rank(ip: Ipv4Addr) -> Option<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    use reqwest::RequestBuilder;
-
-    /// A shared folder with one listed video of 1,000 bytes, and a secret.
-    struct Shared {
-        dir: PathBuf,
-        port: u16,
-        server: Option<Server>,
-        told: mpsc::Receiver<Event>,
-    }
-
-    impl Shared {
-        fn start(devices: Vec<Device>) -> Self {
-            let dir = std::env::temp_dir().join(format!("rlex-server-{:x}", rand::random::<u64>()));
-            std::fs::create_dir(&dir).unwrap();
-            let video: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
-            std::fs::write(dir.join("a b&é.mkv"), video).unwrap();
-            std::fs::write(dir.join("secret.txt"), "secret").unwrap();
-            let file = serde_json::json!({
-                "path": dir.join("a b&é.mkv"), "size": 1000, "modified": 0,
-                "parsed": crate::library::parse_name("a b"),
-            });
-            let library = serde_json::json!({ "files": [file] });
-            std::fs::write(dir.join("library.json"), library.to_string()).unwrap();
-            let (tell, told) = mpsc::channel();
-            let server = Server::start(
-                0,
-                "Den".into(),
-                devices,
-                dir.join("library.json"),
-                move |event| drop(tell.send(event)),
-            )
-            .unwrap();
-            let port = server.port();
-            Self {
-                dir,
-                port,
-                server: Some(server),
-                told,
-            }
-        }
-
-        fn code(&self) -> String {
-            self.server.as_ref().unwrap().code()
-        }
-
-        fn url(&self, rest: &str) -> String {
-            format!("http://127.0.0.1:{}{rest}", self.port)
-        }
-
-        fn file(&self, name: &str) -> RequestBuilder {
-            let path = self.dir.join(name);
-            let path = urlencoding::encode(path.to_str().unwrap()).into_owned();
-            http().get(self.url(&format!("/file?path={path}")))
-        }
-
-        async fn pair(&self, code: &str) -> reqwest::Response {
-            let url = self.url(&format!("/pair?code={code}&name=Couch"));
-            http().post(url).send().await.unwrap()
-        }
-    }
-
-    impl Drop for Shared {
-        fn drop(&mut self) {
-            self.server.take();
-            std::fs::remove_dir_all(&self.dir).ok();
-        }
-    }
-
-    fn http() -> reqwest::Client {
-        reqwest::Client::builder().no_proxy().build().unwrap()
-    }
-
-    async fn status(request: RequestBuilder) -> u16 {
-        request.send().await.unwrap().status().as_u16()
-    }
-
-    fn on_tokio(test: impl Future<Output = ()>) {
-        Runtime::new().unwrap().block_on(test);
-    }
-
-    fn interface(name: &str, mac: &str, ip: [u8; 4]) -> NetworkInterface {
-        let mut interface =
-            NetworkInterface::new_afinet(name, ip.into(), None, None, 1, name == "lo");
-        interface.mac_addr = Some(mac.to_string()).filter(|mac| !mac.is_empty());
-        interface
-    }
-
-    #[test]
-    fn the_home_network_comes_before_vpns_and_virtual_machines() {
-        let interfaces = [
-            interface("lo", "00:00:00:00:00:00", [127, 0, 0, 1]),
-            interface("NordLynx", "", [10, 5, 0, 2]),
-            interface("Tailscale", "", [100, 99, 240, 110]),
-            interface("vEthernet (WSL)", "00:15:5D:1A:2B:3C", [172, 28, 0, 1]),
-            interface("Ethernet 2", "0A:00:27:00:00:0E", [192, 168, 56, 1]),
-            interface("Wi-Fi", "9C:B6:D0:11:22:33", [192, 168, 0, 5]),
-            interface("Ethernet", "D8:9E:F3:44:55:66", [10, 0, 0, 7]),
-        ];
-        let first = |used: [u8; 4]| {
-            let addresses = likeliest_first(&interfaces, Some(used.into()));
-            assert_eq!(
-                addresses.len(),
-                6,
-                "all but this computer's own: {addresses:?}"
-            );
-            addresses[0].clone()
-        };
-        assert_eq!(first([10, 5, 0, 2]), "192.168.0.5", "with the VPN on");
-        assert_eq!(first([192, 168, 0, 5]), "192.168.0.5", "over Wi-Fi");
-        assert_eq!(first([10, 0, 0, 7]), "10.0.0.7", "over a cable");
-        assert_eq!(
-            likeliest_first(&interfaces[1..2], None),
-            ["10.5.0.2"],
-            "when there's nothing else"
-        );
-    }
-
-    #[test]
-    fn a_code_lets_one_computer_in() {
-        let s = Shared::start(Vec::new());
-        on_tokio(async {
-            let code = s.code();
-            let paired: Paired = s.pair(&code).await.json().await.unwrap();
-            assert_eq!(paired.name, "Den");
-            let Event::LetIn(told) = s.told.recv().unwrap() else {
-                panic!("it was let in");
-            };
-            assert_eq!(
-                (told.name, told.token),
-                ("Couch".into(), paired.token.clone())
-            );
-            assert_eq!(
-                status(s.file("a b&é.mkv").bearer_auth(&paired.token)).await,
-                200
-            );
-
-            assert_eq!(s.pair(&code).await.status(), 403, "a used code");
-            assert_eq!(
-                s.pair(&s.code()).await.status(),
-                429,
-                "too soon after a wrong one"
-            );
-            assert!(s.told.try_recv().is_err());
-        });
-    }
-
-    #[test]
-    fn a_computer_that_asks_gets_in_only_when_allowed() {
-        let s = Shared::start(Vec::new());
-        let asked = || match s.told.recv_timeout(Duration::from_secs(5)) {
-            Ok(Event::Asked(ask)) => ask,
-            _ => panic!("the user hears who asks"),
-        };
-        let over = |id| {
-            let event = s.told.recv_timeout(Duration::from_secs(5));
-            assert!(matches!(event, Ok(Event::AskOver(over)) if over == id));
-        };
-        let ask = || {
-            let url = s.url("/ask?name=Couch&number=4821");
-            tokio::spawn(http().post(url).send())
-        };
-        let runtime = Runtime::new().unwrap();
-        let _on_tokio = runtime.enter();
-
-        let refused = ask();
-        let first = asked();
-        assert_eq!((first.name.as_str(), first.number), ("Couch", 4821));
-        s.server.as_ref().unwrap().answer(first.id, false);
-        assert_eq!(runtime.block_on(refused).unwrap().unwrap().status(), 403);
-        over(first.id);
-
-        let gave_up = ask();
-        let second = asked();
-        gave_up.abort();
-        over(second.id);
-
-        let allowed = ask();
-        let third = asked();
-        s.server.as_ref().unwrap().answer(third.id, true);
-        runtime.block_on(async {
-            let paired: Paired = allowed.await.unwrap().unwrap().json().await.unwrap();
-            let file = s.file("a b&é.mkv").bearer_auth(paired.token);
-            assert_eq!(status(file).await, 200);
-        });
-    }
-
-    #[test]
-    fn only_a_few_can_ask_at_once() {
-        let s = Shared::start(Vec::new());
-        let runtime = Runtime::new().unwrap();
-        let _on_tokio = runtime.enter();
-        let url = s.url("/ask?name=Couch&number=1");
-        let waiting: Vec<_> = (0..MOST_ASKS)
-            .map(|_| tokio::spawn(http().post(&url).send()))
-            .collect();
-        for _ in &waiting {
-            s.told.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        assert_eq!(runtime.block_on(status(http().post(&url))), 429);
-    }
-
-    #[test]
-    fn only_listed_videos_and_only_to_known_computers() {
-        let device = Device {
-            name: "Couch".into(),
-            token: "key".into(),
-        };
-        let s = Shared::start(vec![device]);
-        on_tokio(async {
-            for request in [http().get(s.url("/library")), s.file("a b&é.mkv")] {
-                let again = || request.try_clone().unwrap();
-                assert_eq!(status(again()).await, 401);
-                assert_eq!(status(again().bearer_auth("ke")).await, 401);
-                assert_eq!(status(again().bearer_auth("")).await, 401);
-                assert_eq!(status(again().bearer_auth("key")).await, 200);
-            }
-            for unlisted in ["secret.txt", "library.json", "../secret.txt", "gone.mkv"] {
-                assert_eq!(
-                    status(s.file(unlisted).bearer_auth("key")).await,
-                    404,
-                    "{unlisted}"
-                );
-            }
-        });
-    }
-
-    #[test]
-    fn a_changed_library_changes_what_is_shared() {
-        let device = Device {
-            name: "Couch".into(),
-            token: "key".into(),
-        };
-        let s = Shared::start(vec![device]);
-        std::fs::write(s.dir.join("new.mkv"), "new").unwrap();
-        let list = |name: &str| {
-            let file = serde_json::json!({
-                "path": s.dir.join(name), "size": 1, "modified": 0,
-                "parsed": crate::library::parse_name(name),
-            });
-            let library = serde_json::json!({ "files": [file] });
-            std::fs::write(s.dir.join("library.json"), library.to_string()).unwrap();
-        };
-        on_tokio(async {
-            let answers = async || {
-                let ask = |name| status(s.file(name).bearer_auth("key"));
-                (ask("a b&é.mkv").await, ask("new.mkv").await)
-            };
-            assert_eq!(answers().await, (200, 404));
-            assert_eq!(answers().await, (200, 404));
-            list("new.mkv");
-            assert_eq!(answers().await, (404, 200));
-            std::fs::remove_file(s.dir.join("library.json")).unwrap();
-            assert_eq!(answers().await, (404, 404));
-        });
-    }
-
-    #[test]
-    fn sends_the_part_asked_for() {
-        let device = Device {
-            name: "Couch".into(),
-            token: "key".into(),
-        };
-        let s = Shared::start(vec![device]);
-        let all = std::fs::read(s.dir.join("a b&é.mkv")).unwrap();
-        on_tokio(async {
-            let ask = |range: &str| {
-                let request = s.file("a b&é.mkv").bearer_auth("key");
-                request.header("Range", range).send()
-            };
-            for (range, part) in [
-                ("bytes=0-", &all[..]),
-                ("bytes=990-", &all[990..]),
-                ("bytes=10-19", &all[10..20]),
-                ("bytes=-5", &all[995..]),
-            ] {
-                let answer = ask(range).await.unwrap();
-                assert_eq!(answer.status(), 206, "{range}");
-                assert_eq!(answer.bytes().await.unwrap(), part, "{range}");
-            }
-            assert_eq!(ask("bytes=1000-").await.unwrap().status(), 416);
-        });
-    }
-
-    #[test]
-    fn stopping_ends_downloads_and_frees_the_port() {
-        let device = Device {
-            name: "Couch".into(),
-            token: "key".into(),
-        };
-        let mut s = Shared::start(vec![device]);
-        // More than the network holds on to, so the rest is still to come.
-        let big = std::fs::File::create(s.dir.join("a b&é.mkv")).unwrap();
-        big.set_len(1 << 30).unwrap();
-        let runtime = Runtime::new().unwrap();
-        let request = s.file("a b&é.mkv").bearer_auth("key").send();
-        let answer = runtime.block_on(request).unwrap();
-        assert_eq!(answer.status(), 200);
-        s.server.take();
-        std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, s.port)).unwrap();
-        assert!(runtime.block_on(answer.bytes()).is_err());
-    }
-}
+mod tests;

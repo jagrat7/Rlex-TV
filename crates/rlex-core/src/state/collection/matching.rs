@@ -1,16 +1,10 @@
 //! Manual library matches and watch progress migration.
 use std::collections::{BTreeMap, HashMap, HashSet};
-
 use std::path::{Path, PathBuf};
-
-use anyhow::bail;
 
 use super::{LibraryService, WatchService};
 use crate::addons::Meta;
-use crate::library::{
-    Catalog, Library, LocalFile, MATCHES_FILE, Match, MatchRule, Place, normalize, rule_for,
-};
-use crate::store;
+use crate::library::{Catalog, Library, LocalFile, Match, MatchRule, Place, normalize, rule_for};
 use crate::watch::PlayItem;
 
 impl LibraryService {
@@ -67,33 +61,40 @@ impl LibraryService {
     }
 
     /// Adds rules, in place of any they leave nothing to decide, and moves
-    /// watch history to the corrected video ids. Nothing changes unless the
-    /// rules are on disk first.
+    /// watch history to the corrected video ids. Rules, library files and watch
+    /// history commit together in one SQLite transaction; nothing changes on error.
     pub fn apply_match_rules(
         &mut self,
         history: &mut WatchService,
         new: Vec<MatchRule>,
     ) -> anyhow::Result<()> {
-        let mut rules = self.library.rules.clone();
-        rules.retain(|known| !new.iter().any(|rule| rule.replaces(known)));
-        rules.extend(new.iter().cloned());
-        save_match_rules(&self.store, &rules)?;
+        self.ensure_rules_loaded()?;
+        let mut next_rules = self.library.rules.clone();
+        next_rules.retain(|known| !new.iter().any(|rule| rule.replaces(known)));
+        next_rules.extend(new.iter().cloned());
         let before = self.progress_snapshot(|file| new.iter().any(|rule| rule.applies_to(file)));
-        self.library.rules = rules;
-        self.finish_match_change(history, before);
-        Ok(())
+        let (indices, mut files) = self.stage_files(&before);
+        crate::library::apply_rules(&mut files, &next_rules);
+        self.commit_staged_change(
+            history,
+            before,
+            indices.into_iter().zip(files).collect(),
+            Some(next_rules),
+            None,
+        )
     }
 
     /// Takes what an automatic lookup of `files` came to, in place of the
     /// user's own choice. Files it couldn't look up are left unmatched if the
-    /// user had chosen for them, and as they were if not. Nothing changes unless
-    /// the choices are gone from the disk first.
+    /// user had chosen for them, and as they were if not. Rules, library files,
+    /// misses and watch history commit together in one SQLite transaction.
     pub fn use_automatic_match(
         &mut self,
         history: &mut WatchService,
         files: &HashSet<PathBuf>,
         found: &Library,
     ) -> anyhow::Result<()> {
+        self.ensure_rules_loaded()?;
         let mine = |file: &LocalFile| files.contains(&file.path);
         let known = &self.library.rules;
         let covers = |rule: &&MatchRule| {
@@ -101,14 +102,14 @@ impl LibraryService {
             of_mine.any(|file| rule.applies_to(file))
         };
         let removed: Vec<MatchRule> = known.iter().filter(covers).cloned().collect();
-        let mut rules: Vec<MatchRule> = known
+        let mut next_rules: Vec<MatchRule> = known
             .iter()
             .filter(|rule| !removed.contains(rule))
             .cloned()
             .collect();
         // What they say about files that aren't meant to change still holds.
         let others = self.library.files.iter().filter(|file| !mine(file));
-        rules.extend(others.filter_map(|file| {
+        next_rules.extend(others.filter_map(|file| {
             let decided = rule_for(file, known).filter(|rule| removed.contains(rule))?;
             Some(MatchRule {
                 folder: file.path.clone(),
@@ -116,21 +117,32 @@ impl LibraryService {
                 ..decided.clone()
             })
         }));
-        if !removed.is_empty() {
-            save_match_rules(&self.store, &rules)?;
-        }
-        let before = self.progress_snapshot(mine);
-        self.library.rules = rules;
-        self.library.forget_misses(mine);
-        for file in self.library.files.iter_mut().filter(|file| mine(file)) {
+        let found_paths: HashSet<&Path> = found.files.iter().map(|f| f.path.as_path()).collect();
+        let before =
+            self.progress_snapshot(|file| mine(file) || found_paths.contains(file.path.as_path()));
+        let (indices, staged_files) = self.stage_files(&before);
+        let mut staged = Library {
+            files: staged_files,
+            misses: self.library.misses.clone(),
+            ..Default::default()
+        };
+        staged.forget_misses(mine);
+        for file in staged.files.iter_mut().filter(|file| mine(file)) {
             if file.place.by_hand || removed.iter().any(|rule| rule.applies_to(file)) {
                 file.matched = None;
                 file.place = Place::default();
             }
         }
-        self.library.take_matches(found);
-        self.finish_match_change(history, before);
-        Ok(())
+        staged.take_matches(found);
+        crate::library::apply_rules(&mut staged.files, &next_rules);
+        let next_rules = (!removed.is_empty()).then_some(next_rules);
+        self.commit_staged_change(
+            history,
+            before,
+            indices.into_iter().zip(staged.files).collect(),
+            next_rules,
+            Some(staged.misses),
+        )
     }
 
     /// The rules that cover any of these files.
@@ -154,10 +166,22 @@ impl LibraryService {
             return;
         }
         let catalog = Catalog::new(meta);
-        let files = self.library.files.iter_mut().filter(|file| of_show(file));
-        let changed = files.fold(false, |changed, file| file.line_up(&catalog) | changed);
-        if changed {
-            self.finish_match_change(history, before);
+        let (indices, mut files) = self.stage_files(&before);
+        let changed = files
+            .iter_mut()
+            .fold(false, |changed, file| file.line_up(&catalog) | changed);
+        if !changed {
+            return;
+        }
+        crate::library::apply_rules(&mut files, &self.library.rules);
+        if let Err(err) = self.commit_staged_change(
+            history,
+            before,
+            indices.into_iter().zip(files).collect(),
+            None,
+            None,
+        ) {
+            log::error!("saving episode alignment: {err:#}");
         }
     }
 
@@ -173,43 +197,89 @@ impl LibraryService {
             .collect()
     }
 
-    fn finish_match_change(&mut self, history: &mut WatchService, before: HashMap<usize, String>) {
-        crate::library::apply_rules(&mut self.library.files, &self.library.rules);
-        if self.scanning {
-            let files = &self.library.files;
-            self.decided
-                .extend(before.keys().map(|&index| files[index].path.clone()));
-        }
+    fn stage_files(&self, before: &HashMap<usize, String>) -> (Vec<usize>, Vec<LocalFile>) {
+        let mut indices: Vec<usize> = before.keys().copied().collect();
+        indices.sort_unstable();
+        let files = indices
+            .iter()
+            .map(|&index| self.library.files[index].clone())
+            .collect();
+        (indices, files)
+    }
+
+    fn commit_staged_change(
+        &mut self,
+        history: &mut WatchService,
+        before: HashMap<usize, String>,
+        staged: Vec<(usize, LocalFile)>,
+        next_rules: Option<Vec<MatchRule>>,
+        next_misses: Option<HashSet<String>>,
+    ) -> anyhow::Result<()> {
+        let staged_by_idx: HashMap<usize, &LocalFile> =
+            staged.iter().map(|(index, file)| (*index, file)).collect();
         let still_used: HashSet<String> = self
             .library
             .files
             .iter()
-            .chain(&self.library.shared)
-            .map(LocalFile::video_id)
+            .enumerate()
+            .map(|(index, file)| {
+                staged_by_idx
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(file)
+                    .video_id()
+            })
+            .chain(self.library.shared.iter().map(LocalFile::video_id))
             .collect();
-        let moves = before
-            .into_iter()
-            .filter_map(|(index, old)| {
-                let file = self.library.files.get(index)?;
+        let moves = staged
+            .iter()
+            .filter_map(|(index, file)| {
+                let old = before.get(index)?;
                 let item = play_item(file);
-                (item.video_id != old).then_some((old, item))
+                (item.video_id != *old).then_some((old.clone(), item))
             })
             .collect::<Vec<_>>();
-        if history.watch.move_progress(moves, &still_used) {
-            history.save_watch();
+        let watch_delta = history.watch.plan_move_progress(moves, &still_used);
+        let combined_watch = history.combine_pending_delta(&watch_delta);
+        self.store.commit_match_change(
+            next_rules.as_deref(),
+            &staged,
+            &self.library.files,
+            !self.db_files_synced,
+            next_misses.as_ref(),
+            &combined_watch,
+        )?;
+        self.db_files_synced = true;
+        if let Some(rules) = next_rules {
+            self.library.rules = rules;
         }
-        self.save_library();
+        if let Some(misses) = next_misses {
+            self.library.misses = misses;
+        }
+        for (index, file) in staged {
+            if self.scanning {
+                self.decided.insert(file.path.clone());
+            }
+            self.library.files[index] = file;
+        }
+        history.watch.apply_delta(watch_delta);
+        history.clear_pending_delta();
+        Ok(())
     }
-}
 
-fn save_match_rules(store: &store::Store, rules: &[MatchRule]) -> anyhow::Result<()> {
-    if let Some(rule) = rules.iter().find(|rule| rule.folder.to_str().is_none()) {
-        bail!(
-            "“{}” has characters that can't be saved. Rename it, then try again.",
-            rule.folder.display()
-        );
+    fn ensure_rules_loaded(&mut self) -> anyhow::Result<()> {
+        if self.rules_loaded {
+            return Ok(());
+        }
+        let mut existing = self.store.load_match_rules()?;
+        for rule in &self.library.rules {
+            existing.retain(|known| !rule.replaces(known));
+            existing.push(rule.clone());
+        }
+        self.library.rules = existing;
+        self.rules_loaded = true;
+        Ok(())
     }
-    store.save(MATCHES_FILE, &rules)
 }
 
 /// The folder all of `files` are in, above any that only name a season.

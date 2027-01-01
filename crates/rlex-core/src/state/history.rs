@@ -1,20 +1,21 @@
 use crate::store::Store;
 use crate::tracks::{Track, TrackChoices, TrackKind};
-use crate::watch::PlayItem;
-use crate::watch::WatchState;
+use crate::watch::{PlayItem, WatchDelta, WatchState};
 
 pub struct WatchService {
     store: Store,
     pub(super) watch: WatchState,
     tracks: TrackChoices,
+    pending_watch_delta: WatchDelta,
 }
 
 impl WatchService {
     pub fn load(store: &Store) -> Self {
         Self {
             store: store.clone(),
-            watch: store.load(WatchState::FILE),
-            tracks: store.load(TrackChoices::FILE),
+            watch: store.load_watch(),
+            tracks: store.load_tracks(),
+            pending_watch_delta: WatchDelta::default(),
         }
     }
 
@@ -28,23 +29,74 @@ impl WatchService {
 
     pub fn started(&mut self, item: &PlayItem) {
         self.watch.started(item);
-        self.save_watch();
+        self.save_watch_entry(&item.video_id);
     }
 
     pub fn record(&mut self, item: &PlayItem, position: f64, duration: f64) {
         self.watch.record(item, position, duration);
-        self.save_watch();
+        self.save_watch_entry(&item.video_id);
     }
 
-    pub(super) fn save_watch(&self) {
-        if let Err(err) = self.store.save(WatchState::FILE, &self.watch) {
-            log::error!("saving watch history: {err:#}");
+    fn save_watch_entry(&mut self, video_id: &str) {
+        let Some(entry) = self.watch.get(video_id).cloned() else {
+            return;
+        };
+        if self.pending_watch_delta.is_empty() {
+            if let Err(err) = self.store.upsert_watch_entry(&entry) {
+                log::error!("saving watch history: {err:#}");
+                self.pending_watch_delta.merge(WatchDelta {
+                    upserted: vec![entry],
+                    deleted: Vec::new(),
+                });
+            }
+            return;
+        }
+        let mut combined = self.pending_watch_delta.clone();
+        combined.merge(WatchDelta {
+            upserted: vec![entry],
+            deleted: Vec::new(),
+        });
+        match self.store.apply_watch_delta(&combined) {
+            Ok(()) => self.pending_watch_delta = WatchDelta::default(),
+            Err(err) => {
+                log::error!("saving watch history: {err:#}");
+                self.pending_watch_delta = combined;
+            }
+        }
+    }
+
+    pub(super) fn combine_pending_delta(&self, next: &WatchDelta) -> WatchDelta {
+        let mut combined = self.pending_watch_delta.clone();
+        combined.merge(next.clone());
+        combined
+    }
+
+    pub(super) fn clear_pending_delta(&mut self) {
+        self.pending_watch_delta = WatchDelta::default();
+    }
+
+    pub(super) fn defer_delta(&mut self, delta: WatchDelta) {
+        self.pending_watch_delta.merge(delta);
+    }
+
+    pub(super) fn apply_and_persist_delta(&mut self, delta: WatchDelta) {
+        let combined = self.combine_pending_delta(&delta);
+        self.watch.apply_delta(delta);
+        if combined.is_empty() {
+            return;
+        }
+        match self.store.apply_watch_delta(&combined) {
+            Ok(()) => self.clear_pending_delta(),
+            Err(err) => {
+                log::error!("saving watch history: {err:#}");
+                self.pending_watch_delta = combined;
+            }
         }
     }
 
     pub fn choose(&mut self, tracks: &[Track], kind: TrackKind, id: Option<i64>) {
         self.tracks.choose(tracks, kind, id);
-        if let Err(err) = self.store.save(TrackChoices::FILE, &self.tracks) {
+        if let Err(err) = self.store.upsert_track_choice(kind, &self.tracks) {
             log::error!("saving the chosen audio and subtitles: {err:#}");
         }
     }
