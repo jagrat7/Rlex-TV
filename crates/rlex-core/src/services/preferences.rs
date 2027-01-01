@@ -1,7 +1,9 @@
 use crate::addons::Addon;
+use crate::playback::{MinResolution, PictureQuality};
 use crate::sharing::Computer;
 use crate::store::{Settings, Store};
 use crate::subtitles::online::Keys;
+use crate::tracks::language_word;
 use anyhow::anyhow;
 use std::path::PathBuf;
 
@@ -53,6 +55,26 @@ impl PreferencesService {
             s.quick_play_movies = movies;
             s.quick_play_shows = shows;
         })
+    }
+
+    pub fn set_min_resolution(&mut self, min_resolution: MinResolution) -> anyhow::Result<()> {
+        self.update(|s| s.min_resolution = min_resolution)
+    }
+
+    pub fn set_picture_quality(&mut self, picture_quality: PictureQuality) -> anyhow::Result<()> {
+        self.update(|s| s.picture_quality = picture_quality)
+    }
+
+    pub fn set_default_language(&mut self, language: Option<&str>) -> anyhow::Result<()> {
+        let language = language
+            .map(str::trim)
+            .filter(|lang| !lang.is_empty())
+            .map(|lang| {
+                language_word(lang)
+                    .map(|(code, _)| code.to_string())
+                    .unwrap_or_else(|| lang.to_lowercase())
+            });
+        self.update(|s| s.default_language = language)
     }
 
     pub fn set_online_subtitles(&mut self, on: bool) -> anyhow::Result<()> {
@@ -190,5 +212,36 @@ mod tests {
         assert!(!path.exists());
         live.set_quick_play(true, false).unwrap();
         assert!(PreferencesService::load(&store).settings.quick_play_movies);
+    }
+
+    #[test]
+    fn playback_preferences_persist_and_old_settings_files_load_defaults() {
+        let store = Store::temporary();
+        std::fs::write(
+            store.root().join(SETTINGS_FILE),
+            br#"{"quick_play_movies": true}"#,
+        )
+        .unwrap();
+
+        let mut prefs = PreferencesService::load(&store);
+        assert!(prefs.settings().quick_play_movies);
+        assert_eq!(prefs.settings().min_resolution, MinResolution::Any);
+        assert_eq!(prefs.settings().picture_quality, PictureQuality::Any);
+        assert_eq!(prefs.settings().default_language, None);
+
+        prefs.set_min_resolution(MinResolution::P1080).unwrap();
+        prefs.set_picture_quality(PictureQuality::High).unwrap();
+        prefs.set_default_language(Some("fra")).unwrap();
+
+        let reloaded = PreferencesService::load(&store);
+        assert_eq!(reloaded.settings().min_resolution, MinResolution::P1080);
+        assert_eq!(reloaded.settings().picture_quality, PictureQuality::High);
+        assert_eq!(reloaded.settings().default_language.as_deref(), Some("fr"));
+
+        prefs.set_default_language(Some("   ")).unwrap();
+        assert_eq!(
+            PreferencesService::load(&store).settings().default_language,
+            None
+        );
     }
 }

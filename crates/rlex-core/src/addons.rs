@@ -217,6 +217,34 @@ impl Meta {
         episodes.sort_by_key(|v| v.episode_number());
         episodes
     }
+
+    pub fn runtime_minutes(&self) -> Option<u32> {
+        self.runtime.as_deref().and_then(runtime_minutes)
+    }
+
+    pub fn runtime_secs(&self) -> Option<u32> {
+        self.runtime_minutes()?.checked_mul(60)
+    }
+}
+
+/// Minutes in a runtime such as `142 min`, `2h 22min` or `1 hr 56 min`.
+pub fn runtime_minutes(runtime: &str) -> Option<u32> {
+    let mut total = 0;
+    let mut chars = runtime.chars().peekable();
+    while let Some(c) = chars.next() {
+        let Some(digit) = c.to_digit(10) else {
+            continue;
+        };
+        let mut n = digit;
+        while let Some(d) = chars.peek().and_then(|c| c.to_digit(10)) {
+            n = n.checked_mul(10)?.checked_add(d)?;
+            chars.next();
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let hours = chars.peek().is_some_and(|c| c.eq_ignore_ascii_case(&'h'));
+        total += if hours { n.checked_mul(60)? } else { n };
+    }
+    (total > 0).then_some(total)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,6 +342,8 @@ pub struct BehaviorHints {
     pub filename: Option<String>,
     #[serde(default, deserialize_with = "lenient_string")]
     pub binge_group: Option<String>,
+    #[serde(default, deserialize_with = "lenient_u64")]
+    pub video_size: Option<u64>,
 }
 
 impl Stream {
@@ -353,18 +383,25 @@ impl Stream {
             .join("\n")
     }
 
+    pub fn parsed_quality(&self) -> crate::library::Quality {
+        let from_text = crate::library::parse_quality(&self.text());
+        match self.behavior_hints.filename.as_deref() {
+            Some(name) => crate::library::parse_quality(name).or(from_text),
+            None => from_text,
+        }
+    }
+
     pub fn quality(&self) -> Option<&'static str> {
-        let text = self.text().to_lowercase();
-        [
-            ("2160p", "4K"),
-            ("4k", "4K"),
-            ("1080p", "1080p"),
-            ("720p", "720p"),
-            ("480p", "480p"),
-        ]
-        .into_iter()
-        .find(|(needle, _)| text.contains(needle))
-        .map(|(_, label)| label)
+        match self.parsed_quality().resolution {
+            2160 => Some("4K"),
+            1440 => Some("1440p"),
+            1080 => Some("1080p"),
+            720 => Some("720p"),
+            576 => Some("576p"),
+            480 => Some("480p"),
+            360 => Some("360p"),
+            _ => None,
+        }
     }
 }
 
@@ -513,6 +550,14 @@ fn lenient_opt_strings<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Str
 fn lenient_u32<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
+}
+
+fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Number(n) => n.as_u64(),
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
     })

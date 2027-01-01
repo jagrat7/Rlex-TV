@@ -9,6 +9,7 @@ pub mod episode_ratings;
 pub mod library;
 pub mod media_verify;
 pub mod p2p;
+pub mod playback;
 pub mod ratings;
 pub mod runtime;
 pub mod server;

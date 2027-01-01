@@ -27,6 +27,7 @@ pub use matching::{match_files, triage};
 pub(crate) use numbering::Catalog;
 pub use numbering::Place;
 pub use parse::parse_name;
+pub use quality::parse_quality;
 pub(crate) use rules::rule_for;
 pub use rules::{MATCHES_FILE, MatchRule, apply_rules};
 pub use scan::scan;
@@ -140,7 +141,7 @@ impl Quality {
     }
 
     /// Fields this one lacks, taken from `other`.
-    fn or(self, other: Quality) -> Quality {
+    pub(crate) fn or(self, other: Quality) -> Quality {
         Quality {
             resolution: if self.resolution > 0 {
                 self.resolution
@@ -289,7 +290,7 @@ impl LocalFile {
 
     /// Orders copies of the same video: resolution, then source, then this
     /// computer's own, then size.
-    fn rank(&self) -> (u16, Option<Source>, bool, u64) {
+    pub(crate) fn rank(&self) -> (u16, Option<Source>, bool, u64) {
         (
             self.quality.resolution,
             self.quality.source,

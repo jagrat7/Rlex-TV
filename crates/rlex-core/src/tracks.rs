@@ -82,29 +82,111 @@ impl TrackChoices {
     /// What to switch `kind` to: a track, or `Some(None)` for off. `None` when
     /// nothing was chosen or no track matches, which leaves the video's default.
     pub fn pick(&self, tracks: &[Track], kind: TrackKind) -> Option<Option<i64>> {
-        let wanted = match (kind, &self.subtitles) {
-            (TrackKind::Audio, _) => self.audio.as_ref()?,
-            (TrackKind::Sub, Some(Subtitles::On(wanted))) => wanted,
-            (TrackKind::Sub, Some(Subtitles::Off)) => {
-                return tracks.iter().any(|t| t.kind == kind).then_some(None);
+        self.pick_with_default(tracks, kind, None)
+    }
+
+    /// Like [`Self::pick`], falling back to `default_language` when no
+    /// remembered choice matches.
+    pub fn pick_with_default(
+        &self,
+        tracks: &[Track],
+        kind: TrackKind,
+        default_language: Option<&str>,
+    ) -> Option<Option<i64>> {
+        let default_language = default_language.map(str::trim).filter(|l| !l.is_empty());
+        match kind {
+            TrackKind::Audio => {
+                if let Some(wanted) = &self.audio
+                    && let Some(id) = wanted.best(tracks, TrackKind::Audio)
+                {
+                    return Some(Some(id));
+                }
+                default_language
+                    .and_then(|lang| Wanted::in_language(lang).best(tracks, TrackKind::Audio))
+                    .map(Some)
             }
-            _ => return None,
+            TrackKind::Sub => match &self.subtitles {
+                Some(Subtitles::Off) => tracks.iter().any(|t| t.kind == kind).then_some(None),
+                Some(Subtitles::On(wanted)) => wanted.best(tracks, kind).map(Some),
+                None => {
+                    let lang = default_language?;
+                    let sub_on = tracks
+                        .iter()
+                        .any(|t| t.kind == TrackKind::Sub && t.selected);
+                    if sub_on || self.audio_is_foreign(tracks, lang) {
+                        Wanted::in_language(lang)
+                            .best(tracks, TrackKind::Sub)
+                            .map(Some)
+                    } else {
+                        None
+                    }
+                }
+            },
+            TrackKind::Other => None,
+        }
+    }
+
+    fn audio_is_foreign(&self, tracks: &[Track], default_language: &str) -> bool {
+        let picked_id = self
+            .pick_with_default(tracks, TrackKind::Audio, Some(default_language))
+            .flatten();
+        let audio = picked_id
+            .and_then(|id| {
+                tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Audio && t.id == id)
+            })
+            .or_else(|| {
+                tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Audio && t.selected)
+            })
+            .or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Audio));
+        let Some(audio) = audio else {
+            return false;
         };
-        wanted.best(tracks, kind).map(Some)
+        let Some(audio_lang) = Wanted::of(audio, 0).language() else {
+            return false;
+        };
+        audio_lang != language(default_language)
     }
 
     /// The subtitles to get from somewhere else, as the video's `tracks` don't
     /// have what the user wants: what was last chosen, or else, for a video with
     /// none at all, any in `default`. `None` when they're off.
     pub fn missing_subtitles(&self, tracks: &[Track], default: &str) -> Option<Wanted> {
+        self.missing_subtitles_with_default(tracks, None, default)
+    }
+
+    /// Like [`Self::missing_subtitles`], preferring the configured
+    /// `default_language` (including when foreign audio lacks matching
+    /// embedded subtitles) and falling back to `fallback` when unset.
+    pub fn missing_subtitles_with_default(
+        &self,
+        tracks: &[Track],
+        default_language: Option<&str>,
+        fallback: &str,
+    ) -> Option<Wanted> {
+        let default_language = default_language.map(str::trim).filter(|l| !l.is_empty());
         match &self.subtitles {
             Some(Subtitles::Off) => None,
             Some(Subtitles::On(wanted)) if wanted.language().is_some() => wanted
                 .best(tracks, TrackKind::Sub)
                 .is_none()
                 .then(|| wanted.clone()),
-            _ => (!tracks.iter().any(|t| t.kind == TrackKind::Sub))
-                .then(|| Wanted::in_language(default)),
+            _ => {
+                let has_any_sub = tracks.iter().any(|t| t.kind == TrackKind::Sub);
+                match default_language {
+                    Some(lang) => {
+                        let wanted = Wanted::in_language(lang);
+                        let needs = !has_any_sub
+                            || (self.audio_is_foreign(tracks, lang)
+                                && wanted.best(tracks, TrackKind::Sub).is_none());
+                        needs.then_some(wanted)
+                    }
+                    None => (!has_any_sub).then(|| Wanted::in_language(fallback)),
+                }
+            }
         }
     }
 
@@ -267,6 +349,16 @@ const LANGUAGES: [(&[&str], &str); 52] = [
     (&["ml", "mal"], "Malayalam"), (&["eu", "baq", "eus"], "Basque"), (&["gl", "glg"], "Galician"),
     (&["ka", "geo", "kat"], "Georgian"),
 ];
+
+/// Known languages as `(code, name)` sorted alphabetically by name.
+pub fn language_choices() -> Vec<(&'static str, &'static str)> {
+    let mut choices: Vec<_> = LANGUAGES
+        .iter()
+        .map(|(codes, name)| (codes[0], *name))
+        .collect();
+    choices.sort_unstable_by_key(|(_, name)| *name);
+    choices
+}
 
 /// The code and name of the language one word of a file's name stands for, as in
 /// `Film.en.srt` and `2_English.srt`.
