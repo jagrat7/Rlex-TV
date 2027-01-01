@@ -4427,6 +4427,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rlex-tear"
+version = "0.0.20"
+dependencies = [
+ "rlex",
+ "rlex-core",
+ "rune",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tear-host",
+ "tempfile",
+]
+
+[[package]]
 name = "rlimit"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5584,6 +5598,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?tag=v0.4.0#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
 name = "tear-pbt"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/tear?tag=v0.4.0#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
@@ -5610,6 +5635,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?tag=v0.4.0#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

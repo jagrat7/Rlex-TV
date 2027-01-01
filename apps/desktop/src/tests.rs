@@ -1,9 +1,9 @@
 //! The interface driven headlessly: real views, keys and presses, on an
 //! empty backend (nothing read from disk, nothing fetched).
 
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime};
 
-use crate::app::{Action, App, Bg, DetailTarget, Load, Page, on_key, play, poll, view};
+use crate::app::{Action, App, DetailTarget, Load, Page, headless_runtime, play};
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
 use rlex_core::store::Store;
@@ -14,13 +14,7 @@ pub(crate) fn runtime() -> Runtime<App> {
 }
 
 pub(crate) fn runtime_in(store: Store) -> Runtime<App> {
-    let mut app = App::with(store, Bg::detached());
-    app.home.seed = None;
-    let mut rt = Runtime::new(app, view, (1280.0, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(on_key);
-    rt.poll = Some(poll);
-    rt.frame(0.0);
-    rt
+    headless_runtime(store)
 }
 
 pub(crate) fn settle(rt: &mut Runtime<App>) {

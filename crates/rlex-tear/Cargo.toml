@@ -1,0 +1,24 @@
+[package]
+name = "rlex-tear"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "End-to-end Tear model test host for the real Rlex desktop app, services and SQLite profile"
+
+[[bin]]
+name = "rlex-tear"
+path = "src/main.rs"
+
+[dependencies]
+rlex-core.workspace = true
+rlex-desktop = { package = "rlex", path = "../../apps/desktop" }
+rune.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tear-host = { workspace = true }
+tempfile.workspace = true
+
+[lints]
+workspace = true

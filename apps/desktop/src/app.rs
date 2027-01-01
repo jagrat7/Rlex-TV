@@ -497,6 +497,18 @@ pub fn scroller(s: &App, page: Page, content: El) -> El {
     })
 }
 
+/// Builds a headless Rune runtime for `App` backed by `store` with detached
+/// background work, suitable for deterministic UI and model tests.
+pub fn headless_runtime(store: Store) -> rune::Runtime<App> {
+    let mut app = App::with(store, Bg::detached());
+    app.home.seed = None;
+    let mut rt = rune::Runtime::new(app, view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt
+}
+
 pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(screen) = &s.player {
         return el()

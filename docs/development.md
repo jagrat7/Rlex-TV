@@ -88,6 +88,7 @@ backdrop blur on the top bar.
 ```sh
 cargo test --workspace                 # unit and Tear property tests
 cargo test --workspace -- --ignored    # live checks: Cinemeta, a CC-licensed P2P stream, libmpv
+scripts/test-tear.sh                   # end-to-end Tear model test (Rune UI + services + SQLite)
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/guardrails.sh
 ```
@@ -98,6 +99,11 @@ Property tests use [tear](https://github.com/anomalyco/tear) (`tear-pbt`, skill 
 [`.agents/skills/tear/SKILL.md`](../.agents/skills/tear/SKILL.md)) and run inside `cargo test --workspace`.
 Set `PBT_PROFILE=nightly` for 1,000 cases per property, or `PBT_REPLAY=tpbt2_…` to replay a shrunk
 failure.
+
+End-to-end model tests live in `crates/rlex-tear` (`tear-host`) and drive the real headless desktop
+`App`, `rlex-core` services, and a throwaway SQLite WAL (`rlex.db`) profile through seeded action
+sequences. Run them with `scripts/test-tear.sh` (or pass flags such as `--runs 100` or
+`--replay tpbt1_… --twice`).
 
 The UI tests drive the real views headlessly through Rune's `Runtime`, on an empty backend.
 
