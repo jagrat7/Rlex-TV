@@ -12,7 +12,7 @@ use crate::library::{
     parse_name, triage,
 };
 use crate::ratings::{CachedRatings, Ratings, RatingsCache, TTL_SECS};
-use crate::state::{CatalogService, LibraryService, Preferences, WatchService};
+use crate::services::{CatalogService, LibraryService, PreferencesService, WatchService};
 use crate::store::db::{SCHEMA_VERSION, open_memory, open_ro_live};
 use crate::store::{Store, now};
 use crate::tracks::{Subtitles, Track, TrackChoices, TrackKind, Wanted};
@@ -260,7 +260,7 @@ fn migrates_v0017_json_fixtures_once_preserves_legacy_files_and_reloads() {
     )
     .unwrap();
 
-    let prefs = Preferences::load(&store);
+    let prefs = PreferencesService::load(&store);
     let mut watch = WatchService::load(&store);
     let library = LibraryService::load(&store);
     let catalog = CatalogService::load(&store);

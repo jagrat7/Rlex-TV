@@ -29,8 +29,8 @@ pub use rlex_core::addons::Meta;
 use crate::awake::Awake;
 use crate::instance::Instance;
 use rlex_core::library::LibraryTitle;
-use rlex_core::state::{
-    CatalogService, LibraryService, P2pService, Preferences, SharingService, WatchService,
+use rlex_core::services::{
+    CatalogService, LibraryService, P2pService, PreferencesService, SharingService, WatchService,
 };
 use rlex_core::store::Store;
 use rlex_core::watch::{PlayItem, WatchEntry};
@@ -272,7 +272,7 @@ impl<T> Load<T> {
 }
 
 pub struct App {
-    pub prefs: Preferences,
+    pub prefs: PreferencesService,
     pub collection: LibraryService,
     pub history: WatchService,
     pub catalog: CatalogService,
@@ -319,7 +319,7 @@ impl App {
 
     pub(crate) fn with(store: Store, bg: Bg) -> Self {
         Self {
-            prefs: Preferences::load(&store),
+            prefs: PreferencesService::load(&store),
             collection: LibraryService::load(&store),
             history: WatchService::load(&store),
             catalog: CatalogService::load(&store),

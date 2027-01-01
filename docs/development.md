@@ -47,7 +47,7 @@ keeping the screen on, the window's icon and the taskbar.
 | Path | Does |
 | --- | --- |
 | **`crates/rlex-core/src/`** | |
-| `state/` | App owns preferences, library, watch history, catalog, P2P and sharing services directly. Requests return owned futures for the host to schedule. |
+| `services/` | App owns preferences, library, watch history, catalog, P2P and sharing services directly. Requests return owned futures for the host to schedule. |
 | `addons.rs` | Stremio addon protocol client and types; Cinemeta |
 | `cast.rs` | A title's cast, characters and portraits, from TVmaze and Wikidata |
 | `ratings.rs`, `episode_ratings.rs` | A title's scores, and its episodes' |

@@ -8,7 +8,7 @@ use rune::{Env, Runtime};
 use crate::app::{App, Bg, DetailTarget, Page, play, settings::SettingsTab, view};
 use crate::tests::{press, settle};
 use rlex_core::library::LocalFile;
-use rlex_core::state::FoundStream;
+use rlex_core::services::FoundStream;
 use rlex_core::watch::PlayItem;
 
 /// A P2P engine that never answers, and results held until [`land`].

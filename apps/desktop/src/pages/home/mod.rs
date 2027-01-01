@@ -19,7 +19,7 @@ use crate::app::topbar::BAR_H;
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, muted, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, Page, icons, on, scroller};
 use rlex_core::addons::Meta;
-use rlex_core::state::CatalogRef;
+use rlex_core::services::CatalogRef;
 
 /// How many of the first row's titles take turns being featured.
 const FEATURED_POOL: usize = 8;

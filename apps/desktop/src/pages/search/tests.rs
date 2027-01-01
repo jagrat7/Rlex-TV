@@ -7,7 +7,7 @@ use super::FIELD;
 use crate::app::topbar::BAR_H;
 use crate::app::{App, Meta, Page};
 use crate::tests::{key, runtime, settle};
-use rlex_core::state::CatalogRow;
+use rlex_core::services::CatalogRow;
 
 const MARGIN: f32 = 32.0;
 

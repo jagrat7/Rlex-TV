@@ -21,7 +21,7 @@ use crate::app::widgets::{
 use crate::app::{Action, App, Load, icons};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::LocalFile;
-use rlex_core::state::{FoundStream, StreamResults};
+use rlex_core::services::{FoundStream, StreamResults};
 use rlex_core::watch::PlayItem;
 
 pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El {
