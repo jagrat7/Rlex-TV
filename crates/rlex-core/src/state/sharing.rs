@@ -1,6 +1,6 @@
 use crate::library::Library;
 use crate::server::{Event, Server};
-use crate::sharing::Sharing;
+use crate::sharing::{Device, Sharing};
 use crate::store::Store;
 use anyhow::anyhow;
 
@@ -13,7 +13,7 @@ pub struct Serving {
 
 pub struct SharingService {
     store: Store,
-    pub config: Sharing,
+    config: Sharing,
     serving: Option<Serving>,
 }
 
@@ -53,9 +53,56 @@ impl SharingService {
         self.serving.as_ref()
     }
 
-    pub fn save_sharing(&self) -> anyhow::Result<()> {
+    pub fn config(&self) -> &Sharing {
+        &self.config
+    }
+
+    pub fn set_enabled(&mut self, on: bool) -> anyhow::Result<()> {
+        let was = std::mem::replace(&mut self.config.on, on);
+        if let Err(err) = self.save_sharing() {
+            self.config.on = was;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn allow_device(&mut self, device: Device) -> anyhow::Result<()> {
+        self.config.devices.push(device);
+        self.save_sharing()
+    }
+
+    pub fn remove_device(&mut self, token: &str) -> anyhow::Result<()> {
+        self.config.devices.retain(|d| d.token != token);
+        self.save_sharing()
+    }
+
+    fn save_sharing(&self) -> anyhow::Result<()> {
         self.store
             .save(Sharing::FILE, &self.config)
             .map_err(|err| anyhow!("Couldn't save who may watch from here: {err:#}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_survive_reopen_without_starting_a_server() {
+        let store = Store::temporary();
+        let mut sharing = SharingService::load(&store);
+        sharing.set_enabled(true).unwrap();
+        sharing
+            .allow_device(Device {
+                name: "Study".into(),
+                token: "token".into(),
+            })
+            .unwrap();
+        let mut reopened = SharingService::load(&store);
+        assert!(reopened.config().on);
+        assert!(reopened.serving().is_none());
+        assert_eq!(reopened.config().devices[0].name, "Study");
+        reopened.remove_device("token").unwrap();
+        assert!(SharingService::load(&store).config().devices.is_empty());
     }
 }

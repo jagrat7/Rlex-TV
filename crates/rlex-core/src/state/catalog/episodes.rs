@@ -3,7 +3,7 @@
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
-use super::CatalogService;
+use super::{CatalogService, Preferences};
 use crate::addons::Meta;
 use crate::episode_ratings::EpisodeRatings;
 use crate::store;
@@ -26,7 +26,7 @@ impl CatalogService {
     /// already running.
     pub fn episode_ratings_request(
         &mut self,
-        key: Option<String>,
+        prefs: &Preferences,
         meta: &Meta,
     ) -> Option<EpisodeRatingsRequest> {
         if meta.kind != "series" || meta.videos.is_empty() {
@@ -38,7 +38,7 @@ impl CatalogService {
             return None;
         }
         // Never the built-in key: season endpoints are one request per season.
-
+        let key = prefs.own_omdb_key();
         let meta = meta.clone();
         Some(async move { crate::episode_ratings::fetch(&meta, key.as_deref()).await }.boxed())
     }
@@ -69,33 +69,38 @@ mod tests {
     fn requests_only_series_with_episodes_once() {
         let mut catalog = CatalogService::load(&store::Store::temporary());
 
+        let prefs = Preferences::load(&catalog.store);
         let movie: Meta = serde_json::from_value(serde_json::json!({
             "id": "tt1", "type": "movie", "name": "Movie"
         }))
         .unwrap();
-        assert!(catalog.episode_ratings_request(None, &movie).is_none());
+        assert!(catalog.episode_ratings_request(&prefs, &movie).is_none());
 
         let series: Meta = serde_json::from_value(serde_json::json!({
             "id": "tt2", "type": "series", "name": "Show",
             "videos": [{"id": "tt2:1:1", "season": 1, "episode": 1}]
         }))
         .unwrap();
-        assert!(catalog.episode_ratings_request(None, &series).is_some());
-        assert!(catalog.episode_ratings_request(None, &series).is_none());
+        assert!(catalog.episode_ratings_request(&prefs, &series).is_some());
+        assert!(catalog.episode_ratings_request(&prefs, &series).is_none());
         catalog.episode_ratings_fetched("tt2", Ok(None));
-        assert!(catalog.episode_ratings_request(None, &series).is_some());
+        assert!(catalog.episode_ratings_request(&prefs, &series).is_some());
     }
 
     #[test]
     fn fetched_scores_are_cached() {
-        let mut catalog = CatalogService::load(&store::Store::temporary());
+        let store = store::Store::temporary();
+        let mut catalog = CatalogService::load(&store);
         let ratings = EpisodeRatings {
             source: "TVmaze".into(),
             scores: [("tt2:1:1".to_string(), 8.5)].into_iter().collect(),
         };
         catalog.episode_ratings_fetched("tt2", Ok(Some(ratings)));
         assert_eq!(
-            catalog.episode_ratings("tt2").unwrap().scores["tt2:1:1"],
+            CatalogService::load(&store)
+                .episode_ratings("tt2")
+                .unwrap()
+                .scores["tt2:1:1"],
             8.5
         );
     }

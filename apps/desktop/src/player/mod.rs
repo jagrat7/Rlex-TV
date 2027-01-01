@@ -235,7 +235,7 @@ impl App {
             }
             return;
         }
-        screen.follow_choices(&self.history.tracks);
+        screen.follow_choices(self.history.tracks());
         if moved >= SAVE_EVERY_SECS {
             self.save_position();
         }

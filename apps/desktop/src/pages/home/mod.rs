@@ -238,7 +238,7 @@ pub fn meta_card(s: &App, i: usize, meta: &Meta, width: f32, scale: f32) -> El {
 }
 
 fn continue_watching(s: &App, scale: f32) -> Option<El> {
-    let entries = s.history.watch.continue_watching();
+    let entries = s.history.watch().continue_watching();
     if entries.is_empty() {
         return None;
     }
@@ -267,7 +267,7 @@ fn continue_watching(s: &App, scale: f32) -> Option<El> {
 }
 
 fn recently_added(s: &App, scale: f32) -> Option<El> {
-    let titles = s.collection.library.recently_added(20);
+    let titles = s.collection.library().recently_added(20);
     if titles.is_empty() {
         return None;
     }

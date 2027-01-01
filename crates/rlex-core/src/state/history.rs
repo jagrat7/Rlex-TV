@@ -5,8 +5,8 @@ use crate::watch::WatchState;
 
 pub struct WatchService {
     store: Store,
-    pub watch: WatchState,
-    pub tracks: TrackChoices,
+    pub(super) watch: WatchState,
+    tracks: TrackChoices,
 }
 
 impl WatchService {
@@ -16,6 +16,14 @@ impl WatchService {
             watch: store.load(WatchState::FILE),
             tracks: store.load(TrackChoices::FILE),
         }
+    }
+
+    pub fn watch(&self) -> &WatchState {
+        &self.watch
+    }
+
+    pub fn tracks(&self) -> &TrackChoices {
+        &self.tracks
     }
 
     pub fn started(&mut self, item: &PlayItem) {

@@ -234,13 +234,12 @@ fn continue_watching_uses_independent_movie_and_show_preferences() {
 
     let mut movie_rt = runtime();
     movie_rt.update(|s, _| {
-        s.history.watch.record(
+        s.history.record(
             &play::play_item(&target("movie", "movie"), None),
             10.0,
             100.0,
         );
-        s.prefs.settings.quick_play_movies = true;
-        s.prefs.settings.quick_play_shows = false;
+        s.prefs.set_quick_play(true, false).unwrap();
     });
     settle(&mut movie_rt);
     press(&mut movie_rt, "home-continue/scroll/#0/0/poster");
@@ -264,10 +263,8 @@ fn continue_watching_uses_independent_movie_and_show_preferences() {
             rating: None,
         };
         s.history
-            .watch
             .record(&play::play_item(&show, Some(&video)), 10.0, 100.0);
-        s.prefs.settings.quick_play_movies = true;
-        s.prefs.settings.quick_play_shows = false;
+        s.prefs.set_quick_play(true, false).unwrap();
     });
     settle(&mut show_rt);
     press(&mut show_rt, "home-continue/scroll/#0/0/poster");
@@ -307,7 +304,7 @@ fn async_show_metadata_reveals_resumed_episode_in_selected_season() {
         s.open_detail(target);
         let id = s.nav.details[0].id;
         let item = play::play_item(&s.nav.details[0].target, Some(&meta.videos[0]));
-        s.history.watch.record(&item, 10.0, 100.0);
+        s.history.record(&item, 10.0, 100.0);
         s.meta_loaded(id, meta, tx);
     });
     settle(&mut rt);
@@ -409,7 +406,7 @@ fn escape_leaves_the_player_where_it_started_and_keeps_your_place() {
     assert!(rt.state.player.is_none());
     assert_eq!(rt.state.nav.details.len(), 1);
     let id = local("One").id;
-    assert_eq!(rt.state.history.watch.resume_position(&id), Some(103.0));
+    assert_eq!(rt.state.history.watch().resume_position(&id), Some(103.0));
 }
 
 #[test]
@@ -422,7 +419,7 @@ fn the_position_is_saved_every_few_seconds() {
             player.set_status(|status| status.position = position);
             s.player_changed(tx);
         });
-        assert_eq!(rt.state.history.watch.resume_position(&id), saved);
+        assert_eq!(rt.state.history.watch().resume_position(&id), saved);
     }
 }
 
@@ -444,7 +441,7 @@ fn a_video_that_ends_closes_and_one_that_fails_says_why() {
         assert!(
             rt.state
                 .history
-                .watch
+                .watch()
                 .get(&local("One").id)
                 .unwrap()
                 .watched
@@ -523,12 +520,12 @@ fn a_refused_seek_keeps_the_place_you_were_at() {
     let mut rt = playing();
     let id = local("One").id;
     press(&mut rt, "seek");
-    assert_eq!(rt.state.history.watch.resume_position(&id), None);
+    assert_eq!(rt.state.history.watch().resume_position(&id), None);
     for _ in 0..90 {
         rt.frame(1.0 / 60.0);
     }
     key(&mut rt, Key::Escape);
-    let entry = rt.state.history.watch.get(&id);
+    let entry = rt.state.history.watch().get(&id);
     assert!(entry.is_none_or(|e| e.position <= 100.0 && !e.watched));
 }
 
@@ -544,7 +541,7 @@ fn rewinding_to_the_start_forgets_the_old_place() {
         });
     }
     key(&mut rt, Key::Escape);
-    assert_eq!(rt.state.history.watch.get(&id).unwrap().position, 0.0);
+    assert_eq!(rt.state.history.watch().get(&id).unwrap().position, 0.0);
 }
 
 #[test]
@@ -775,7 +772,7 @@ fn downloads_shortcut_reveals_settings_transfers() {
 #[test]
 fn the_test_backend_never_saves() {
     let store = Store::temporary().read_only();
-    let rt = runtime_in(store.clone());
-    rt.state.prefs.save_settings().unwrap();
+    let mut rt = runtime_in(store.clone());
+    rt.state.prefs.set_quick_play(true, true).unwrap();
     assert!(!store.root().join("settings.json").exists());
 }

@@ -92,6 +92,10 @@ impl Store {
         }
     }
 
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

@@ -204,9 +204,9 @@ fn pressing_what_is_starting_again_lets_it_go_on() {
 fn a_start_that_never_plays_leaves_the_history_alone() {
     let mut rt = stalled();
     rt.update(|s, _| {
-        s.history.watch.set_watched(&item("Seen"), true);
+        s.history.record(&item("Seen"), 100., 100.);
         s.play_file(gone("seen"), item("Seen"));
     });
     land(&mut rt, "it to fail", |rt| rt.state.starting.is_none());
-    assert!(rt.state.history.watch.get("Seen").unwrap().watched);
+    assert!(rt.state.history.watch().get("Seen").unwrap().watched);
 }

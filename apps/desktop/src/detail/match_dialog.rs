@@ -63,7 +63,7 @@ impl App {
     /// theirs to match.
     fn own_files(&self, meta_id: &str) -> Vec<&LocalFile> {
         self.collection
-            .library
+            .library()
             .files
             .iter()
             .filter(|f| f.remote.is_none() && f.meta_id() == meta_id)
@@ -206,7 +206,7 @@ impl App {
             _ => None,
         };
         let known = |f: &&LocalFile| files.contains(&f.path);
-        if !self.collection.library.files.iter().any(|f| known(&f)) {
+        if !self.collection.library().files.iter().any(|f| known(&f)) {
             self.close_match_dialog(id);
             return self.toast_error("Those files aren't in the library any more.");
         }
@@ -243,7 +243,7 @@ impl App {
         let trial = Library {
             files: self
                 .collection
-                .library
+                .library()
                 .files
                 .iter()
                 .filter(|f| files.contains(&f.path))
@@ -346,7 +346,7 @@ impl App {
 
     /// The title that some files are in now.
     fn target_of(&self, files: &HashSet<PathBuf>) -> Option<DetailTarget> {
-        let library = &self.collection.library;
+        let library = self.collection.library();
         let file = library.files.iter().find(|f| files.contains(&f.path))?;
         let title = library.title(&file.meta_id())?;
         Some(DetailTarget::from_title(&title))

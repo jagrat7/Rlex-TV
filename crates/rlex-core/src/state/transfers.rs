@@ -24,7 +24,7 @@ pub enum EngineStatus {
 pub struct P2pService {
     store: Store,
     engine: EngineStatus,
-    pub cache: Arc<Cache>,
+    cache: Arc<Cache>,
 }
 
 impl P2pService {
@@ -34,6 +34,10 @@ impl P2pService {
             engine: EngineStatus::Off,
             cache: Cache::new(store.root().join("stream-cache"), 10 * GB),
         }
+    }
+
+    pub fn cache(&self) -> Option<&Arc<Cache>> {
+        (!self.store.is_read_only()).then_some(&self.cache)
     }
 
     pub fn status(&self) -> &EngineStatus {
@@ -63,6 +67,10 @@ impl P2pService {
                 );
             }
             EngineStatus::Off | EngineStatus::Failed(_) => {}
+        }
+        if self.store.is_read_only() {
+            let blocked = futures::future::ready(Err("P2P is disabled in previews".into()));
+            return (blocked.boxed().shared(), false);
         }
         let root = self.store.root().to_owned();
         let start = async move {
@@ -105,6 +113,17 @@ impl P2pService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_cannot_open_cache_or_start_transfers() {
+        let store = Store::temporary().read_only();
+        let mut service = P2pService::new(&store);
+        assert!(service.cache().is_none());
+        let (request, began) = service.start_engine(store.root().to_owned());
+        assert!(!began);
+        assert!(request.now_or_never().unwrap().is_err());
+        assert!(matches!(service.status(), EngineStatus::Off));
+    }
 
     #[test]
     fn starts_once_and_retries_after_failure() {

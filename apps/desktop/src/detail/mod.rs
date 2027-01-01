@@ -131,7 +131,7 @@ impl App {
         }
         let files = match local {
             true => {
-                let files = self.collection.library.files.iter();
+                let files = self.collection.library().files.iter();
                 let mine = files.filter(|f| f.meta_id() == target.id);
                 mine.map(|f| f.path.clone()).collect()
             }
@@ -173,7 +173,7 @@ impl App {
         self.collection.line_up(&mut self.history, &meta);
         // A series opens on the season you're watching, else its first.
         let relevant = series
-            .then(|| latest_relevant(&meta, &self.history.watch))
+            .then(|| latest_relevant(&meta, self.history.watch()))
             .flatten();
         let season = relevant
             .and_then(|v| v.season)
@@ -311,14 +311,14 @@ impl App {
                 Some((Primary::NoSource, "Add a source to play".to_string()))
             }
             Info::Ready(meta) if meta.kind == "series" => {
-                let video = next_up(meta, &self.history.watch)?;
+                let video = next_up(meta, self.history.watch())?;
                 let short = short_episode(&video.label());
-                let label = play_label(&self.history.watch, &video.id, Some(&short));
+                let label = play_label(self.history.watch(), &video.id, Some(&short));
                 Some((Primary::Video(play_item(&d.target, Some(video))), label))
             }
             Info::Ready(_) => Some((
                 Primary::Video(play_item(&d.target, None)),
-                play_label(&self.history.watch, &d.target.id, None),
+                play_label(self.history.watch(), &d.target.id, None),
             )),
             Info::Local => {
                 let title = self.collection.library_title(&d.target.id)?;
@@ -550,12 +550,12 @@ fn hero(s: &App, d: &Detail, scale: f32) -> El {
 fn resume_line(s: &App, d: &Detail) -> Option<El> {
     let meta = d.meta()?;
     let (video_id, episode) = if meta.kind == "series" {
-        let video = next_up(meta, &s.history.watch)?;
+        let video = next_up(meta, s.history.watch())?;
         (video.id.clone(), Some(short_episode(&video.label())))
     } else {
         (d.target.id.clone(), None)
     };
-    let entry = s.history.watch.get(&video_id)?;
+    let entry = s.history.watch().get(&video_id)?;
     if entry.watched || entry.duration <= 0.0 || entry.position <= 0.0 {
         return None;
     }

@@ -135,7 +135,7 @@ fn a_drag_past_the_end_that_is_cancelled_saves_nothing() {
     let mut rt = playing();
     report(&mut rt, 110.0, true);
     let saved = |rt: &rune::Runtime<App>| {
-        let entries = &rt.state.history.watch.entries;
+        let entries = &rt.state.history.watch().entries;
         let entry = entries.values().next().expect("the video is recorded");
         (entry.position, entry.watched)
     };

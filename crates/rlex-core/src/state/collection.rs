@@ -8,7 +8,7 @@ mod matching;
 
 pub struct LibraryService {
     store: Store,
-    pub library: Library,
+    library: Library,
     scanning: bool,
     decided: HashSet<PathBuf>,
 }
@@ -25,6 +25,10 @@ impl LibraryService {
             scanning: false,
             decided: HashSet::new(),
         }
+    }
+
+    pub fn library(&self) -> &Library {
+        &self.library
     }
 
     pub fn scanning(&self) -> bool {
@@ -99,7 +103,13 @@ impl LibraryService {
         shared.extend(files);
     }
 
-    pub fn save_library(&self) {
+    pub fn finish_scan(&mut self, history: &mut WatchService, library: Library) {
+        self.set_library(history, library);
+        self.end_scan();
+        self.save_library();
+    }
+
+    fn save_library(&self) {
         if let Err(err) = self.store.save(Library::FILE, &self.library) {
             log::error!("saving the library: {err:#}");
         }

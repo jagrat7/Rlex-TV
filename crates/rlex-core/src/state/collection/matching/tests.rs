@@ -4,6 +4,10 @@ use tear_pbt::prelude::*;
 
 /// Files as a scan of `/tv` would list them, unmatched.
 fn collection(paths: &[&str]) -> LibraryService {
+    collection_in(&store::Store::temporary().read_only(), paths)
+}
+
+fn collection_in(store: &store::Store, paths: &[&str]) -> LibraryService {
     let file = |path: &&str| LocalFile {
         path: path.into(),
         size: 1,
@@ -15,7 +19,7 @@ fn collection(paths: &[&str]) -> LibraryService {
         place: Place::default(),
         remote: None,
     };
-    let mut collection = LibraryService::load(&store::Store::temporary().read_only());
+    let mut collection = LibraryService::load(store);
     collection.library.files = paths.iter().map(file).collect();
     triage(&mut collection.library.files);
     collection
@@ -91,15 +95,18 @@ fn folders(rules: &[MatchRule]) -> Vec<&str> {
 
 #[test]
 fn manual_rules_apply_move_progress_and_clear() {
-    let mut collection = collection(&["/tv/Wrong/Spinoff - 01.mkv"]);
-    let mut history = WatchService::load(&collection.store);
+    let store = store::Store::temporary();
+    let mut collection = collection_in(&store, &["/tv/Wrong/Spinoff - 01.mkv"]);
+    let mut history = WatchService::load(&store);
     let all = files_of(&collection, "local:series:spinoff");
     let old = play_item(&collection.library.files[0]);
-    history.watch.record(&old, 120.0, 1000.0);
+    history.record(&old, 120.0, 1000.0);
 
     let rules = collection.new_match_rules(&all, Some(&right()), None);
     assert_eq!(folders(&rules), ["/tv/Wrong"]);
     collection.apply_match_rules(&mut history, rules).unwrap();
+    let mut collection = LibraryService::load(&store);
+    let mut history = WatchService::load(&store);
     assert_eq!(collection.library.files[0].meta_id(), "tt2");
     assert!(history.watch.get("tt2:1:1").is_some());
     assert!(history.watch.get(&old.video_id).is_none());
@@ -108,6 +115,8 @@ fn manual_rules_apply_move_progress_and_clear() {
     collection
         .use_automatic_match(&mut history, &all, &Library::default())
         .unwrap();
+    let collection = LibraryService::load(&store);
+    let history = WatchService::load(&store);
     assert!(collection.library.files[0].matched.is_none());
     assert!(history.watch.get("tt2:1:1").is_none());
     assert!(history.watch.get(&old.video_id).is_some());
@@ -295,7 +304,8 @@ fn choices_made_during_a_scan_outlast_it() {
     // The scan ends with what it began with, twice: found, then matched.
     collection.set_library(&mut history, scanned.clone());
     assert_eq!(ids(&collection), ["tt2:2:1", "tt5:1:1"]);
-    collection.set_library(&mut history, scanned);
+    collection.finish_scan(&mut history, scanned);
+    assert!(!collection.scanning());
     assert_eq!(ids(&collection), ["tt2:2:1", "tt5:1:1"]);
 }
 

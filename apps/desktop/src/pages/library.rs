@@ -33,21 +33,17 @@ impl App {
     }
 
     pub fn add_folder(&mut self, folder: PathBuf) {
-        if self.prefs.add_folder(folder) {
-            self.save_settings();
-            self.rescan(false);
+        match self.prefs.add_folder(folder) {
+            Ok(true) => self.rescan(false),
+            Ok(false) => {}
+            Err(err) => self.toast_error(format!("{err:#}")),
         }
     }
 
     pub fn remove_folder(&mut self, folder: &PathBuf) {
-        self.prefs.remove_folder(folder);
-        self.save_settings();
-        self.rescan(false);
-    }
-
-    pub fn save_settings(&mut self) {
-        if let Err(err) = self.prefs.save_settings() {
-            self.toast_error(format!("{err:#}"));
+        match self.prefs.remove_folder(folder) {
+            Ok(()) => self.rescan(false),
+            Err(err) => self.toast_error(format!("{err:#}")),
         }
     }
 
@@ -57,7 +53,7 @@ impl App {
     pub fn rescan(&mut self, retry_unmatched: bool) {
         let Some(scan) = self
             .collection
-            .scan(&self.prefs.settings.library_folders, retry_unmatched)
+            .scan(&self.prefs.settings().library_folders, retry_unmatched)
         else {
             return;
         };
@@ -71,9 +67,8 @@ impl App {
                 s.take_library(library.clone());
                 let matched = s.catalog.match_files(library);
                 s.bg.run(matched, |s, library, _| {
-                    s.take_library(library);
-                    s.collection.end_scan();
-                    s.collection.save_library();
+                    s.collection.finish_scan(&mut s.history, library);
+                    s.refresh_library_sheets();
                 });
             }
         });
@@ -85,6 +80,10 @@ impl App {
     /// title is about nothing once the scan has matched its files.
     pub(crate) fn take_library(&mut self, library: Library) {
         self.collection.set_library(&mut self.history, library);
+        self.refresh_library_sheets();
+    }
+
+    fn refresh_library_sheets(&mut self) {
         let sheets = self.nav.details.iter().chain(&self.nav.parked);
         for id in sheets.map(|d| d.id).collect::<Vec<_>>() {
             self.follow_files(id);
@@ -93,7 +92,7 @@ impl App {
 }
 
 pub fn page(s: &App, cx: &mut Cx<App>) -> El {
-    let titles: Rc<[LibraryTitle]> = s.collection.library.titles().into();
+    let titles: Rc<[LibraryTitle]> = s.collection.library().titles().into();
     if titles.is_empty() {
         return scroller(s, Page::Library,
             col().key("library")

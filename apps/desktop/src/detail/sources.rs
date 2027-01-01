@@ -30,13 +30,13 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El 
     let heat = covered.filter(|_| d.tab == EpisodesTab::Ratings);
     let seasons = meta.seasons();
     let season = d.season.or_else(|| seasons.first().copied());
-    let next = next_up(meta, &s.history.watch).map(|v| v.id.clone());
+    let next = next_up(meta, s.history.watch()).map(|v| v.id.clone());
     // Cinemeta gives one typical episode length per series.
     let runtime = meta.runtime.as_deref().and_then(runtime_minutes);
 
     let mut picker = row().key("seasons").gap(8.0).flex_wrap().role("tablist");
     // Absolute numbering and extras need not have a corresponding catalog episode.
-    let library = &s.collection.library;
+    let library = s.collection.library();
     let on_disk = library
         .files
         .iter()
@@ -152,7 +152,7 @@ fn episode_row(
     let id = d.id;
     let expanded = d.episode.as_deref() == Some(video.id.as_str());
     let starting = s.is_starting(&video.id);
-    let entry = s.history.watch.get(&video.id);
+    let entry = s.history.watch().get(&video.id);
     let watched = entry.is_some_and(|e| e.watched);
     let progress_done = entry.map(|e| e.progress()).filter(|p| *p > 0.0 && !watched);
     let files = s.collection.local_files(&d.target.id, Some(&video.id));
@@ -400,7 +400,7 @@ pub fn local_body(s: &App, d: &Detail) -> El {
             .unwrap_or_else(|| video.versions[0].file_name());
         let watched = s
             .history
-            .watch
+            .watch()
             .get(&item.video_id)
             .is_some_and(|e| e.watched);
         out = out.child(
@@ -431,7 +431,7 @@ pub fn local_body(s: &App, d: &Detail) -> El {
 fn local_actions(s: &App, files: &[LocalFile], item: PlayItem) -> El {
     let resume = s
         .history
-        .watch
+        .watch()
         .get(&item.video_id)
         .and_then(|e| e.resume_position());
     let mut out = row().gap(10.0).center_y();

@@ -42,7 +42,7 @@ impl App {
         self.run_start(meta, move |s, meta, _| match meta {
             Ok(meta) => {
                 s.collection.line_up(&mut s.history, &meta);
-                let Some(video) = next_up(&meta, &s.history.watch) else {
+                let Some(video) = next_up(&meta, s.history.watch()) else {
                     return s.start_failed(anyhow!("No episodes are listed for this show yet."));
                 };
                 let target = DetailTarget {
@@ -127,8 +127,10 @@ impl App {
                 None => item.name.clone(),
             });
         }
-        if self.prefs.settings.stream_cache {
-            let cache = self.p2p.cache.clone();
+        if self.prefs.settings().stream_cache {
+            let Some(cache) = self.p2p.cache().cloned() else {
+                return self.start_failed(anyhow!("P2P is disabled in previews"));
+            };
             let work = async move {
                 cache
                     .stream(
@@ -168,7 +170,7 @@ impl App {
 
     /// The P2P engine, starting it if it isn't running.
     pub fn start_engine(&mut self) -> EngineStart {
-        let (start, began) = self.p2p.start_engine(self.prefs.settings.download_dir());
+        let (start, began) = self.p2p.start_engine(self.prefs.settings().download_dir());
         if began {
             self.bg.run(start.clone(), |s, result, _| {
                 if let Err(err) = &result {
@@ -204,7 +206,7 @@ impl App {
         let launch = Launch {
             target,
             token,
-            start: self.history.watch.resume_position(&item.video_id),
+            start: self.history.watch().resume_position(&item.video_id),
             volume,
             muted,
         };
@@ -258,7 +260,7 @@ impl App {
             return self.start_failed(anyhow!("This title is no longer in the library."));
         };
         let videos = title.videos();
-        let watch = &self.history.watch;
+        let watch = self.history.watch();
         let entry = |v: &LocalVideo| watch.get(&v.video_id);
         let in_progress = videos
             .iter()

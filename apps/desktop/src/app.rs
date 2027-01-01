@@ -249,8 +249,8 @@ impl DetailTarget {
 impl App {
     pub fn quick_play_enabled(&self, kind: &str) -> bool {
         match kind {
-            "series" => self.prefs.settings.quick_play_shows,
-            _ => self.prefs.settings.quick_play_movies,
+            "series" => self.prefs.settings().quick_play_shows,
+            _ => self.prefs.settings().quick_play_movies,
         }
     }
 }
@@ -367,8 +367,13 @@ impl App {
                 ""
             }
         );
-        self.settings.omdb_key =
-            rune::TextEdit::new(self.prefs.settings.omdb_api_key.clone().unwrap_or_default());
+        self.settings.omdb_key = rune::TextEdit::new(
+            self.prefs
+                .settings()
+                .omdb_api_key
+                .clone()
+                .unwrap_or_default(),
+        );
         self.sync_home();
         if in_window {
             self.start_cache();
@@ -376,10 +381,10 @@ impl App {
             if self.p2p.has_saved_transfers() {
                 drop(self.start_engine());
             }
-            if !self.prefs.settings.library_folders.is_empty() {
+            if !self.prefs.settings().library_folders.is_empty() {
                 self.rescan(false);
             }
-            if self.sharing.config.on {
+            if self.sharing.config().on {
                 self.start_sharing();
             }
         }

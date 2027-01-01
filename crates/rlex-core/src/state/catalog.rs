@@ -466,7 +466,7 @@ impl CatalogService {
         key: Option<String>,
     ) -> anyhow::Result<()> {
         let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        prefs.settings.omdb_api_key = key;
+        prefs.set_omdb_key(key)?;
         self.ratings.key_error = None;
         self.ratings.in_flight.clear();
         self.ratings.cache.drop_incomplete();
@@ -475,7 +475,7 @@ impl CatalogService {
         self.episode_ratings.cache.entries.clear();
         self.episode_ratings.cache.save(&self.store);
         self.episode_ratings.in_flight.clear();
-        prefs.save_settings()
+        Ok(())
     }
 
     /// Why the OMDb key isn't working, if it isn't.
@@ -521,5 +521,40 @@ impl CatalogService {
             .as_ref()
             .is_some_and(KeyError::active);
         prefs.omdb_key().filter(|_| !resting)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::episode_ratings::EpisodeRatings;
+
+    #[test]
+    fn changing_key_persists_and_invalidates_both_caches() {
+        let store = Store::temporary();
+        let mut prefs = Preferences::load(&store);
+        let mut catalog = CatalogService::load(&store);
+        catalog.ratings.cache.insert("tt1", Ratings::default());
+        catalog.ratings.cache.save(&store);
+        catalog.episode_ratings_fetched(
+            "tt1",
+            Ok(Some(EpisodeRatings {
+                source: "Cinemeta".into(),
+                scores: [("tt1:1:1".into(), 7.)].into_iter().collect(),
+            })),
+        );
+        let mut catalog = CatalogService::load(&store);
+        assert!(catalog.ratings("tt1").is_some());
+        assert!(catalog.episode_ratings("tt1").is_some());
+        catalog
+            .set_omdb_key(&mut prefs, Some(" custom ".into()))
+            .unwrap();
+        let catalog = CatalogService::load(&store);
+        assert!(catalog.ratings("tt1").is_none());
+        assert!(catalog.episode_ratings("tt1").is_none());
+        assert_eq!(
+            Preferences::load(&store).own_omdb_key().as_deref(),
+            Some("custom")
+        );
     }
 }

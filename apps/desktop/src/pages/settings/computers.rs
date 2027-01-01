@@ -81,14 +81,13 @@ impl App {
 
     fn let_in(&mut self, device: Device) {
         self.toast_success(format!("{} can now watch from here", device.name));
-        self.sharing.config.devices.push(device);
-        self.save_sharing();
+        if let Err(err) = self.sharing.allow_device(device) {
+            self.toast_error(format!("{err:#}"));
+        }
     }
 
     fn set_sharing(&mut self, on: bool) {
-        let was = std::mem::replace(&mut self.sharing.config.on, on);
-        if let Err(err) = self.sharing.save_sharing() {
-            self.sharing.config.on = was;
+        if let Err(err) = self.sharing.set_enabled(on) {
             return self.toast_error(format!("{err:#}"));
         }
         if on {
@@ -104,16 +103,11 @@ impl App {
         self.computers.share_error = None;
     }
 
-    fn save_sharing(&mut self) {
-        if let Err(err) = self.sharing.save_sharing() {
+    fn remove_device(&mut self, token: &str) {
+        if let Err(err) = self.sharing.remove_device(token) {
             self.toast_error(format!("{err:#}"));
         }
-    }
-
-    fn remove_device(&mut self, token: &str) {
-        self.sharing.config.devices.retain(|d| d.token != token);
-        self.save_sharing();
-        if self.sharing.config.on {
+        if self.sharing.config().on {
             self.start_sharing();
         }
     }
@@ -202,7 +196,13 @@ impl App {
         let work = async move { sharing::files(&computer).await };
         self.bg.run(work, move |s, files, _| {
             // Removed while it was answering.
-            if !s.prefs.settings.computers.iter().any(|c| c.token == token) {
+            if !s
+                .prefs
+                .settings()
+                .computers
+                .iter()
+                .any(|c| c.token == token)
+            {
                 return;
             }
             let (files, found) = match files {
@@ -220,7 +220,7 @@ impl App {
     /// Asks the other computers what they share: once at launch, then once a
     /// minute while My Library or their tab shows.
     pub fn refresh_computers(&mut self, clock: f64, tx: &mut Tx) {
-        if !self.started || self.prefs.settings.computers.is_empty() {
+        if !self.started || self.prefs.settings().computers.is_empty() {
             return;
         }
         let showing = self.player.is_none()
@@ -233,7 +233,7 @@ impl App {
         if clock >= next {
             next = clock + REFRESH_SECS;
             self.computers.next = Some(next);
-            for computer in self.prefs.settings.computers.clone() {
+            for computer in self.prefs.settings().computers.clone() {
                 self.load_computer(computer);
             }
         }
@@ -243,18 +243,18 @@ impl App {
     }
 
     fn remove_computer(&mut self, token: &str) {
+        if let Err(err) = self.prefs.remove_computer(token) {
+            return self.toast_error(format!("{err:#}"));
+        }
         self.computers.found.remove(token);
         self.collection.set_shared(token, Vec::new());
-        if let Err(err) = self.prefs.remove_computer(token) {
-            self.toast_error(format!("{err:#}"));
-        }
     }
 }
 
 pub fn settings(s: &App) -> El {
     let c = &s.computers;
-    let sharing = &s.sharing.config;
-    let computers = &s.prefs.settings.computers;
+    let sharing = &s.sharing.config();
+    let computers = &s.prefs.settings().computers;
     let devices = sharing.devices.iter().enumerate().map(|(i, device)| {
         let token = device.token.clone();
         computer_row(
@@ -426,8 +426,8 @@ pub fn ask_dialog(s: &App) -> Option<El> {
 }
 
 fn share_row(s: &App) -> El {
-    let on = s.sharing.config.on;
-    let port = s.sharing.config.port;
+    let on = s.sharing.config().on;
+    let port = s.sharing.config().port;
     let what = match s.sharing.serving() {
         Some(serving) => col()
             .gap(8.0)
@@ -557,11 +557,13 @@ mod tests {
         let mut rt = runtime();
         rt.update(|s, tx| {
             s.started = true;
-            s.prefs.settings.computers.push(Computer {
-                name: "den".into(),
-                addresses: vec!["192.0.2.1".into()],
-                token: "token".into(),
-            });
+            s.prefs
+                .add_computer(Computer {
+                    name: "den".into(),
+                    addresses: vec!["192.0.2.1".into()],
+                    token: "token".into(),
+                })
+                .unwrap();
             s.nav.page = Page::Home;
             s.refresh_computers(1.0, tx);
             assert_eq!(s.computers.next, Some(61.0));

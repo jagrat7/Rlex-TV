@@ -84,7 +84,7 @@ enum Command {
 }
 
 pub fn settings(s: &App) -> El {
-    let folder = s.prefs.settings.download_dir();
+    let folder = s.prefs.settings().download_dir();
     let folder = panel()
         .padding(16.0)
         .gap(4.0)

@@ -288,25 +288,28 @@ fn playback(s: &App) -> El {
                 quick_play_row(
                     "Movies",
                     "Click a movie poster to start playing immediately.",
-                    s.prefs.settings.quick_play_movies,
-                    |s| s.prefs.settings.quick_play_movies ^= true,
+                    s.prefs.settings().quick_play_movies,
+                    |prefs, on| prefs.set_quick_play(on, prefs.settings().quick_play_shows),
                 ),
                 quick_play_row(
                     "TV shows",
                     "Click a TV show poster to jump straight into the next episode.",
-                    s.prefs.settings.quick_play_shows,
-                    |s| s.prefs.settings.quick_play_shows ^= true,
+                    s.prefs.settings().quick_play_shows,
+                    |prefs, on| prefs.set_quick_play(prefs.settings().quick_play_movies, on),
                 ),
             ])),
     )
 }
 
-fn quick_play_row(title: &str, about: &str, on: bool, flip: impl Fn(&mut App) + 'static) -> El {
+fn quick_play_row(
+    title: &str,
+    about: &str,
+    on: bool,
+    set: impl Fn(&mut rlex_core::state::Preferences, bool) -> anyhow::Result<()> + 'static,
+) -> El {
     let control = switch(title, on, move |s| {
-        flip(s);
-        if let Err(err) = s.prefs.save_settings() {
-            flip(s); // Roll back the in-memory setting when disk save fails.
-            s.toast_error(format!("Couldn't save settings: {err:#}"));
+        if let Err(err) = set(&mut s.prefs, !on) {
+            s.toast_error(format!("{err:#}"));
         }
     });
     setting_row(title, Some(muted(about.to_string())), control)
@@ -325,7 +328,7 @@ pub(crate) fn panel_row(i: usize) -> El {
 
 fn folders(s: &App) -> El {
     let th = t();
-    let folders = &s.prefs.settings.library_folders;
+    let folders = &s.prefs.settings().library_folders;
     let scanning = s.collection.scanning();
     let list = if folders.is_empty() {
         muted("No folders yet. Add one to start building your library.")
