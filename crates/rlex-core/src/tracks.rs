@@ -90,18 +90,54 @@ impl TrackChoices {
             }
             _ => return None,
         };
-        tracks
-            .iter()
-            .filter(|t| t.kind == kind)
-            .enumerate()
-            .map(|(place, track)| (track, Wanted::of(track, place)))
-            .filter(|(_, offered)| wanted.accepts(offered))
-            .min_by_key(|(track, offered)| Reverse((wanted.likeness(offered), track.selected)))
-            .map(|(track, _)| Some(track.id))
+        wanted.best(tracks, kind).map(Some)
+    }
+
+    /// The subtitles to get from somewhere else, as the video's `tracks` don't
+    /// have what the user wants: what was last chosen, or else, for a video with
+    /// none at all, any in `default`. `None` when they're off.
+    pub fn missing_subtitles(&self, tracks: &[Track], default: &str) -> Option<Wanted> {
+        match &self.subtitles {
+            Some(Subtitles::Off) => None,
+            Some(Subtitles::On(wanted)) if wanted.language().is_some() => wanted
+                .best(tracks, TrackKind::Sub)
+                .is_none()
+                .then(|| wanted.clone()),
+            _ => (!tracks.iter().any(|t| t.kind == TrackKind::Sub))
+                .then(|| Wanted::in_language(default)),
+        }
+    }
+
+    /// The language to list subtitles in first.
+    pub fn subtitle_language(&self, default: &str) -> String {
+        match &self.subtitles {
+            Some(Subtitles::On(wanted)) => wanted.language(),
+            _ => None,
+        }
+        .unwrap_or_else(|| language(default))
     }
 }
 
 impl Wanted {
+    pub fn in_language(lang: &str) -> Self {
+        Self {
+            lang: Some(lang.to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// The `id` of the track of `kind` most like this, the first among equals.
+    pub fn best(&self, tracks: &[Track], kind: TrackKind) -> Option<i64> {
+        tracks
+            .iter()
+            .filter(|t| t.kind == kind)
+            .enumerate()
+            .map(|(place, track)| (track, Self::of(track, place)))
+            .filter(|(_, offered)| self.accepts(offered))
+            .min_by_key(|(track, offered)| Reverse((self.likeness(offered), track.selected)))
+            .map(|(track, _)| track.id)
+    }
+
     pub(crate) fn from_parts(
         lang: Option<String>,
         title: Option<String>,
@@ -211,7 +247,7 @@ impl Wanted {
 }
 
 #[rustfmt::skip]
-const LANGUAGES: [(&[&str], &str); 40] = [
+const LANGUAGES: [(&[&str], &str); 52] = [
     (&["en", "eng"], "English"), (&["es", "spa"], "Spanish"), (&["fr", "fre", "fra"], "French"),
     (&["de", "ger", "deu"], "German"), (&["it", "ita"], "Italian"), (&["pt", "por"], "Portuguese"),
     (&["nl", "dut", "nld"], "Dutch"), (&["sv", "swe"], "Swedish"), (&["da", "dan"], "Danish"),
@@ -225,8 +261,28 @@ const LANGUAGES: [(&[&str], &str); 40] = [
     (&["bg", "bul"], "Bulgarian"), (&["hr", "hrv"], "Croatian"), (&["sr", "srp"], "Serbian"),
     (&["sk", "slo", "slk"], "Slovak"), (&["sl", "slv"], "Slovenian"), (&["id", "ind"], "Indonesian"),
     (&["ms", "may", "msa"], "Malay"), (&["fa", "per", "fas"], "Persian"), (&["ca", "cat"], "Catalan"),
-    (&["bn", "ben"], "Bengali"),
+    (&["bn", "ben"], "Bengali"), (&["bs", "bos"], "Bosnian"), (&["mk", "mac", "mkd"], "Macedonian"),
+    (&["et", "est"], "Estonian"), (&["lv", "lav"], "Latvian"), (&["lt", "lit"], "Lithuanian"),
+    (&["sq", "alb", "sqi"], "Albanian"), (&["is", "ice", "isl"], "Icelandic"), (&["ur", "urd"], "Urdu"),
+    (&["ml", "mal"], "Malayalam"), (&["eu", "baq", "eus"], "Basque"), (&["gl", "glg"], "Galician"),
+    (&["ka", "geo", "kat"], "Georgian"),
 ];
+
+/// The code and name of the language one word of a file's name stands for, as in
+/// `Film.en.srt` and `2_English.srt`.
+pub fn language_word(word: &str) -> Option<(&'static str, &'static str)> {
+    let word = word.to_lowercase();
+    LANGUAGES
+        .iter()
+        .find(|(codes, name)| codes.contains(&word.as_str()) || name.to_lowercase() == word)
+        .map(|(codes, name)| (codes[0], *name))
+}
+
+/// The two-letter code of a language by its name, as [`language`] gives it.
+pub fn language_code(name: &str) -> Option<&'static str> {
+    let (codes, _) = LANGUAGES.iter().find(|(_, known)| *known == name)?;
+    Some(codes[0])
+}
 
 /// The language's name, the same for every code it goes by, or the code itself.
 pub fn language(code: &str) -> String {
@@ -371,6 +427,34 @@ mod tests {
         assert_eq!(choices.pick(&tracks, Sub), None);
         choices.choose(&tracks, Audio, Some(1));
         assert_eq!(choices.pick(&tracks, Audio), Some(Some(2)));
+    }
+
+    #[test]
+    fn subtitles_are_missing_when_the_video_has_none_that_fit() {
+        let (english, french) = (track(Sub, "eng", ""), track(Sub, "fre", ""));
+        let mut choices = TrackChoices::default();
+        let none = video(&[track(Audio, "eng", "")]);
+        // Never chosen: only a video with no subtitles at all.
+        let missing = choices.missing_subtitles(&none, "de-DE").unwrap();
+        assert_eq!(missing.language().as_deref(), Some("German"));
+        assert_eq!(choices.subtitle_language("de-DE"), "German");
+        assert_eq!(
+            choices.missing_subtitles(&video(std::slice::from_ref(&french)), "de"),
+            None
+        );
+
+        choices.choose(&video(std::slice::from_ref(&english)), Sub, Some(1));
+        let only_french = video(std::slice::from_ref(&french));
+        let missing = choices.missing_subtitles(&only_french, "de").unwrap();
+        assert_eq!(missing.language().as_deref(), Some("English"));
+        assert_eq!(
+            missing.best(&video(&[french, english.clone()]), Sub),
+            Some(2)
+        );
+        assert_eq!(choices.missing_subtitles(&video(&[english]), "de"), None);
+
+        choices.choose(&none, Sub, None);
+        assert_eq!(choices.missing_subtitles(&none, "de"), None);
     }
 
     #[test]

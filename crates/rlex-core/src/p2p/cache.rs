@@ -13,6 +13,7 @@ use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, To
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 
 use super::start::{self, within};
+use crate::subtitles::Offer;
 
 pub const GB: u64 = 1_000_000_000;
 const RELEASE: Duration = Duration::from_secs(10);
@@ -426,9 +427,25 @@ pub struct Playback {
     server: Option<tokio::task::JoinHandle<()>>,
     maintenance: Option<tokio::task::JoinHandle<()>>,
     lease: Option<Lease>,
+    /// What's playing: its transfer, the files in it, and which one it is.
+    playing: Option<(Arc<librqbit::ManagedTorrent>, Vec<super::P2pFile>, usize)>,
 }
 
 impl Playback {
+    /// The subtitles that came with the video. Only mpv gets them: the cache has
+    /// them in its numbered pieces, as it does the video.
+    pub fn subtitles(&self) -> impl Future<Output = Vec<Offer>> + Send + 'static {
+        let playing = self.playing.clone();
+        async move {
+            let Some((handle, files, video)) = playing else {
+                return Vec::new();
+            };
+            let wanted = super::subtitles::with_video(&files, video);
+            let found = super::subtitles::read(&handle, &files, video, &wanted).await;
+            found.into_iter().map(|(.., offer)| offer).collect()
+        }
+    }
+
     pub fn pin_state(&self) -> Option<(String, bool)> {
         let lease = self.lease.as_ref()?;
         let marker = lease.cache.root.join(&lease.key).join("pinned");
@@ -496,6 +513,7 @@ impl Cache {
             server: None,
             maintenance: None,
             lease: None,
+            playing: None,
         };
         let source = match self.metadata(hash) {
             Some(bytes) => AddTorrent::from_bytes(bytes),
@@ -528,9 +546,11 @@ impl Cache {
         let lease = self.acquire(key, &name, &list.torrent_bytes)?;
         let factory = lease.factory();
         playback.lease = Some(lease);
+        let mut wanted = super::subtitles::with_video(&files, index);
+        wanted.push(index);
         let opened = async {
             let options = AddTorrentOptions {
-                only_files: Some(vec![index]),
+                only_files: Some(wanted),
                 storage_factory: Some(factory),
                 overwrite: true,
                 initial_peers: Some(list.seen_peers),
@@ -576,6 +596,7 @@ impl Cache {
             .file_name()
             .context("Missing P2P filename")?
             .to_string_lossy();
+        playback.playing = Some((handle.clone(), files.clone(), index));
         Ok((
             format!(
                 "http://127.0.0.1:{port}/torrents/{}/stream/{index}/{}",

@@ -56,7 +56,8 @@ use crate::seeks::Seeks;
 pub use crate::video::VideoInfo;
 use mpv::*;
 use paint::HWDEC_COPY;
-use rlex_core::media_verify::mpv_stream_options;
+use rlex_core::media_verify::{MPV_SUBTITLE_OPTIONS, mpv_stream_options};
+use rlex_core::subtitles::SubtitleText;
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -233,6 +234,8 @@ impl Player {
                 ("volume", Some(&*format!("{:.0}", launch.volume))),
                 ("mute", launch.muted.then_some("yes")),
                 ("start", start.as_deref()),
+                // Subtitle files next to a video and named after it.
+                ("sub-auto", Some(if local { "exact" } else { "no" })),
             ];
             for (name, value) in options {
                 let Some(value) = value else { continue };
@@ -383,6 +386,18 @@ impl Player {
         };
         let id = id.map_or("no".to_string(), |id| id.to_string());
         self.command(&["set", property, &id]);
+    }
+
+    /// Adds subtitles to the video that's open, and switches to them. mpv is
+    /// given the text itself, so there's no address or file for it to open, and
+    /// the isolated player can have them too.
+    pub fn add_subtitles(&self, text: &SubtitleText, title: Option<&str>, lang: Option<&str>) {
+        for (name, value) in MPV_SUBTITLE_OPTIONS {
+            self.command(&["set", name, value]);
+        }
+        let text = format!("memory://{}", text.as_str());
+        let (title, lang) = (title.unwrap_or_default(), lang.unwrap_or_default());
+        self.command(&["sub-add", &text, "select", title, lang]);
     }
 
     pub fn quit(&self) {

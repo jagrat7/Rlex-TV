@@ -11,7 +11,8 @@ file for the feature you changed. The commands are `scripts/verify/rlex`; the
 - The library holds *Inception* in two copies (matched online) and two episodes of
   *Zorbl Quux* (an invented show, so it matches nothing).
 - No source is added. `up` prints the address of a local one, **Verify Source**, which offers
-  one catalog (*Verify Picks*) and one stream, for *Big Buck Bunny*.
+  one catalog (*Verify Picks*), and for *Big Buck Bunny* two streams, the second without subtitles,
+  and three subtitle files, the German one of which is really a web page.
 - The network is up: titles, posters and search come from Cinemeta.
 
 ## Driving conventions

@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::future::Future;
 
 mod episodes;
+mod subtitles;
 pub use episodes::EpisodeRatingsRequest;
 
 /// A catalog an addon offers, shown as a row of posters.
@@ -54,6 +55,7 @@ impl StreamResults {
 pub struct CatalogService {
     store: Store,
     client: addons::Client,
+    subtitles: crate::subtitles::online::Client,
     ratings: RatingsState,
     episode_ratings: EpisodeRatingsState,
 }
@@ -63,6 +65,7 @@ impl CatalogService {
         Self {
             store: store.clone(),
             client: addons::Client::new(),
+            subtitles: Default::default(),
             ratings: RatingsState::new(store),
             episode_ratings: EpisodeRatingsState::load(store),
         }

@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod computers;
 pub mod downloads;
+mod playback;
 #[cfg(test)]
 mod tests;
 
@@ -14,10 +15,11 @@ use crate::app::ratings::badges;
 use crate::app::theme::{space, t, ty};
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{
-    Button, Size, Tone, Variant, busy, error_text, muted, ruled, section, setting_row, tag,
+    Button, Size, Tone, Variant, busy, error_text, muted, ruled, section, tag,
 };
 use crate::app::{App, Page, icons, scroller};
 use rlex_core::ratings::{KEY_URL, Ratings, built_in_key};
+use rlex_core::services::PreferencesService;
 
 /// From this window width the tabs are a rail beside the pane; under it, a strip above.
 const RAIL_FROM: f32 = 800.0;
@@ -79,8 +81,9 @@ pub struct Form {
     pub source_url: TextEdit,
     adding: bool,
     add_error: Option<String>,
-    pub omdb_key: TextEdit,
-    reveal_key: bool,
+    omdb_key: KeyField,
+    subdl_key: KeyField,
+    opensubtitles_key: KeyField,
     testing_key: bool,
     /// What the last key test said.
     key_test: Option<Result<Ratings, String>>,
@@ -94,12 +97,102 @@ impl Default for Form {
             source_url: TextEdit::new(""),
             adding: false,
             add_error: None,
-            omdb_key: TextEdit::new(""),
-            reveal_key: false,
+            omdb_key: KeyField::default(),
+            subdl_key: KeyField::default(),
+            opensubtitles_key: KeyField::default(),
             testing_key: false,
             key_test: None,
         }
     }
+}
+
+impl Form {
+    /// Fills in the keys that are saved.
+    pub(crate) fn load_keys(&mut self, prefs: &PreferencesService) {
+        let saved = prefs.settings();
+        for (field, key) in [
+            (&mut self.omdb_key, &saved.omdb_api_key),
+            (&mut self.subdl_key, &saved.subdl_api_key),
+            (&mut self.opensubtitles_key, &saved.opensubtitles_api_key),
+        ] {
+            field.edit = TextEdit::new(key.as_deref().unwrap_or_default());
+        }
+    }
+}
+
+/// A key being typed, hidden unless it's asked to show.
+struct KeyField {
+    edit: TextEdit,
+    reveal: bool,
+}
+
+impl Default for KeyField {
+    fn default() -> Self {
+        Self {
+            edit: TextEdit::new(""),
+            reveal: false,
+        }
+    }
+}
+
+impl KeyField {
+    /// Its input. `at` finds it again in the app, to change it.
+    fn input(
+        &self,
+        label: &'static str,
+        at: fn(&mut App) -> &mut Self,
+        changed: impl Fn(&mut App) + 'static,
+        submit: impl Fn(&mut App) + 'static,
+    ) -> El {
+        let th = t();
+        let eye = if self.reveal {
+            th.kit.glyph.eye_off
+        } else {
+            th.kit.glyph.eye
+        };
+        TextInput::new(&self.edit)
+            .placeholder(label)
+            .label(label)
+            .width(None)
+            .height(34.0)
+            .secure()
+            .revealed(self.reveal)
+            .trailing(
+                el().key("reveal")
+                    .size(24.0, 24.0)
+                    .radius(6.0)
+                    .center()
+                    .hover(th.hover)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label(if self.reveal { "Hide key" } else { "Show key" })
+                    .on_press(move |s: &mut App| at(s).reveal ^= true)
+                    .child(icon(eye, 16.0).color(th.muted)),
+            )
+            .on_edit(move |s: &mut App| &mut at(s).edit)
+            .on_change(move |s: &mut App, _| changed(s))
+            .on_submit(move |s: &mut App, _| submit(s))
+            .build(&th.kit)
+            .grow(1.0)
+    }
+}
+
+/// A web address that opens in the browser.
+fn link(url: &'static str) -> El {
+    let th = t();
+    row()
+        .key(url)
+        .gap(4.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .role("link")
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Err(err) = tx.open_url(url) {
+                s.toast_error(format!("Couldn't open the link: {err}"));
+            }
+        })
+        .child(text(url).font(ty::SMALL_STRONG).color(th.accent_hover))
+        .child(icon(&icons::EXTERNAL, 13.0).color(th.accent_hover))
 }
 
 impl App {
@@ -146,7 +239,7 @@ impl App {
 
     /// Saves the key in the field (an empty field removes it), then tests it.
     fn save_key(&mut self) {
-        let key = self.settings.omdb_key.text.trim().to_string();
+        let key = self.settings.omdb_key.edit.text.trim().to_string();
         let empty = key.is_empty();
         if let Err(err) = self.catalog.set_omdb_key(&mut self.prefs, Some(key)) {
             self.toast_error(format!("{err:#}"));
@@ -161,7 +254,7 @@ impl App {
         if let Err(err) = self.catalog.set_omdb_key(&mut self.prefs, None) {
             self.toast_error(format!("{err:#}"));
         }
-        self.settings.omdb_key.clear();
+        self.settings.omdb_key.edit.clear();
         self.settings.key_test = None;
     }
 
@@ -172,7 +265,7 @@ impl App {
         }
         let (key, request) = match self
             .catalog
-            .omdb_test(&self.prefs, &self.settings.omdb_key.text)
+            .omdb_test(&self.prefs, &self.settings.omdb_key.edit.text)
         {
             Ok(test) => test,
             Err(err) => return self.settings.key_test = Some(Err(format!("{err:#}"))),
@@ -193,7 +286,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
     let pane = col().key("settings-pane").w_full().max_w(720.0);
     let pane = pane.child(match s.settings.tab {
         SettingsTab::Library => folders(s),
-        SettingsTab::Playback => playback(s),
+        SettingsTab::Playback => playback::settings(s),
         SettingsTab::Sources => sources(s),
         SettingsTab::Computers => computers::settings(s),
         SettingsTab::Downloads => downloads::settings(s),
@@ -273,46 +366,6 @@ fn switch(label: &str, on: bool, toggle: impl Fn(&mut App) + 'static) -> El {
         .on_toggle(toggle)
         .build(&t().kit)
         .key("switch")
-}
-
-fn playback(s: &App) -> El {
-    section(
-        "Quick Play",
-        col()
-            .w_full()
-            .gap(14.0)
-            .child(muted(
-                "Start playback by selecting a poster. Explicit Play buttons are always available.",
-            ))
-            .child(ruled([
-                quick_play_row(
-                    "Movies",
-                    "Click a movie poster to start playing immediately.",
-                    s.prefs.settings().quick_play_movies,
-                    |prefs, on| prefs.set_quick_play(on, prefs.settings().quick_play_shows),
-                ),
-                quick_play_row(
-                    "TV shows",
-                    "Click a TV show poster to jump straight into the next episode.",
-                    s.prefs.settings().quick_play_shows,
-                    |prefs, on| prefs.set_quick_play(prefs.settings().quick_play_movies, on),
-                ),
-            ])),
-    )
-}
-
-fn quick_play_row(
-    title: &str,
-    about: &str,
-    on: bool,
-    set: impl Fn(&mut rlex_core::services::PreferencesService, bool) -> anyhow::Result<()> + 'static,
-) -> El {
-    let control = switch(title, on, move |s| {
-        if let Err(err) = set(&mut s.prefs, !on) {
-            s.toast_error(format!("{err:#}"));
-        }
-    });
-    setting_row(title, Some(muted(about.to_string())), control)
 }
 
 /// A row in a settings panel.
@@ -446,7 +499,7 @@ fn sources(s: &App) -> El {
             .w_full()
             .gap(14.0)
             .child(muted(
-                "Rlex ships with no sources and only ever contacts the addresses you add here. Paste a Stremio addon's manifest URL to use it for catalogs and streams.",
+                "Rlex ships with no sources and only ever contacts the sources you add here. Paste a Stremio addon's manifest URL to use it for catalogs, streams and subtitles.",
             ))
             .child(
                 row().w_full()
@@ -501,7 +554,6 @@ fn ratings(s: &App) -> El {
             .ratings_error()
             .map(|err| error_text(err.to_string())),
     };
-    let reveal = form.reveal_key;
     section(
         "Ratings",
         col().w_full()
@@ -515,50 +567,19 @@ fn ratings(s: &App) -> El {
                 row().gap(6.0)
                     .center_y()
                     .child(text("Get a key at").font(ty::SMALL).color(th.muted))
-                    .child(
-                        row().key("omdb-link")
-                            .gap(4.0)
-                            .center_y()
-                            .cursor(Cursor::Pointer)
-                            .role("link")
-                            .on_press(|s: &mut App, tx: &mut Tx| {
-                                if let Err(err) = tx.open_url(KEY_URL) {
-                                    s.toast_error(format!("Couldn't open the link: {err}"));
-                                }
-                            })
-                            .child(text(KEY_URL).font(ty::SMALL_STRONG).color(th.accent_hover))
-                            .child(icon(&icons::EXTERNAL, 13.0).color(th.accent_hover)),
-                    ),
+                    .child(link(KEY_URL)),
             )
             .child(
                 row().w_full()
                     .gap(8.0)
                     .center_y()
                     .child(
-                        TextInput::new(&form.omdb_key)
-                            .placeholder("OMDb API key")
-                            .label("OMDb API key")
-                            .width(None)
-                            .height(34.0)
-                            .secure()
-                            .revealed(reveal)
-                            .trailing(
-                                el().key("reveal")
-                                    .size(24.0, 24.0)
-                                    .radius(6.0)
-                                    .center()
-                                    .hover(th.hover)
-                                    .cursor(Cursor::Pointer)
-                                    .role("button")
-                                    .label(if reveal { "Hide key" } else { "Show key" })
-                                    .on_press(|s: &mut App| s.settings.reveal_key ^= true)
-                                    .child(icon(if reveal { th.kit.glyph.eye_off } else { th.kit.glyph.eye }, 16.0).color(th.muted)),
-                            )
-                            .on_edit(|s: &mut App| &mut s.settings.omdb_key)
-                            .on_change(|s: &mut App, _| s.settings.key_test = None)
-                            .on_submit(|s: &mut App, _| s.save_key())
-                            .build(&th.kit)
-                            .grow(1.0),
+                        form.omdb_key.input(
+                            "OMDb API key",
+                            |s| &mut s.settings.omdb_key,
+                            |s| s.settings.key_test = None,
+                            App::save_key,
+                        ),
                     )
                     .child(
                         Button::new("Save")

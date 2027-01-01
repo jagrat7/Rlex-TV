@@ -1,4 +1,5 @@
-//! Filesystem storage that materializes only selected, safe video files.
+//! Filesystem storage that materializes only selected, safe video files, and the
+//! text of subtitle files that came with them.
 //!
 //! librqbit's storage callback does not expose the transfer's selected files,
 //! and its `output_folder` is crate-private. Rlex therefore plans the same
@@ -12,7 +13,8 @@
 //!
 //! Bytes belonging to unselected or non-video files are still needed to hash
 //! boundary pieces. They go into sparse per-file fragments under the data
-//! directory instead of being materialized under peer-supplied names.
+//! directory instead of being materialized under peer-supplied names. So do a
+//! subtitle file's: [`VideoOnly::publish`] writes out its text once it's checked.
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::P2pFile;
 use super::contain::{resolve, resolve_with_parents};
 use crate::media_verify;
+use crate::subtitles::SubtitleText;
 
 #[derive(Serialize, Deserialize)]
 struct StoredLayout {
@@ -313,6 +316,30 @@ impl VideoOnly {
         open.lock().unwrap().remove(index, &layout, &self.layouts)
     }
 
+    /// Puts a subtitle file's checked `text` under the name it has in the transfer,
+    /// next to the video. A file that's there already stays as it is.
+    pub fn publish(&self, hash: &str, index: usize, text: &SubtitleText) -> Result<()> {
+        let (layout, open) = self.entry(hash, index)?;
+        // Held, so it isn't written while the transfer is being removed.
+        let open = open.lock().unwrap();
+        ensure!(open.subtitle, "not a subtitle file");
+        // The transfer can have gone since.
+        ensure!(self.layouts.get(hash).is_some(), "no such P2P transfer");
+        let path = resolve_with_parents(&open.root, &open.relative)?;
+        let mut file = match File::create_new(&path) {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(()),
+            file => file.with_context(|| format!("couldn't create {}", path.display()))?,
+        };
+        self.layouts.mark(&layout, index, true);
+        if let Err(err) = file.write_all(text.as_str().as_bytes()) {
+            drop(file);
+            fs::remove_file(&path).ok();
+            self.layouts.mark(&layout, index, false);
+            return Err(err).with_context(|| format!("couldn't write {}", path.display()));
+        }
+        Ok(())
+    }
+
     /// Makes one more file a selected one. Boundary pieces may already have put
     /// part of it in its fragment, and the engine won't fetch those again, so
     /// that part moves into place first. Nothing reads or writes in between.
@@ -412,6 +439,7 @@ impl StorageFactory for VideoOnly {
                     relative: output.join(&file.path),
                     fragment: self.layouts.fragment(&hash, index),
                     valid: file.valid_video(),
+                    subtitle: file.valid_subtitle(),
                     real_file: None,
                     fragment_file: None,
                 }))
@@ -448,6 +476,8 @@ struct OpenEntry {
     relative: PathBuf,
     fragment: PathBuf,
     valid: bool,
+    /// Whether it may be published as text, which never makes it `valid`.
+    subtitle: bool,
     real_file: Option<File>,
     fragment_file: Option<File>,
 }

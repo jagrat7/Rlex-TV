@@ -11,6 +11,9 @@ watched near the end.
 - `play-tracks` switches the audio and subtitle tracks.
 - `play-tracks-kept` plays other videos with the audio language and subtitles last chosen, or with
   subtitles off, also after Rlex restarts.
+- `play-sidecar` loads the subtitle files next to a video on this computer that are named after it.
+- `play-subtitles-online` adds subtitles to a video that has none in the user's language: those
+  packed with a P2P video first, then those online. The track menu lists the others.
 - `play-full` fills the screen, over the taskbar on Windows, and comes back.
 - `play-hdr` shows HDR10 and HLG videos with their highlights, brought down to an SDR screen's range.
 - `play-gpu` draws videos with mpv's own renderer on the graphics card, so they look as they do in mpv
@@ -47,6 +50,16 @@ Preconditions: the baseline.
   `$R data tracks` has `fre` and `off`. Leave, `$R restart`, play another episode and open the
   menu: `French` and `Off` are ticked in `$R shot play-tracks-kept`. A video without French plays its
   own default, and `track_choices` stays as it was.
+- **Sidecar.** Write an `.srt` next to a library video, with the same name but for the extension, and
+  play it: the menu lists it with the video's own, and the file is still there after.
+- **Online subtitles.** Add Verify Source ([Sources](./sources.md)), open *Big Buck Bunny*,
+  `$R click "Sources (2)"`, `$R click Play --nth 3`. Once it plays, `$R shot play-subtitles-online`
+  shows `Online fixture subtitle` on the picture with nothing pressed. `$R key c`: it's a ticked track,
+  and `French · Verify.bare.fre` is under `Online`. `$R click "French · Verify.bare.fre"` switches
+  to it. `German · Not.subtitles.ger` says why it can't be used, and French stays. With subtitles `Off`, play it
+  again: none are added, and the menu still lists them.
+- **Online subtitles off.** `$R key Escape`, Settings → Playback, `$R click "Find subtitles online"`. The
+  menu then has no `Online`, and `no_online_subtitles` in `$R data settings.json` is `true`.
 - **HDR.** Before `up`, or followed by `restart`, copy `assets/test/hdr.mkv` over a video in the library
   folder and play it: six grey bars, of 10, 50, 100, 203, 400 and 1,000 cd/m², each brighter than the
   one before. If the last four are the same white, the highlights are lost.
@@ -65,6 +78,7 @@ Preconditions: the baseline.
 - Controls hide three seconds after the last move or key, and then aren't in `tree`. Run
   `$R point` first, or pause: they stay while paused.
 - Positions under 30 seconds aren't offered for resuming. Play for longer than that, or seek.
+- Stremio's real addon is asked too, so more than the fixture's subtitles can be listed.
 - There's no sound device on the hidden desktop, so sound isn't proven, only the track choice.
 - Passing 90% closes nothing. The unit tests in `crates/rlex-core/src/watch.rs` cover the threshold.
 - `Play` appears several times on most screens. Check `$R tree Play` and choose with `--nth`.

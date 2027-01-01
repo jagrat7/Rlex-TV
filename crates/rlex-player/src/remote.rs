@@ -9,21 +9,25 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 pub(super) const CAPACITY: usize = FRAME_CAPACITY;
+/// The most one message from the worker can be, which isn't to be trusted.
+const STATUS_MAX: usize = 65536;
+/// To the worker, a command can hold a subtitle file's text, written as JSON.
+const REQUEST_MAX: usize = 3 * rlex_core::subtitles::MAX_BYTES;
 const FAILED: &str = "The isolated video player stopped. Check the sandbox and libmpv.";
 
-fn send(pipe: &mut Pipe, value: &impl Serialize) -> anyhow::Result<()> {
+fn send(pipe: &mut Pipe, value: &impl Serialize, most: usize) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    anyhow::ensure!(bytes.len() <= 65536);
+    anyhow::ensure!(bytes.len() <= most);
     pipe.write_all(&(bytes.len() as u32).to_le_bytes())?;
     pipe.write_all(&bytes)?;
     Ok(())
 }
 
-fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe) -> anyhow::Result<T> {
+fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe, most: usize) -> anyhow::Result<T> {
     let mut len = [0; 4];
     pipe.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
-    anyhow::ensure!(len <= 65536);
+    anyhow::ensure!(len <= most);
     let mut bytes = vec![0; len];
     pipe.read_exact(&mut bytes)?;
     Ok(serde_json::from_slice(&bytes)?)
@@ -148,7 +152,11 @@ pub(super) fn start(
     })?;
     let (mut control, input, frame, audio) =
         ready.recv()?.context("Couldn't isolate the video player")?;
-    send(&mut control, &(launch.start, launch.volume, launch.muted))?;
+    send(
+        &mut control,
+        &(launch.start, launch.volume, launch.muted),
+        REQUEST_MAX,
+    )?;
     std::thread::Builder::new().spawn(move || {
         stream::serve(input, launch, stop).ok();
     })?;
@@ -246,8 +254,9 @@ fn run(
                 force,
                 commands,
             },
+            REQUEST_MAX,
         )?;
-        let (status, painted): (Status, Option<PixelFormat>) = receive(pipe)?;
+        let (status, painted): (Status, Option<PixelFormat>) = receive(pipe, STATUS_MAX)?;
         let status = checked(status)?;
         shared.pictures.set_hdr(status.hdr);
         beat.try_send(()).ok();
@@ -316,7 +325,7 @@ static CONTROL: Mutex<Option<Pipe>> = Mutex::new(None);
 
 pub fn worker() -> ! {
     if let Ok((mut pipe, input)) = platform::inside()
-        && let Ok((start, volume, muted)) = receive(&mut pipe)
+        && let Ok((start, volume, muted)) = receive(&mut pipe, REQUEST_MAX)
     {
         *CONTROL.lock().unwrap() = Some(pipe);
         let launch = Launch {
@@ -350,7 +359,7 @@ pub(super) fn draw(
             size,
             force,
             commands,
-        } = receive(&mut pipe)?;
+        } = receive(&mut pipe, REQUEST_MAX)?;
         for command in commands {
             let args: Vec<_> = command.args.iter().map(String::as_str).collect();
             player.command_with_id(command.id, &args);
@@ -364,7 +373,7 @@ pub(super) fn draw(
         let painted = (size[0] > 0 && size[1] > 0)
             .then(|| paint(size, stride, pixels.cast(), force))
             .flatten();
-        send(&mut pipe, &(player.status(), painted))?;
+        send(&mut pipe, &(player.status(), painted), STATUS_MAX)?;
     }
 }
 

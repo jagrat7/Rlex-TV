@@ -222,6 +222,94 @@ async fn a_download_is_kept_and_goes_on_after_a_restart() {
         .expect("it all happens on this computer");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn packed_subtitles_come_along_and_nothing_else_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (downloads, session) = (tmp.path().join("downloads"), tmp.path().join("session"));
+    let film = tmp.path().join("Film");
+    std::fs::create_dir_all(film.join("Subs")).unwrap();
+    let srt = "1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n";
+    let program = [b"MZ\x90\0".as_slice(), &[7; 40_000]].concat();
+    std::fs::copy(CLIP, film.join("Film.mkv")).unwrap();
+    for (name, bytes) in [
+        ("Film.eng.srt", srt.as_bytes()),
+        ("Subs/3_French.srt", srt.as_bytes()),
+        ("Subs/4_German.srt", &program),
+        (
+            "Subs/5_Dutch.srt",
+            b"<html><script>alert(1)</script></html>",
+        ),
+        ("setup.exe", &program),
+        ("readme.txt", b"Visit us"),
+        ("info.nfo", b"Visit us"),
+        ("Subs/more.zip", b"PK\x03\x04"),
+    ] {
+        std::fs::write(film.join(name), bytes).unwrap();
+    }
+    let (seeder, metadata) = seed(&film, true, SMALL).await;
+    let hash = hash_of(&metadata);
+    let trackers = [tracker(&[seeder.listen_addr().unwrap()]).await];
+    let engine = Engine::start_in(downloads.clone(), session, false)
+        .await
+        .unwrap();
+    let show = downloads.join("Film");
+    // Somebody's own, there before.
+    std::fs::create_dir_all(show.join("Subs")).unwrap();
+    std::fs::write(show.join("Subs/3_French.srt"), b"mine").unwrap();
+    std::fs::write(show.join("notes.srt"), b"mine too").unwrap();
+
+    engine.stream(&hash, None, None, &trackers).await.unwrap();
+    let found = engine.subtitles(&hash, None, None).await.unwrap();
+    let langs = |offers: &[crate::subtitles::Offer]| {
+        let mut langs: Vec<_> = offers.iter().map(|o| o.lang.clone().unwrap()).collect();
+        langs.sort();
+        langs
+    };
+    assert_eq!(langs(&found), ["en", "fr"]);
+    let read = |name: &str| std::fs::read_to_string(show.join(name)).unwrap();
+    assert_eq!(read("Film.eng.srt"), srt.replace("\r\n", "\n").trim_end());
+    assert_eq!(read("Subs/3_French.srt"), "mine");
+    for never in [
+        "Subs/4_German.srt",
+        "Subs/5_Dutch.srt",
+        "setup.exe",
+        "readme.txt",
+        "info.nfo",
+        "Subs/more.zip",
+    ] {
+        assert!(!show.join(never).exists(), "{never}");
+    }
+    until("the transfer to finish without the bad ones", || {
+        engine.transfers()[0].finished
+    })
+    .await;
+    assert_eq!(
+        langs(&engine.subtitles(&hash, None, None).await.unwrap()),
+        ["en", "fr"]
+    );
+
+    // Removing the download takes what Rlex saved, and nothing of the user's.
+    engine.remove(engine.transfers()[0].id, true).await.unwrap();
+    assert!(!show.join("Film.mkv").exists() && !show.join("Film.eng.srt").exists());
+    assert_eq!(read("Subs/3_French.srt"), "mine");
+    assert_eq!(read("notes.srt"), "mine too");
+
+    let root = tmp.path().join("cache");
+    let cache = cache::Cache::new(root.clone(), cache::GB);
+    let (_, playback) = cache.stream(&hash, None, None, &trackers).await.unwrap();
+    assert_eq!(langs(&playback.subtitles().await), ["en", "fr"]);
+    let entry = std::fs::read_dir(&root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for file in std::fs::read_dir(entry).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        assert!(!name.ends_with(".srt"), "{name}");
+    }
+}
+
 const NOBODY: &str = "0123456789abcdef0123456789abcdef01234567";
 
 // Regression: v0.0.16, where a magnet link nobody shares was looked up for ever.

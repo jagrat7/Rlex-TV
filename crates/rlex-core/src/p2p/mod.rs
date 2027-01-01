@@ -8,6 +8,7 @@ pub mod cache;
 mod contain;
 mod start;
 mod storage;
+mod subtitles;
 #[cfg(test)]
 mod tests;
 
@@ -77,6 +78,8 @@ pub(super) struct P2pFile {
     pub len: u64,
     pub symlink: bool,
     pub unsafe_components: bool,
+    /// The same, for a subtitle file's name.
+    unsafe_subtitle: bool,
 }
 
 impl P2pFile {
@@ -86,6 +89,7 @@ impl P2pFile {
             len,
             symlink,
             unsafe_components: false,
+            unsafe_subtitle: false,
         }
     }
 
@@ -94,11 +98,13 @@ impl P2pFile {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        let parts: Vec<S> = parts.into_iter().collect();
         Self {
             path,
             len,
             symlink,
-            unsafe_components: media_verify::validate_p2p_components(parts).is_err(),
+            unsafe_subtitle: media_verify::validate_p2p_subtitle_components(&parts).is_err(),
+            unsafe_components: media_verify::validate_p2p_components(&parts).is_err(),
         }
     }
 
@@ -106,6 +112,15 @@ impl P2pFile {
         !self.symlink
             && !self.unsafe_components
             && media_verify::validate_p2p_path(&self.path).is_ok()
+    }
+
+    /// Whether it's named and sized as a subtitle file. What's in it is checked
+    /// once it's here.
+    pub fn valid_subtitle(&self) -> bool {
+        !self.symlink
+            && !self.unsafe_subtitle
+            && (1..=crate::subtitles::MAX_BYTES as u64).contains(&self.len)
+            && media_verify::validate_p2p_subtitle_path(&self.path).is_ok()
     }
 }
 
@@ -271,12 +286,7 @@ impl Engine {
         )
         .await?;
 
-        let files = handle.with_metadata(|m| {
-            m.file_infos
-                .iter()
-                .map(|f| P2pFile::from_path(f.relative_filename.clone(), f.len, f.attrs.symlink))
-                .collect::<Vec<_>>()
-        })?;
+        let files = files_of(&handle)?;
         let index = pick_file(&files, file_idx, file_name)?;
         if !selected(&handle).contains(&index) {
             // A transfer from before selections were saved may have it already.
@@ -495,6 +505,15 @@ async fn verify_head(
     }
     media_verify::container(&head, ext.as_deref())?;
     Ok(())
+}
+
+fn files_of(handle: &ManagedTorrent) -> anyhow::Result<Vec<P2pFile>> {
+    handle.with_metadata(|m| {
+        m.file_infos
+            .iter()
+            .map(|f| P2pFile::from_path(f.relative_filename.clone(), f.len, f.attrs.symlink))
+            .collect()
+    })
 }
 
 fn selected(handle: &ManagedTorrent) -> HashSet<usize> {

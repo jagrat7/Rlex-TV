@@ -15,6 +15,6 @@ pub use catalog::{
 };
 pub use collection::LibraryService;
 pub use history::WatchService;
-pub use preferences::PreferencesService;
+pub use preferences::{PreferencesService, SubtitleKey};
 pub use sharing::{Serving, SharingService};
 pub use transfers::{EngineStart, EngineStatus, P2pService};

@@ -33,6 +33,9 @@ librqbit = { version = "9.0.1", default-features = false, features = ["http-api"
 librqbit-dualstack-sockets = "0.7"
 # Loads libmpv when the first video plays.
 libloading = "0.8"
+# Unpacks SubDL's archives in memory, in pure Rust: `flate2` picks the backend.
+flate2 = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 log = "0.4"
 network-interface = "2"
 rand = "0.10"
@@ -42,6 +45,8 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
+# The language to look for subtitles in until one is chosen.
+sys-locale = "0.3"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "time", "sync", "macros"] }
 tower-http = { version = "0.7", features = ["fs"] }

@@ -19,7 +19,7 @@ a GPU-rendered UI framework with its own layout, text and springs.
   way round.
 - **Plays right in the app.** Movies, episodes and streams play inside Rlex, with audio and
   subtitle tracks and full screen. Your audio language and subtitle choice carry over to the next
-  video. Resume points, Continue watching and watched marks all work.
+  video, and missing subtitles are found online. Resume points, Continue watching and watched marks all work.
 
 Inspired by [Ventic](https://github.com/ventic/ventic).
 
@@ -127,6 +127,18 @@ The screen stays on while a video plays.
 Full screen is a layer over the whole desktop, so switching to another window or workspace leaves
 it. GNOME on Wayland has no such layer: use the desktop's own full-screen shortcut there.
 
+### Subtitles
+
+Rlex uses the subtitles in the video, then files next to it with its name (`Film.srt`, `Film.en.srt`,
+also `.ass`, `.ssa` and `.vtt`), then those packed with a P2P video. If none are in the language you last
+chose, or the video has none at all, it looks online and adds the best match while the video plays. Press
+C to pick others. Turn subtitles off, and none are added.
+
+Online ones come from Stremio's free OpenSubtitles addon, which needs no key, and from your sources that
+offer subtitles. To find more, add your own [SubDL](https://subdl.com) or
+[OpenSubtitles](https://www.opensubtitles.com) key under *Settings → Playback*. These services see your
+IP address and the title's IMDb number. The switch there stops Rlex from asking any of them.
+
 ## Your library
 
 Rlex understands the usual layouts:
@@ -210,6 +222,7 @@ standard way:
 ```
 GET {source}/stream/movie/{imdbId}.json
 GET {source}/stream/series/{imdbId}:{season}:{episode}.json
+GET {source}/subtitles/…    (the same, if its manifest lists subtitles)
 ```
 
 Results from several sources are merged and deduplicated. A stream with an `infoHash` plays
@@ -217,7 +230,10 @@ through the P2P engine; a stream with a `url` (for example, from a debrid addon)
 directly. Addons with catalogs also get rows on the home page.
 
 What a source sends may not be what it says. Rlex checks that a P2P file starts as a video before
-playing it, and only ever saves videos under the names a P2P source gives. A stream can't send the
+playing it, and only ever saves videos, and the text of subtitles, under the names a P2P source gives.
+A subtitle file, packed or online, has to be subtitles from its first line on: programs, archives, web
+pages and scripts are refused whatever they're called, and the player gets the checked text, never an
+address. Rlex never replaces or deletes a file it didn't make. A stream can't send the
 player to other addresses, except an HLS one (a `.m3u8` address), which can only lead to other web
 addresses.
 

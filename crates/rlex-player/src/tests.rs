@@ -173,6 +173,77 @@ mod live_tests {
         assert!(status.position > 11.0, "ended at {}", status.position);
     }
 
+    fn subtitles(cue: &str) -> SubtitleText {
+        let text = format!("1\n00:00:00,000 --> 00:00:09,000\n{cue}\n");
+        SubtitleText::read(text.as_bytes()).unwrap()
+    }
+
+    /// For a file, a stream, and a linked video in the worker, where a long one
+    /// takes more than a pipe holds at once.
+    #[test]
+    #[ignore = "needs libmpv and bubblewrap"]
+    fn live_adds_subtitles_to_every_kind_of_video() {
+        for (target, token) in [
+            (CLIP.to_string(), None),
+            (serve_clip().0, None),
+            (serve_clip().0, Some("key")),
+        ] {
+            let player = open_with(&target, None, token);
+            wait(&player, "the start", |s| !s.loading && s.video.is_some());
+            let before = player.status().tracks.len();
+            player.add_subtitles(&subtitles("Hi 100% %41"), Some("Online"), Some("fre"));
+            let status = wait(&player, "the subtitles", |s| {
+                s.tracks.len() == before + 1 && s.tracks[before].selected
+            });
+            let added = &status.tracks[before];
+            assert_eq!(added.kind, TrackKind::Sub);
+            assert_eq!(added.title.as_deref(), Some("Online"));
+            assert_eq!(added.lang.as_deref(), Some("fre"));
+
+            let long = "00:00:10,000 --> 00:00:11,000\n\"Long\"\n\n".repeat(20_000);
+            let long = SubtitleText::read(long.as_bytes()).unwrap();
+            player.add_subtitles(&long, None, None);
+            wait(&player, "the long ones", |s| s.tracks.len() == before + 2);
+            let at = player.status().position;
+            wait(&player, "playback to go on", |s| s.position > at);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs libmpv"]
+    fn live_finds_the_subtitles_next_to_a_local_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("Film.mkv");
+        std::fs::copy(CLIP, &film).unwrap();
+        let ass = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,Hi\n";
+        let files = [
+            ("Film.srt", subtitles("one").as_str().to_owned()),
+            ("Film.fr.srt", subtitles("two").as_str().to_owned()),
+            ("Film.de.ass", ass.into()),
+            ("Film.es.ssa", ass.into()),
+            (
+                "Film.it.vtt",
+                "WEBVTT\n\n00:00.000 --> 00:03.000\nHi\n".into(),
+            ),
+            ("Another.srt", subtitles("no").as_str().to_owned()),
+        ];
+        for (name, text) in &files {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let player = open(film.to_str().unwrap(), None);
+        let status = wait(&player, "the start", |s| !s.loading && s.video.is_some());
+        let subs = status.tracks.iter().filter(|t| t.kind == TrackKind::Sub);
+        // The video has one of its own.
+        assert_eq!(subs.count(), 1 + 5, "{:?}", status.tracks);
+        drop(player);
+        for (name, text) in files {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                text
+            );
+        }
+    }
+
     #[test]
     #[ignore = "needs libmpv"]
     fn live_streams_over_http() {

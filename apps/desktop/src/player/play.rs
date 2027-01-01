@@ -11,9 +11,11 @@ use std::time::Duration;
 use anyhow::anyhow;
 use futures::FutureExt as _;
 
+use super::subtitles::Packed;
 use crate::app::{App, DetailTarget};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::library::{LocalFile, LocalVideo};
+use rlex_core::p2p::cache::Playback;
 use rlex_core::p2p::is_hash_rejected;
 use rlex_core::services::{EngineStart, FoundStream, StreamResults};
 use rlex_core::watch::{PlayItem, WatchEntry, WatchState};
@@ -22,6 +24,29 @@ use rlex_player::{Launch, Player};
 /// The first video after an update has waited 81 seconds for a slow Windows
 /// computer's antivirus to scan libmpv.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// What to open in the player.
+struct Source {
+    target: String,
+    token: Option<String>,
+    /// Its file's name, or what its source calls it.
+    release: String,
+    playback: Option<Playback>,
+    /// The subtitles that came with it.
+    packed: Option<Packed>,
+}
+
+impl Source {
+    fn new(target: String, release: String) -> Self {
+        Self {
+            target,
+            token: None,
+            release,
+            playback: None,
+            packed: None,
+        }
+    }
+}
 
 impl App {
     /// Plays a whole title from a poster or the Home billboard: the movie,
@@ -115,9 +140,11 @@ impl App {
     /// P2P engine when it's a P2P source.
     fn stream(&mut self, found: FoundStream, item: PlayItem) {
         let stream = found.stream;
+        let hinted = stream.behavior_hints.filename.clone();
+        let release = hinted.unwrap_or_else(|| stream.text());
         let Some(info_hash) = stream.info_hash.clone() else {
             return match stream.url {
-                Some(url) => self.open_player(url, None, item, None),
+                Some(url) => self.open_player(Source::new(url, release), item),
                 None => self.start_failed(anyhow!("This stream has nothing to play")),
             };
         };
@@ -142,28 +169,43 @@ impl App {
                     .await
             };
             self.run_start(work, move |s, result, _| match result {
-                Ok((url, playback)) => s.open_player(url, None, item, Some(playback)),
+                Ok((url, playback)) => {
+                    let source = Source {
+                        packed: Some(playback.subtitles().boxed()),
+                        playback: Some(playback),
+                        ..Source::new(url, release)
+                    };
+                    s.open_player(source, item)
+                }
                 Err(err) => s.start_failed(err),
             });
             return;
         }
         let engine = self.start_engine();
-        let url = async move {
+        let opened = async move {
             let engine = engine
                 .await
                 .map_err(|err| anyhow!("The P2P engine isn't running: {err}"))?;
             let file = stream.file_idx.map(|i| i as usize);
-            engine
-                .stream(
-                    &info_hash,
-                    file,
-                    stream.behavior_hints.filename.as_deref(),
-                    &stream.trackers(),
-                )
-                .await
+            let trackers = stream.trackers();
+            let name = stream.behavior_hints.filename;
+            let url = engine
+                .stream(&info_hash, file, name.as_deref(), &trackers)
+                .await?;
+            let packed = async move {
+                let found = engine.subtitles(&info_hash, file, name.as_deref()).await;
+                found.unwrap_or_else(|err| {
+                    log::warn!("subtitles that came with the video: {err:#}");
+                    Vec::new()
+                })
+            };
+            Ok(Source {
+                packed: Some(packed.boxed()),
+                ..Source::new(url, release)
+            })
         };
-        self.run_start(url, move |s, url, _| match url {
-            Ok(url) => s.open_player(url, None, item, None),
+        self.run_start(opened, move |s, opened, _| match opened {
+            Ok(source) => s.open_player(source, item),
             Err(err) => s.start_failed(err),
         });
     }
@@ -185,23 +227,28 @@ impl App {
 
     fn launch_file(&mut self, file: &LocalFile, item: PlayItem) {
         let token = file.remote.as_ref().map(|r| r.token.clone());
-        self.open_player(file.target(), token, item, None);
+        let source = Source {
+            token,
+            ..Source::new(file.target(), file.file_name())
+        };
+        self.open_player(source, item);
     }
 
     pub(crate) fn launch(&mut self, target: String, item: PlayItem) {
         if self.begin_start(&target) {
-            self.open_player(target, None, item, None);
+            self.open_player(Source::new(target.clone(), target), item);
         }
     }
 
-    /// Opens `target` in the player, resuming where the history says.
-    fn open_player(
-        &mut self,
-        target: String,
-        token: Option<String>,
-        item: PlayItem,
-        playback: Option<rlex_core::p2p::cache::Playback>,
-    ) {
+    /// Opens `source` in the player, resuming where the history says.
+    fn open_player(&mut self, source: Source, item: PlayItem) {
+        let Source {
+            target,
+            token,
+            release,
+            playback,
+            packed,
+        } = source;
         let (volume, muted) = self.sound;
         let launch = Launch {
             target,
@@ -235,6 +282,7 @@ impl App {
                 if let Some(screen) = &mut s.player {
                     screen.cache_pin = pin;
                 }
+                s.start_subtitles(release, packed);
             }
             Err(err) => s.start_failed(err),
         });

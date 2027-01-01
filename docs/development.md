@@ -57,6 +57,7 @@ keeping the screen on, the window's icon and the taskbar.
 | `p2p/` | librqbit session, the localhost streaming server and the stream cache |
 | `sharing.rs` | Other computers: who may watch from here, pairing, and listing what they share |
 | `server.rs` | Sends this library to them |
+| `subtitles.rs`, `subtitles/` | Subtitles from outside the video: whether a file is nothing but subtitles, and finding them online |
 | `tracks.rs` | The audio and subtitles last chosen, and which tracks of another video match them |
 | `watch.rs` | Watch history, resume points, Continue watching |
 | `store.rs`, `store/` | Per-profile roots, read-only previews, atomic JSON (`settings.json`, `sharing.json`) and SQLite WAL storage (`rlex.db`) |

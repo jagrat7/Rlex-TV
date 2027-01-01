@@ -210,3 +210,225 @@ fn a_start_that_never_plays_leaves_the_history_alone() {
     land(&mut rt, "it to fail", |rt| rt.state.starting.is_none());
     assert!(rt.state.history.watch().get("Seen").unwrap().watched);
 }
+
+mod subtitles {
+    use super::*;
+    use crate::player::{Choice, Cmd};
+    use rlex_core::subtitles::{Offer, Origin, SubtitleText};
+    use rlex_player::{Player, Status, Track, TrackKind, VideoInfo};
+
+    const CUES: &[u8] = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+
+    fn packed(lang: Option<&str>, name: &str) -> Offer {
+        Offer {
+            lang: lang.map(str::to_string),
+            name: Some(name.into()),
+            for_deaf: false,
+            origin: Origin::Release(SubtitleText::read(CUES).unwrap()),
+        }
+    }
+
+    /// Its address is one that's refused before anything is asked for.
+    fn broken(lang: &str, name: &str) -> Offer {
+        Offer {
+            origin: Origin::Web {
+                url: "http://example.test/a.srt".into(),
+                source: "https://example.test".into(),
+            },
+            ..packed(Some(lang), name)
+        }
+    }
+
+    /// A video with subtitles in `own` languages, that came with `offers`.
+    fn play(rt: &mut Runtime<App>, own: &[&str], offers: Vec<Offer>) {
+        let track = |kind, id, lang: &str| Track {
+            id,
+            kind,
+            title: None,
+            lang: Some(lang.into()),
+            selected: false,
+            forced: false,
+        };
+        let mut tracks = vec![track(TrackKind::Audio, 1, "eng")];
+        tracks.extend(
+            (1..)
+                .zip(own)
+                .map(|(id, lang)| track(TrackKind::Sub, id, lang)),
+        );
+        let status = Status {
+            duration: 600.0,
+            loading: true,
+            tracks,
+            ..Status::default()
+        };
+        rt.update(|s, tx| {
+            s.close_player(tx);
+            // Not an IMDb title, so nobody is asked online.
+            s.show_player(Player::silent(status), item("local:film"), tx);
+            let offers = futures::future::ready(offers);
+            s.start_subtitles("Film.mkv".into(), Some(Box::pin(offers)));
+        });
+        hand_back(rt);
+        added(rt);
+    }
+
+    fn open(rt: &mut Runtime<App>) {
+        rt.update(|s, tx| {
+            let player = s.player.as_ref().unwrap().player.clone();
+            player.set_status(|status| {
+                status.loading = false;
+                status.video = Some(VideoInfo {
+                    width: 320,
+                    height: 180,
+                    codec: "h264".into(),
+                    hwdec: None,
+                });
+            });
+            s.player_changed(tx);
+        });
+        hand_back(rt);
+    }
+
+    /// Hands back all that's under way, and what that starts.
+    fn hand_back(rt: &mut Runtime<App>) {
+        for _ in 0..8 {
+            rt.state.bg.settle(Duration::from_secs(5));
+            for update in rt.state.bg.take_updates() {
+                rt.update(update);
+            }
+        }
+        settle(rt);
+    }
+
+    /// The titles and languages of the subtitles mpv was given since last asked.
+    fn added(rt: &Runtime<App>) -> Vec<String> {
+        let sent = rt.state.player.as_ref().unwrap().player.sent();
+        let added = sent
+            .iter()
+            .filter(|c| c.starts_with("sub-add memory://1\n"));
+        added
+            .map(|c| c.rsplit_once(" select ").unwrap().1.to_string())
+            .collect()
+    }
+
+    fn choose(rt: &mut Runtime<App>, choice: Choice) {
+        rt.update(|s, tx| s.play_cmd(Cmd::Select(choice), tx));
+        hand_back(rt);
+    }
+
+    fn offers() -> Vec<Offer> {
+        vec![
+            packed(Some("fr"), "A"),
+            packed(Some("en"), "B"),
+            broken("en", "C"),
+        ]
+    }
+
+    #[test]
+    fn a_video_without_any_gets_the_users_once_its_open() {
+        let mut rt = stalled();
+        let choose_french = |rt: &mut Runtime<App>| {
+            play(rt, &["fre"], vec![]);
+            open(rt);
+            choose(rt, Choice::Track(TrackKind::Sub, Some(1)));
+        };
+        choose_french(&mut rt);
+        play(&mut rt, &[], offers());
+        assert!(added(&rt).is_empty(), "the video isn't open yet");
+        open(&mut rt);
+        assert_eq!(added(&rt), ["A fr"]);
+        // Only once, whatever else happens.
+        open(&mut rt);
+        assert!(added(&rt).is_empty());
+
+        // English ones don't stand in for French ones, and French ones will do.
+        play(&mut rt, &["eng"], offers());
+        open(&mut rt);
+        assert_eq!(added(&rt), ["A fr"]);
+        play(&mut rt, &["fre"], offers());
+        open(&mut rt);
+        assert!(added(&rt).is_empty());
+        play(
+            &mut rt,
+            &[],
+            vec![packed(Some("en"), "B"), packed(None, "D")],
+        );
+        open(&mut rt);
+        assert!(added(&rt).is_empty());
+    }
+
+    #[test]
+    fn subtitles_turned_off_stay_off() {
+        let mut rt = stalled();
+        play(&mut rt, &["eng"], vec![]);
+        open(&mut rt);
+        choose(&mut rt, Choice::Track(TrackKind::Sub, None));
+        play(&mut rt, &[], offers());
+        open(&mut rt);
+        assert!(added(&rt).is_empty());
+        // But can still be picked, which is then what's wanted next time.
+        choose(&mut rt, Choice::Offer(1));
+        assert_eq!(added(&rt), ["B en"]);
+        play(&mut rt, &[], offers());
+        open(&mut rt);
+        assert_eq!(added(&rt), ["B en"]);
+    }
+
+    #[test]
+    fn one_unnamed_file_is_used_until_a_language_is_chosen() {
+        let mut rt = stalled();
+        play(&mut rt, &[], vec![packed(None, "D")]);
+        open(&mut rt);
+        assert_eq!(added(&rt), ["D "]);
+    }
+
+    #[test]
+    fn the_menu_lists_them_and_moves_on_from_one_that_fails() {
+        let mut rt = stalled();
+        play(&mut rt, &["ger"], offers());
+        open(&mut rt);
+        press(&mut rt, "Audio and subtitles (C)");
+        for row in [
+            "track-Sub-None",
+            "track-Sub-Some(1)",
+            "offer-0",
+            "offer-1",
+            "offer-2",
+        ] {
+            assert!(rt.find(row).is_some(), "{row}");
+        }
+        press(&mut rt, "offer-2");
+        hand_back(&mut rt);
+        assert!(added(&rt).is_empty());
+        let elements = rt.elements();
+        let mut says = elements.iter().filter_map(|e| e.text.as_deref());
+        assert!(says.any(|text| text.starts_with("Couldn't get subtitles")));
+        press(&mut rt, "offer-0");
+        hand_back(&mut rt);
+        assert_eq!(added(&rt), ["A fr"]);
+        assert!(rt.find("offer-0").is_none(), "it's one of the tracks now");
+        assert!(rt.find("offer-1").is_some());
+    }
+
+    #[test]
+    fn what_arrives_after_another_choice_or_video_is_dropped() {
+        let mut rt = stalled();
+        play(&mut rt, &["ger"], offers());
+        open(&mut rt);
+        rt.update(|s, tx| {
+            s.play_cmd(Cmd::Select(Choice::Offer(0)), tx);
+            s.play_cmd(Cmd::Select(Choice::Track(TrackKind::Sub, Some(1))), tx);
+        });
+        hand_back(&mut rt);
+        assert!(added(&rt).is_empty());
+
+        rt.update(|s, tx| s.play_cmd(Cmd::Select(Choice::Offer(0)), tx));
+        rt.state.bg.settle(Duration::from_secs(5));
+        let late = rt.state.bg.take_updates();
+        play(&mut rt, &["ger"], vec![]);
+        for update in late {
+            rt.update(update);
+        }
+        assert!(added(&rt).is_empty());
+    }
+}

@@ -35,6 +35,7 @@ fn open(dir: &Path, paths: &[&str]) -> Transfer {
                 relative: Path::new(&layout.sub_folder).join(&file.path),
                 fragment: layouts.fragment(HASH, index),
                 valid: file.valid_video(),
+                subtitle: file.valid_subtitle(),
                 real_file: None,
                 fragment_file: None,
             }))
@@ -122,6 +123,70 @@ fn choosing_a_file_later_keeps_what_was_already_fetched_of_it() {
     transfer.factory.select(HASH, 2).unwrap();
     assert_eq!(read(&transfer, 2), b"MZ..");
     assert!(!show.join("setup.exe").exists());
+}
+
+#[test]
+fn subtitles_are_published_as_text_and_never_over_somebody_elses() {
+    let text = SubtitleText::read(b"1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = [
+        "film.mkv",
+        "film.srt",
+        "Subs/en.srt",
+        "setup.exe",
+        "readme.txt",
+    ];
+    let transfer = open(tmp.path(), &paths);
+    let show = tmp.path().join("downloads/show");
+    fs::create_dir_all(&show).unwrap();
+    fs::write(show.join("film.srt"), b"mine").unwrap();
+    // What a peer sends never gets their names, even when they're chosen.
+    for index in 1..paths.len() {
+        transfer.factory.select(HASH, index).unwrap();
+        transfer.storage.pwrite_all(index, 0, b"MZ..").unwrap();
+    }
+    assert!(!show.join("Subs").exists());
+
+    for (index, allowed) in [(0, false), (1, true), (2, true), (3, false), (4, false)] {
+        let published = transfer.factory.publish(HASH, index, &text);
+        assert_eq!(published.is_ok(), allowed, "{}", paths[index]);
+    }
+    assert_eq!(fs::read(show.join("film.srt")).unwrap(), b"mine");
+    assert_eq!(
+        fs::read_to_string(show.join("Subs/en.srt")).unwrap(),
+        text.as_str()
+    );
+    assert_eq!(
+        read(&transfer, 2),
+        b"MZ..",
+        "what's shared on is the original"
+    );
+    for never in ["setup.exe", "readme.txt"] {
+        assert!(!show.join(never).exists(), "{never}");
+    }
+
+    for (index, path) in paths.iter().enumerate() {
+        transfer
+            .storage
+            .remove_file(index, Path::new(path))
+            .unwrap();
+    }
+    assert!(!show.join("Subs/en.srt").exists());
+    assert_eq!(fs::read(show.join("film.srt")).unwrap(), b"mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn subtitles_are_never_published_through_a_link() {
+    let text = SubtitleText::read(b"1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let transfer = open(tmp.path(), &["film.mkv", "Subs/en.srt"]);
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(tmp.path().join("downloads/show")).unwrap();
+    std::os::unix::fs::symlink(&outside, tmp.path().join("downloads/show/Subs")).unwrap();
+    assert!(transfer.factory.publish(HASH, 1, &text).is_err());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 
 #[test]
