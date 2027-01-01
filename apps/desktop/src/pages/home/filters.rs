@@ -108,32 +108,6 @@ impl Filters {
             Menu::Genre => self.genres.iter().map(String::as_str).collect(),
         }
     }
-
-    pub fn title(&self) -> String {
-        let single = self.genres.len() == 1 && self.categories.len() == 1;
-        let categories = self
-            .categories
-            .iter()
-            .map(|c| match (c, single) {
-                (Category::Movies, true) => "movies",
-                (Category::Shows, true) => "TV shows",
-                (Category::Anime, true) => "anime",
-                (c, false) => c.label(),
-            })
-            .collect::<Vec<_>>()
-            .join(" + ");
-        let genres = match self.genres.len() {
-            n @ 3.. => format!("{n} genres"),
-            _ => self.chosen(Menu::Genre).join(" + "),
-        };
-        match (categories.is_empty(), genres.is_empty()) {
-            (true, true) => "Everything".into(),
-            (true, false) => genres,
-            (false, true) => categories,
-            _ if single => format!("{genres} {categories}"),
-            _ => format!("{categories} · {genres}"),
-        }
-    }
 }
 
 fn toggle<T: Ord>(set: &mut BTreeSet<T>, value: Option<T>) {

@@ -16,9 +16,7 @@ use crate::app::ratings::badges;
 use crate::app::strip::strip;
 use crate::app::theme::{space, t, ty};
 use crate::app::topbar::BAR_H;
-use crate::app::widgets::{
-    Button, Size, Variant, cover, dotted, error_text, muted, page_title, skeleton,
-};
+use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, muted, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, Page, icons, on, scroller};
 use rlex_core::addons::Meta;
 use rlex_core::state::CatalogRef;
@@ -155,9 +153,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
     } else {
         shelves.pt(BAR_H + 24.0)
     };
-    if filtered {
-        shelves = shelves.child(page_title(s.home.filters.title()).px(space::PAGE));
-    } else {
+    if !filtered {
         shelves = shelves
             .children(continue_watching(s, scale))
             .children(recently_added(s, scale));

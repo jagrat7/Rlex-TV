@@ -32,7 +32,7 @@ Preconditions: the baseline.
 
 - **Home.** `$R wait "Popular movies"`. `$R shot home` shows artwork, `Play` and `More info`.
 - **Filters.** `$R click Type`, `$R click Movies`, `$R click Genre`,
-  `$R click Comedy`, `$R key Escape`. Home is headed `Comedy movies` and the buttons are an
+  `$R click Comedy`, `$R key Escape`. Home shows only matching rows and the buttons are an
   orange film strip and an orange tag with a `1`. Their accessible names are now `Type: Movies` and `Genre: Comedy`; reopen them
   and add **TV Shows** and **Action**. Check that all four choices stay checked and both movies and
   shows appear. Choosing **All** and **All genres** restores Home.

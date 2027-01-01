@@ -717,7 +717,6 @@ fn top_filters_intersect_and_clear_at_minimum_window_size() {
         assert_eq!(rt.state.nav.details[0].target.id, id);
         key(rt, Key::Escape);
     };
-    assert_eq!(rt.state.home.filters.title(), "Drama movies");
     opens(&mut rt, "m");
     choose(&mut rt, "choice-TV Shows");
     assert!(rt.find(second).is_some());
@@ -728,7 +727,6 @@ fn top_filters_intersect_and_clear_at_minimum_window_size() {
     choose(&mut rt, "choice-Movies");
     opens(&mut rt, "s");
     choose(&mut rt, "choice-TV Shows");
-    assert_eq!(rt.state.home.filters.title(), "Drama");
     choose(&mut rt, "choice-Anime");
     assert!(rt.find("filtered-0").is_none());
     choose(&mut rt, "choice-Action");
