@@ -102,6 +102,36 @@ impl TrackChoices {
 }
 
 impl Wanted {
+    pub(crate) fn from_parts(
+        lang: Option<String>,
+        title: Option<String>,
+        forced: bool,
+        place: usize,
+    ) -> Self {
+        Self {
+            lang,
+            title,
+            forced,
+            place,
+        }
+    }
+
+    pub(crate) fn lang(&self) -> Option<&str> {
+        self.lang.as_deref()
+    }
+
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub(crate) fn forced(&self) -> bool {
+        self.forced
+    }
+
+    pub(crate) fn place(&self) -> usize {
+        self.place
+    }
+
     fn of(track: &Track, place: usize) -> Self {
         let text = |text: &Option<String>| {
             let text = text.as_deref()?.trim();

@@ -1,5 +1,5 @@
 use super::WatchService;
-use crate::library::{Library, LibraryTitle, LocalFile, MATCHES_FILE};
+use crate::library::{Library, LibraryTitle, LocalFile};
 use crate::store::Store;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -11,19 +11,20 @@ pub struct LibraryService {
     library: Library,
     scanning: bool,
     decided: HashSet<PathBuf>,
+    db_files_synced: bool,
+    rules_loaded: bool,
 }
 
 impl LibraryService {
     pub fn load(store: &Store) -> Self {
-        let mut library: Library = store.load(Library::FILE);
-        library.upgrade_matcher();
-        library.rules = store.load(MATCHES_FILE);
-
+        let (library, rules_loaded) = store.load_library();
         Self {
             store: store.clone(),
             library,
             scanning: false,
             decided: HashSet::new(),
+            db_files_synced: true,
+            rules_loaded,
         }
     }
 
@@ -89,11 +90,11 @@ impl LibraryService {
     /// so does what the user decided while it ran.
     pub fn set_library(&mut self, history: &mut WatchService, mut library: Library) {
         library.keep_decisions(&self.library, &self.decided);
-        if library.carry_progress(&self.library, &mut history.watch) {
-            history.save_watch();
-        }
+        let delta = library.plan_carry_progress(&self.library, &history.watch);
+        history.apply_and_persist_delta(delta);
         let shared = std::mem::take(&mut self.library.shared);
         self.library = Library { shared, ..library };
+        self.db_files_synced = false;
     }
 
     /// Replaces what one computer shares.
@@ -103,16 +104,26 @@ impl LibraryService {
         shared.extend(files);
     }
 
-    pub fn finish_scan(&mut self, history: &mut WatchService, library: Library) {
-        self.set_library(history, library);
-        self.end_scan();
-        self.save_library();
-    }
-
-    fn save_library(&self) {
-        if let Err(err) = self.store.save(Library::FILE, &self.library) {
-            log::error!("saving the library: {err:#}");
+    pub fn finish_scan(&mut self, history: &mut WatchService, mut library: Library) {
+        library.keep_decisions(&self.library, &self.decided);
+        let delta = library.plan_carry_progress(&self.library, &history.watch);
+        let combined = history.combine_pending_delta(&delta);
+        match self.store.save_library_scan(&library, &combined) {
+            Ok(()) => {
+                history.watch.apply_delta(delta);
+                history.clear_pending_delta();
+                self.db_files_synced = true;
+            }
+            Err(err) => {
+                log::error!("saving the library: {err:#}");
+                history.watch.apply_delta(delta.clone());
+                history.defer_delta(delta);
+                self.db_files_synced = false;
+            }
         }
+        let shared = std::mem::take(&mut self.library.shared);
+        self.library = Library { shared, ..library };
+        self.end_scan();
     }
 }
 

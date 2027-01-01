@@ -10,7 +10,7 @@ is scripts/verify/rlex.
   key KEYS              in SendKeys' notation: {ESC}, {ENTER}, ^f, {RIGHT}
   wait TEXT [-Gone] [-Timeout S]   until some element's name contains TEXT
   shot NAME             screenshot and tree, into the evidence folder
-  data FILE             a file Rlex saved (settings.json, library.json, watch.json, sharing.json)
+  data FILE             a file Rlex saved (settings.json, sharing.json, rlex.db)
   restart               close and reopen Rlex on the same data
   down                  close it and delete what `up` made; keeps the evidence
 
@@ -134,7 +134,7 @@ switch ($Command) {
     [IO.File]::WriteAllText("$data\settings.json", $settings)
     Set-Content "$run\exe" $Exe
     Open-Rlex
-    Wait-For { Test-Path "$data\library.json" } 60 'the library scan' | Out-Null
+    Wait-For { (Test-Path "$data\rlex.db") -and (Elements | Where-Object { $_.Name.Contains('Zorbl Quux') }) } 60 'the library scan' | Out-Null
     "ready: $Exe`nevidence: $evidence"
   }
   'doctor' {
@@ -185,8 +185,18 @@ switch ($Command) {
   }
   'data' {
     if (-not (Test-Path "$data\$Text")) { Stop-With "Rlex hasn't saved $Text" }
-    Copy-Item "$data\$Text" "$evidence\$(Get-Date -Format HHmmss)-$Text"
-    Get-Content "$data\$Text" -Raw
+    $stamp = Get-Date -Format HHmmss
+    Copy-Item "$data\$Text" "$evidence\$stamp-$Text"
+    if ($Text -eq 'rlex.db') {
+      foreach ($suffix in '-wal', '-shm') {
+        if (Test-Path "$data\$Text$suffix") {
+          Copy-Item "$data\$Text$suffix" "$evidence\$stamp-$Text$suffix"
+        }
+      }
+      "copied to $evidence\$stamp-$Text"
+    } else {
+      Get-Content "$data\$Text" -Raw
+    }
   }
   'restart' { Close-Rlex; Open-Rlex; 'ready' }
   'down' {

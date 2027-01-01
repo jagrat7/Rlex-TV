@@ -44,20 +44,20 @@ Preconditions: the baseline.
   `rlex-player`, is in `$R tree`. By key: `$R key c`, `$R key Down` three times, `$R key Return` turns
   subtitles off. `$R key Escape` closes the menu, and a second one leaves: `$R tree "Full screen (F)"`.
 - **Tracks kept.** With subtitles off, open the menu, `$R click French --role "radio menu item"`, and
-  `$R data tracks.json` has `fre` and `off`. Leave, `$R restart`, play another episode and open the
+  `$R data tracks` has `fre` and `off`. Leave, `$R restart`, play another episode and open the
   menu: `French` and `Off` are ticked in `$R shot play-tracks-kept`. A video without French plays its
-  own default, and `tracks.json` stays as it was.
+  own default, and `track_choices` stays as it was.
 - **HDR.** Before `up`, or followed by `restart`, copy `assets/test/hdr.mkv` over a video in the library
   folder and play it: six grey bars, of 10, 50, 100, 203, 400 and 1,000 cd/m², each brighter than the
   one before. If the last four are the same white, the highlights are lost.
 - **Resting.** `sleep 4`, `$R tree Seek` finds nothing. `$R point`, and it does.
-- **Progress.** `$R data watch.json`. The entry for `S1 E1` has a `position` past 300 and a
+- **Progress.** `$R data watch`. The entry for `S1 E1` has a `position` past 300 and a
   `duration` of 600.
 - **Resume.** `$R key Escape`, `$R restart`, `$R click "My Library"`, `$R click "Zorbl Quux"`. The
   button reads `Resume from 5:` and some seconds. `$R click "Resume from" --has --role button`,
   `$R wait "Pause"`, and `$R tree ":"` is at that time or just after. `$R key Escape`.
 - **Watched.** Play `S1 E1`, `$R click Seek`, then `$R key Right` 25 times, which is past 90%.
-  `$R key Escape`. `$R data watch.json` has `"watched": true` for it, and `$R tree Watched` finds the
+  `$R key Escape`. `$R data watch` has `watched: 1` for it, and `$R tree Watched` finds the
   tick on its row. There's nothing to press to set or clear it.
 
 ## Gotchas

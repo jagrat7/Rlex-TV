@@ -25,7 +25,7 @@ and posters, and shows one card per title, however many files it has.
 Preconditions: the baseline. `library-add` and `library-empty` need `$R up --empty`.
 
 - **See the library.** `$R click "My Library"`. Cards `Inception` (2010) and `Zorbl Quux`
-  (2 episodes) show. `$R data library.json` has four files; Inception's have a `matched` id of
+  (2 episodes) show. `$R data library` has four files in `rlex.db`; Inception's have a `matched_id` of
   `tt1375666`, Zorbl Quux's have `null`.
 - **Copies.** `$R click "Inception"`, `$R wait "Sources (2)"`, `$R click "Sources (2)"`. The 1080p
   BluRay copy is listed above the 720p WEB-DL one.
@@ -34,16 +34,16 @@ Preconditions: the baseline. `library-add` and `library-empty` need `$R up --emp
 - **Find match.** On *Zorbl Quux*, `$R click "Find match"`, `$R key ctrl+a`,
   `$R type "Kimetsu no Yaiba"`, `$R key Return`. *Demon Slayer: Kimetsu no Yaiba* comes with
   `Also known as "Kimetsu no Yaiba" (TVmaze)`. Press it: the sheet becomes that show, and
-  `$R data matches.json` has the folder. It's still so after `$R restart`.
+  `$R data matches` has the folder. It's still so after `$R restart`.
 - **Pick a season.** In the same dialog a series has `Season…`, which lists the show's own seasons.
-  Pressing one puts the files there: the sheet opens on it, they say `On disk`, and `matches.json`
+  Pressing one puts the files there: the sheet opens on it, they say `On disk`, and `match_rules`
   has a `season`. Files numbered from the show's first episode (`- 25`) find their episode.
 - **Move some of the files.** `$R click "On disk" --role "page tab"`, then `Move` on a file. The
   dialog starts on `This file`, with `All files` and any other seasons and names beside it. The
   others stay where they were.
 - **While a scan runs.** All of this works during `Scanning…`, and holds once it's done.
 - **Undo it.** `$R click "On disk" --role "page tab"`, `$R click "Fix match"`. The dialog says what you
-  chose. `$R click "Use automatic match"`, `$R wait "Zorbl Quux"`, and `matches.json` is empty.
+  chose. `$R click "Use automatic match"`, `$R wait "Zorbl Quux"`, and `$R data matches` is empty.
 - **Remove a folder.** `$R click Close`, `$R click Settings`, `$R click "Remove this folder"`,
   `$R wait "No folders yet"`. `library_folders` in `$R data settings.json` is empty, and
   My Library says `Your library is empty`.

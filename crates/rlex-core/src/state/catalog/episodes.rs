@@ -53,7 +53,11 @@ impl CatalogService {
         match result {
             Ok(Some(ratings)) if !ratings.scores.is_empty() => {
                 self.episode_ratings.cache.insert(meta_id, ratings);
-                self.episode_ratings.cache.save(&self.store);
+                if let Some(entry) = self.episode_ratings.cache.entries.get(meta_id)
+                    && let Err(err) = self.store.upsert_episode_ratings(meta_id, entry)
+                {
+                    log::error!("saving episode ratings: {err:#}");
+                }
             }
             Ok(_) => {}
             Err(err) => log::warn!("episode ratings for {meta_id}: {err:#}"),

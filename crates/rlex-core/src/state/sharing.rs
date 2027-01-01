@@ -1,4 +1,3 @@
-use crate::library::Library;
 use crate::server::{Event, Server};
 use crate::sharing::{Device, Sharing};
 use crate::store::Store;
@@ -32,7 +31,7 @@ impl SharingService {
             self.config.port,
             self.config.name.clone(),
             self.config.devices.clone(),
-            self.store.root().join(Library::FILE),
+            self.store.db_path(),
             tell,
         )?;
         let addresses = crate::server::addresses();

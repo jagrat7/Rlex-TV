@@ -69,14 +69,11 @@ impl EpisodeRatingsCache {
     pub const FILE: &str = "episode_ratings.json";
 
     pub fn load(store: &store::Store) -> Self {
-        let mut cache: Self = store.load(Self::FILE);
-        let now = store::now();
-        cache.entries.retain(|_, entry| entry.is_fresh(now));
-        cache
+        store.load_episode_ratings()
     }
 
     pub fn save(&self, store: &store::Store) {
-        if let Err(err) = store.save(Self::FILE, self) {
+        if let Err(err) = store.save_episode_ratings_cache(self) {
             log::error!("saving episode ratings: {err:#}");
         }
     }
