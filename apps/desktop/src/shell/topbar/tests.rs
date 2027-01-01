@@ -215,57 +215,41 @@ fn the_page_scroll_bar_can_be_dragged_from_the_top_of_the_page() {
     assert!(after < before - 40.0, "dragging the thumb scrolls the page");
 }
 
-const MENUS: [(&str, &str); 2] = [
-    ("filter-category", "category-panel"),
-    ("filter-genre", "genre-panel"),
-];
-
-fn open_panels(rt: &Runtime<App>) -> Vec<&'static str> {
-    let panels = MENUS.map(|(_, panel)| panel);
-    panels
-        .into_iter()
-        .filter(|panel| rt.find(panel).is_some())
-        .collect()
-}
-
 #[test]
-fn a_filter_panel_opens_at_the_top_and_closes_from_anywhere_else() {
-    let (mut rt, scrolled) = scrolled_home();
-    for ((button, panel), (other, other_panel)) in [(MENUS[0], MENUS[1]), (MENUS[1], MENUS[0])] {
-        scroll_home(&mut rt, scrolled);
-        press(&mut rt, button);
-        assert_eq!(open_panels(&rt), [panel]);
-        let elements = rt.elements();
-        let pressed = elements.iter().find(|e| e.key.as_deref() == Some(button));
-        assert_eq!(pressed.unwrap().help, None, "no tooltip over the panel");
-        let (_, poster) = rt.find(POSTER).unwrap();
-        assert!(poster > BAR_H + 2.0, "{button} shows the top of the page");
+fn the_filter_panel_opens_at_the_top_and_closes_from_anywhere_else() {
+    let (mut rt, _) = scrolled_home();
+    let open = |rt: &Runtime<App>| rt.find("filter-panel").is_some();
+    press(&mut rt, "filters");
+    assert!(open(&rt));
+    let elements = rt.elements();
+    let pressed = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("filters"));
+    assert_eq!(pressed.unwrap().help, None, "no tooltip over the panel");
+    let (_, poster) = rt.find(POSTER).unwrap();
+    assert!(poster > BAR_H + 2.0, "it shows the top of the page");
+    press(&mut rt, "filters");
+    assert!(!open(&rt), "the button closes its own panel");
 
-        press(&mut rt, other);
-        assert_eq!(open_panels(&rt), [other_panel]);
-        press(&mut rt, other);
-        assert!(open_panels(&rt).is_empty(), "{other} closes its own panel");
+    press(&mut rt, "filters");
+    key(&mut rt, Key::Escape);
+    assert!(!open(&rt));
+    assert_eq!(rt.presented_focus_key(), Some("filters"));
 
-        press(&mut rt, button);
-        key(&mut rt, Key::Escape);
-        assert!(open_panels(&rt).is_empty());
-        assert_eq!(rt.presented_focus_key(), Some(button));
-
-        // The page, the empty part of the bar, and the search box.
-        let [x, y, _, h] = rect(&rt, "filters");
-        let (search_x, search_y) = rt.find(FIELD).unwrap();
-        for (x, y) in [(40.0, 700.0), (x - 20.0, y + h / 2.0), (search_x, search_y)] {
-            press(&mut rt, button);
-            assert_eq!(open_panels(&rt), [panel]);
-            click(&mut rt, x, y);
-            assert!(open_panels(&rt).is_empty(), "a press at {x}, {y} closes it");
-            assert!(rt.state.nav.details.is_empty(), "and does nothing else");
-        }
+    // The page, the empty part of the bar, and the search box.
+    let [x, y, _, h] = rect(&rt, "filters");
+    let (search_x, search_y) = rt.find(FIELD).unwrap();
+    for (x, y) in [(40.0, 700.0), (x - 20.0, y + h / 2.0), (search_x, search_y)] {
+        press(&mut rt, "filters");
+        assert!(open(&rt));
+        click(&mut rt, x, y);
+        assert!(!open(&rt), "a press at {x}, {y} closes it");
+        assert!(rt.state.nav.details.is_empty(), "and does nothing else");
     }
 }
 
 #[test]
-fn the_filter_buttons_keep_their_size_and_name_every_choice() {
+fn the_filter_button_keeps_its_size_and_names_every_choice() {
     let mut rt = runtime();
     let titles: Vec<Meta> = serde_json::from_value(serde_json::json!([{
         "id": "tt1", "type": "movie", "name": "Film",
@@ -279,55 +263,48 @@ fn the_filter_buttons_keep_their_size_and_name_every_choice() {
         }
     });
     settle(&mut rt);
-    let steps = [
-        ("", ["Type", "Genre"]),
-        ("Movies", ["Type: Movies", "Genre"]),
-        ("Documentary", ["Type: Movies", "Genre: Documentary"]),
+    // Each choice, the button's name after it, and the counts it shows. A
+    // single type has none: its own icon says it.
+    let steps: [(&str, &str, &[&str]); 7] = [
+        ("", "Filters", &[]),
+        ("Movies", "Filters: Movies", &[]),
+        ("Documentary", "Filters: Movies · Documentary", &["1"]),
         (
             "Adventure",
-            ["Type: Movies", "Genre: Adventure + Documentary"],
+            "Filters: Movies · Adventure + Documentary",
+            &["2"],
         ),
         (
             "TV Shows",
-            ["Type: Movies + TV Shows", "Genre: Adventure + Documentary"],
+            "Filters: Movies + TV Shows · Adventure + Documentary",
+            &["2", "2"],
         ),
         (
             "Action",
-            [
-                "Type: Movies + TV Shows",
-                "Genre: Action + Adventure + Documentary",
-            ],
+            "Filters: Movies + TV Shows · Action + Adventure + Documentary",
+            &["2", "3"],
         ),
-        (
-            "Anime",
-            [
-                "Type: Movies + TV Shows + Anime",
-                "Genre: Action + Adventure + Documentary",
-            ],
-        ),
+        ("All", "Filters: Action + Adventure + Documentary", &["3"]),
     ];
-    for (chosen, labels) in steps {
+    for (chosen, name, counts) in steps {
         if !chosen.is_empty() {
-            let (menu, _) = MENUS[usize::from(!["Movies", "TV Shows", "Anime"].contains(&chosen))];
-            press(&mut rt, menu);
+            press(&mut rt, "filters");
             press(&mut rt, &format!("choice-{chosen}"));
             key(&mut rt, Key::Escape);
         }
-        for ((button, _), label) in MENUS.into_iter().zip(labels) {
-            let elements = rt.elements();
-            let found = elements.iter().find(|e| e.key.as_deref() == Some(button));
-            let found = found.unwrap();
-            assert_eq!(found.label.as_deref(), Some(label));
-            assert_eq!(found.help.as_deref(), Some(label), "the tooltip");
-            // No count when nothing is chosen, or when a type's own icon says it.
-            let chosen = label.split(": ").nth(1).map(|c| c.split(" + ").count());
-            let count = chosen.filter(|n| *n > 1 || label.starts_with("Genre"));
-            let shown = elements.iter().find_map(|e| {
-                let text = e.text.clone()?;
-                e.path.contains(&format!("{button}/")).then_some(text)
-            });
-            assert_eq!(shown, count.map(|n| n.to_string()), "{label}");
-        }
+        let elements = rt.elements();
+        let button = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("filters"))
+            .unwrap();
+        assert_eq!(button.label.as_deref(), Some(name));
+        assert_eq!(button.help.as_deref(), Some(name), "the tooltip");
+        let shown: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.contains("/filters/"))
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert_eq!(shown, counts, "{name}");
         for parked in [false, true] {
             rt.update(move |s, _| {
                 s.nav.parked = Vec::new();
@@ -344,9 +321,8 @@ fn the_filter_buttons_keep_their_size_and_name_every_choice() {
             for w in [800.0, 960.0, 1280.0] {
                 rt.set_viewport((w, 600.0), 1.0);
                 settle(&mut rt);
-                let bar: Vec<_> = ["brand", "nav", "filter-category", "filter-genre", FIELD]
+                let bar: Vec<_> = ["brand", "nav", "filters", FIELD, "Settings"]
                     .into_iter()
-                    .chain(["Settings"])
                     .map(|key| (key, rect(&rt, key)))
                     .collect();
                 for pair in bar.windows(2) {
@@ -357,12 +333,12 @@ fn the_filter_buttons_keep_their_size_and_name_every_choice() {
                     );
                 }
                 assert!(bar[0].1[0] >= 0.0);
-                let [x, _, settings, _] = bar[5].1;
+                let [x, _, settings, _] = bar[4].1;
                 assert!(
                     x + settings <= w - 31.0,
                     "{w}, {chosen}, back {parked}: {x}"
                 );
-                assert!(bar[2].1[2] == 34.0 && bar[3].1[2] == 34.0 && bar[4].1[2] >= 129.0);
+                assert!(bar[2].1[2] == 90.0 && bar[3].1[2] >= 129.0);
             }
         }
         rt.update(|s, _| s.nav.parked = Vec::new());

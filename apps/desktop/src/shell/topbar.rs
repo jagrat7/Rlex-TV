@@ -66,7 +66,7 @@ pub fn bar(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     bar.child(brand(s))
         .child(nav(s, cx))
         .child(spacer())
-        .children((s.nav.page == Page::Home).then(|| home::filters::buttons(s, layer)))
+        .children((s.nav.page == Page::Home).then(|| home::filters::button(s, layer)))
         .child({
             let field = TextInput::new(&s.search.edit)
                 .placeholder("Titles, people, genres")

@@ -685,37 +685,18 @@ fn top_filters_intersect_and_clear_at_minimum_window_size() {
         }];
     });
     settle(&mut rt);
-    let fits = |rt: &Runtime<App>, panel: &str| {
-        let ([x, y, w, h], _) = rt.presented(panel).unwrap();
-        assert!(x >= 0.0 && x + w <= 960.0 && y >= 0.0 && y + h <= 600.0);
-    };
-    press(&mut rt, "filter-category");
-    fits(&rt, "category-panel");
+    // One panel takes a type and a genre without closing.
+    press(&mut rt, "filters");
+    let ([x, y, w, h], _) = rt.presented("filter-panel").unwrap();
+    assert!(x >= 0.0 && x + w <= 960.0 && y >= 0.0 && y + h <= 600.0);
     press(&mut rt, "choice-Movies");
-    // One press on the other button swaps the panels.
-    press(&mut rt, "filter-genre");
-    assert!(rt.find("category-panel").is_none());
-    fits(&rt, "genre-panel");
     press(&mut rt, "choice-Drama");
     key(&mut rt, Key::Escape);
-    assert!(rt.find("genre-panel").is_none());
+    assert!(rt.find("filter-panel").is_none());
     let first = "filtered-0/scroll/#0/0/poster";
     let second = "filtered-0/scroll/#0/1/poster";
     let choose = |rt: &mut Runtime<App>, choice: &str| {
-        let category = [
-            "choice-All",
-            "choice-Movies",
-            "choice-TV Shows",
-            "choice-Anime",
-        ];
-        press(
-            rt,
-            if category.contains(&choice) {
-                "filter-category"
-            } else {
-                "filter-genre"
-            },
-        );
+        press(rt, "filters");
         press(rt, choice);
         key(rt, Key::Escape);
     };
@@ -744,10 +725,10 @@ fn top_filters_intersect_and_clear_at_minimum_window_size() {
     choose(&mut rt, "choice-All");
     assert!(rt.find("billboard").is_some());
     // Only Home is filtered, and leaving it closes the panel.
-    press(&mut rt, "filter-genre");
+    press(&mut rt, "filters");
     rt.update(|s, tx| s.act(Action::Go(Page::Library), tx));
     settle(&mut rt);
-    assert!(rt.find("filters").is_none() && rt.find("genre-panel").is_none());
+    assert!(rt.find("filters").is_none() && rt.find("filter-panel").is_none());
 }
 
 #[test]
