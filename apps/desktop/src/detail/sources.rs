@@ -241,16 +241,12 @@ fn episode_row(
             Tone::Accent,
         ));
     }
-    match files.len() {
-        0 => {}
-        1 => {
-            let place = files[0]
-                .remote
-                .as_ref()
-                .map_or("On disk".to_string(), |r| format!("On {}", r.computer));
-            title_line = title_line.child(tag(place, Tone::Neutral));
-        }
-        n => title_line = title_line.child(tag(format!("{n} copies"), Tone::Neutral)),
+    if !files.is_empty() {
+        let place = crate::app::poster::remote_label(&files).unwrap_or_else(|| match files.len() {
+            1 => "On disk".into(),
+            n => format!("{n} copies"),
+        });
+        title_line = title_line.child(tag(place, Tone::Neutral));
     }
     let mut details = col().gap(4.0).grow(1.0).shrink().child(title_line);
     if !subtitle.is_empty() {

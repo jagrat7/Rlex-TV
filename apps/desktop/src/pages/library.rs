@@ -11,12 +11,12 @@ use rune::{Cx, El, FileDialogOptions, GrowthSpec, Tx, col, row};
 
 use crate::app::grid::Grid;
 use crate::app::home::title_card_actions;
-use crate::app::poster::Card;
+use crate::app::poster::{Card, remote_label};
 use crate::app::theme::space;
 use crate::app::topbar::BAR_H;
 use crate::app::widgets::{Button, Size, Variant, busy, empty_state, page_title};
 use crate::app::{Action, App, DetailTarget, Page, icons, scroller};
-use rlex_core::library::{Library, LibraryTitle};
+use rlex_core::library::{Library, LibraryTitle, LocalFile};
 
 impl App {
     /// Asks for a folder and adds it to the library.
@@ -80,6 +80,12 @@ impl App {
     /// title is about nothing once the scan has matched its files.
     pub(crate) fn take_library(&mut self, library: Library) {
         self.collection.set_library(&mut self.history, library);
+        self.refresh_library_sheets();
+    }
+
+    pub(crate) fn take_shared(&mut self, token: &str, files: Vec<LocalFile>) {
+        self.collection.set_shared(token, files);
+        self.sync_home();
         self.refresh_library_sheets();
     }
 
@@ -172,21 +178,31 @@ fn add_folder_button(key: &str, size: Size) -> El {
         .build()
 }
 
-/// The year for a movie; the episode count for a show.
+pub(crate) fn library_caption(title: &LibraryTitle) -> Option<String> {
+    if title.kind != "series" {
+        return title.year.clone();
+    }
+    let episodes: std::collections::HashSet<_> = title
+        .files
+        .iter()
+        .filter(|f| f.extra().is_none())
+        .map(LocalFile::video_id)
+        .collect();
+    match episodes.len() {
+        0 => None,
+        1 => Some("1 episode".into()),
+        n => Some(format!("{n} episodes")),
+    }
+}
+
 fn title_card(s: &App, i: usize, title: &LibraryTitle, width: f32, scale: f32) -> El {
-    let subtitle = match title.kind.as_str() {
-        "series" => match title.videos().len() {
-            1 => "1 episode".to_string(),
-            n => format!("{n} episodes"),
-        },
-        _ => title.year.clone().unwrap_or_default(),
-    };
     let target = DetailTarget::from_title(title);
     title_card_actions(
         s,
         Card::new(format!("{i}"), title.name.clone())
             .poster(title.poster.as_deref())
-            .subtitle(Some(subtitle))
+            .subtitle(library_caption(title))
+            .availability(remote_label(&title.files))
             .width(width)
             .busy(s.is_starting(&title.meta_id)),
         &title.kind,

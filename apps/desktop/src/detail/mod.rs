@@ -619,7 +619,8 @@ fn actions(s: &App, d: &Detail) -> El {
             Some((_, Load::Ready(results))) => results.playable().count(),
             _ => 0,
         };
-        let count = found + s.collection.local_files(&d.target.id, None).len();
+        let files = s.collection.local_files(&d.target.id, None);
+        let count = found + files.len();
         out = out.child(
             Button::new(if count == 0 {
                 "Sources".to_string()
@@ -641,6 +642,12 @@ fn actions(s: &App, d: &Detail) -> El {
             })
             .build(),
         );
+        if let Some(place) = crate::app::poster::remote_label(&files) {
+            out = out.child(crate::app::widgets::tag(
+                place,
+                crate::app::widgets::Tone::Neutral,
+            ));
+        }
     }
     out
 }
