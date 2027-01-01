@@ -1,13 +1,13 @@
-//! Episode scores: the Ratings view of a series, a heatmap with a row per
-//! season. They come from [`rlex_core::episode_ratings`].
+//! Episode scores: a heatmap under a series' cast, with a row per season.
+//! They come from [`rlex_core::episode_ratings`].
 
 use std::f32::consts::FRAC_PI_2;
 
 use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
 
 use crate::app::detail::Detail;
-use crate::app::theme::{motion, t, ty};
-use crate::app::widgets::cover;
+use crate::app::theme::{t, ty};
+use crate::app::widgets::{cover, heading};
 use crate::app::{App, icons};
 use rlex_core::addons::{Meta, Video};
 use rlex_core::episode_ratings::EpisodeRatings;
@@ -22,14 +22,6 @@ const HUGE: usize = 200;
 /// light ink on a top score drops under 4.8:1.
 const RAMP_TOP: f32 = 0.64;
 
-/// How a series' episodes are shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EpisodesTab {
-    #[default]
-    List,
-    Ratings,
-}
-
 impl App {
     /// Refreshes a series' episode scores. The sheet does without if none come.
     pub fn load_episode_ratings(&mut self, meta: &Meta) {
@@ -42,7 +34,7 @@ impl App {
         });
     }
 
-    /// From the heatmap to that episode in the list, without asking for its
+    /// From the heatmap up to that episode in the list, without asking for its
     /// sources.
     pub fn reveal_episode(&mut self, id: u64, video_id: String, tx: &mut Tx) {
         let Some(d) = self.detail_mut(id) else { return };
@@ -51,63 +43,12 @@ impl App {
             .and_then(|m| m.videos.iter().find(|v| v.id == video_id))
             .and_then(|v| v.season);
         let Some(season) = season else { return };
-        d.tab = EpisodesTab::List;
         d.season = Some(season);
         d.show_sources = false;
         d.episode = None;
         d.streams = None;
         tx.scroll_into_view(format!("ep-{video_id}"));
     }
-}
-
-/// `Episodes | Ratings`, beside the Episodes heading.
-pub fn tabs(id: u64, current: EpisodesTab) -> El {
-    let th = t();
-    let segment = |key: &str, label: &str, tab: EpisodesTab| {
-        let selected = current == tab;
-        row()
-            .key(key)
-            .h(26.0)
-            .px(12.0)
-            .center()
-            .radius(13.0)
-            .fill(if selected {
-                th.text
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(if selected {
-                Color::TRANSPARENT
-            } else {
-                th.hover
-            })
-            .cursor(Cursor::Pointer)
-            .role("tab")
-            .checked(selected)
-            .focusable(true)
-            .motion(motion::QUICK)
-            .on_press(move |s: &mut App| {
-                if let Some(d) = s.detail_mut(id) {
-                    d.tab = tab;
-                }
-            })
-            .child(
-                text(label.to_string())
-                    .font(ty::SMALL_STRONG)
-                    .color(if selected { th.bg } else { th.text }),
-            )
-    };
-    row()
-        .key("episode-tabs")
-        .h(32.0)
-        .px(3.0)
-        .gap(2.0)
-        .center_y()
-        .radius(16.0)
-        .fill(th.raised2)
-        .role("tablist")
-        .child(segment("tab-list", "Episodes", EpisodesTab::List))
-        .child(segment("tab-ratings", "Ratings", EpisodesTab::Ratings))
 }
 
 /// The lowest and highest score of the show, for the colour ramp.
@@ -156,9 +97,18 @@ fn columns(avail: f32, longest: usize) -> (usize, f32) {
     (cols, cell)
 }
 
-/// The Ratings view: every season's episodes, coloured by score. `width` is
-/// the room it has.
-pub fn heatmap(s: &App, d: &Detail, meta: &Meta, ratings: &EpisodeRatings, width: f32) -> El {
+/// The section, or `None` until most of a series' episodes have scores.
+/// `width` is the room it has.
+pub fn section(s: &App, d: &Detail, width: f32) -> Option<El> {
+    let meta = d.meta()?;
+    let ratings = s.catalog.episode_ratings(&meta.id)?;
+    ratings
+        .covers(meta)
+        .then(|| heatmap(s, d, meta, ratings, width))
+}
+
+/// Every season's episodes, coloured by score.
+fn heatmap(s: &App, d: &Detail, meta: &Meta, ratings: &EpisodeRatings, width: f32) -> El {
     let th = t();
     let seasons: Vec<(u32, Vec<&Video>)> = meta
         .seasons()
@@ -236,12 +186,7 @@ pub fn heatmap(s: &App, d: &Detail, meta: &Meta, ratings: &EpisodeRatings, width
                 .w_full()
                 .gap(12.0)
                 .center_y()
-                .child(
-                    text("Episode ratings")
-                        .font(ty::SUBHEAD)
-                        .color(th.text)
-                        .grow(1.0),
-                )
+                .child(heading("Episode ratings").grow(1.0))
                 .child(legend(range)),
         )
         .child(grid)

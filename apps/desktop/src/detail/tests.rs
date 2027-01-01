@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use rune::{Key, Runtime};
 
 use crate::app::detail::Info;
-use crate::app::detail::episode_ratings::EpisodesTab;
 use crate::app::detail::match_dialog::MatchDialog;
 use crate::app::{App, DetailTarget, Load};
 use crate::tests::{key, press, runtime, settle};
 use rlex_core::addons::Meta;
+use rlex_core::cast::Person;
 use rlex_core::episode_ratings::EpisodeRatings;
 use rlex_core::library::{Library, LocalFile, Match, MatchSuggestion, parse_name};
 
@@ -185,29 +185,40 @@ fn a_finished_episode_says_so_without_a_control() {
 }
 
 #[test]
-fn the_heatmap_takes_the_lists_place_and_a_cell_goes_back_to_it() {
+fn the_heatmap_sits_under_the_cast_and_a_cell_reveals_its_episode() {
     let mut rt = opened(show(2, 12));
-    // Nothing to switch to until there are scores.
-    assert!(!has(&rt, "episode-tabs"));
+    rt.set_viewport((1280.0, 4000.0), 1.0);
+    rt.update(|s, _| {
+        s.nav.details[0].cast = Some(Load::Ready(vec![Person {
+            name: "Ada".into(),
+            role: None,
+            portrait: Some("https://example.invalid/ada.jpg".into()),
+        }]));
+    });
+    settle(&mut rt);
+    // No section until there are scores.
+    assert!(!has(&rt, "heatmap"));
     rate(&mut rt);
-    press(&mut rt, "tab-ratings");
-    assert!(has(&rt, "heatmap") && has(&rt, "cell-tt1:2:12"));
-    assert!(!has(&rt, "ep-tt1:1:1") && !has(&rt, "seasons"));
+    assert!(!has(&rt, "tab-list") && !has(&rt, "tab-ratings"));
+    assert!(has(&rt, "ep-tt1:1:1") && has(&rt, "seasons"));
+    let top = |key: &str| {
+        let elements = rt.elements();
+        let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("{key} is built")).rect[1]
+    };
+    assert!(top("episodes") < top("cast") && top("cast") < top("ratings"));
 
     press(&mut rt, "cell-tt1:2:5");
     let d = &rt.state.nav.details[0];
-    assert_eq!(d.tab, EpisodesTab::List);
     assert_eq!(d.season, Some(2));
     assert!(d.episode.is_none() && d.streams.is_none());
-    assert!(has(&rt, "ep-tt1:2:5") && !has(&rt, "heatmap"));
+    assert!(has(&rt, "ep-tt1:2:5") && has(&rt, "heatmap"));
 
     // In a window too short for the list, it scrolls to the episode.
     rt.set_viewport((1280.0, 800.0), 1.0);
-    rt.update(|s, tx| {
-        let id = s.nav.details[0].id;
-        s.reveal_episode(id, "tt1:2:12".into(), tx);
-    });
+    rt.update(|_, tx| tx.scroll_into_view("cell-tt1:2:12"));
     settle(&mut rt);
+    press(&mut rt, "cell-tt1:2:12");
     let sheet = format!("detail-{}", rt.state.nav.details[0].id);
     let rect = |key: &str| {
         let elements = rt.elements();
@@ -223,14 +234,15 @@ fn the_heatmap_takes_the_lists_place_and_a_cell_goes_back_to_it() {
 
 #[test]
 fn a_long_shows_seasons_stay_folded_until_pressed() {
-    let mut rt = opened(show(3, 70));
+    // Over 200 episodes, with short seasons so the scores are in the window.
+    let mut rt = opened(show(21, 10));
+    rt.set_viewport((1280.0, 4000.0), 1.0);
     rate(&mut rt);
-    press(&mut rt, "tab-ratings");
     assert!(has(&rt, "summary-1") && has(&rt, "summary-3"));
     assert!(!has(&rt, "cell-tt1:1:1"));
 
     press(&mut rt, "summary-2");
-    assert!(has(&rt, "cell-tt1:2:70"));
+    assert!(has(&rt, "cell-tt1:2:10"));
     assert!(!has(&rt, "cell-tt1:1:1") && !has(&rt, "cell-tt1:3:1"));
 
     press(&mut rt, "summary-2");

@@ -6,7 +6,6 @@
 use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::app::detail::Detail;
-use crate::app::detail::episode_ratings::{EpisodesTab, heatmap, tabs};
 use crate::app::detail::match_dialog;
 use crate::app::format::{
     fmt_bytes, fmt_clock, fmt_date, fmt_minutes, fmt_time_left, runtime_minutes,
@@ -24,10 +23,8 @@ use rlex_core::library::LocalFile;
 use rlex_core::services::{FoundStream, StreamResults};
 use rlex_core::watch::PlayItem;
 
-pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El {
+pub fn episodes(s: &App, d: &Detail, meta: &Meta, scale: f32) -> El {
     let scores = s.catalog.episode_ratings(&meta.id);
-    let covered = scores.filter(|scores| scores.covers(meta));
-    let heat = covered.filter(|_| d.tab == EpisodesTab::Ratings);
     let seasons = meta.seasons();
     let season = d.season.or_else(|| seasons.first().copied());
     let next = next_up(meta, s.history.watch()).map(|v| v.id.clone());
@@ -49,11 +46,10 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El 
     for &n in &seasons {
         picker = picker.child(season_pill(d.id, Some(n), !local && season == Some(n)));
     }
-    let list = match (heat, season) {
-        (Some(scores), _) => heatmap(s, d, meta, scores, width),
+    let list = match season {
         _ if local => local_body(s, d),
-        (None, None) => muted("No episodes listed yet."),
-        (None, Some(n)) => col().key(format!("season-{n}")).w_full().gap(4.0).children(
+        None => muted("No episodes listed yet."),
+        Some(n) => col().key(format!("season-{n}")).w_full().gap(4.0).children(
             meta.episodes(n).into_iter().map(|video| {
                 episode_row(
                     s,
@@ -67,18 +63,12 @@ pub fn episodes(s: &App, d: &Detail, meta: &Meta, width: f32, scale: f32) -> El 
             }),
         ),
     };
-    let mut header = row()
+    let header = row()
         .gap(24.0)
         .center_y()
         .flex_wrap()
-        .child(heading("Episodes"));
-    if covered.is_some() {
-        header = header.child(tabs(d.id, d.tab));
-    }
-    // The heatmap shows every season at once.
-    if heat.is_none() {
-        header = header.child(picker);
-    }
+        .child(heading("Episodes"))
+        .child(picker);
     col()
         .key("episodes")
         .w_full()

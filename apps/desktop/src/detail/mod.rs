@@ -27,7 +27,6 @@ use crate::app::ratings::badges;
 use crate::app::theme::{float_shadow, motion, space, t, ty};
 use crate::app::widgets::{Button, Size, Variant, cover, dotted, error_text, progress, skeleton};
 use crate::app::{Action, App, DetailTarget, Load, icons};
-use episode_ratings::EpisodesTab;
 use match_dialog::MatchDialog;
 use rlex_core::addons::Meta;
 use rlex_core::cast::Person;
@@ -49,8 +48,6 @@ pub struct Detail {
     pub streams: Option<(String, Load<StreamResults>)>,
     /// Whether a movie's source list is folded out.
     pub show_sources: bool,
-    /// A series' episodes as a list, or their scores.
-    pub tab: EpisodesTab,
     /// The season unfolded in a long show's scores.
     pub expanded_season: Option<u32>,
     /// Find match or Fix match, over the sheet.
@@ -146,7 +143,6 @@ impl App {
             episode: None,
             streams: None,
             show_sources: false,
-            tab: EpisodesTab::default(),
             expanded_season: None,
             match_dialog: MatchDialog::default(),
             cast: None,
@@ -362,12 +358,15 @@ pub fn sheet(s: &App, d: &Detail, cx: &mut Cx<App>) -> El {
                 .px(space::PAGE)
                 .pt(8.0)
                 .pb(8.0)
-                // Inside the panel's border and the page margins.
-                .child(body(s, d, width - 2.0 * space::PAGE - 2.0, scale)),
+                .child(body(s, d, scale)),
         );
     // Under the episodes, so they stay where Play left off.
     if let Some(cast) = cast::section(s, d, scale) {
         content = content.child(col().key("cast").w_full().pt(space::SECTION).child(cast));
+    }
+    // Inside the panel's border and the page margins.
+    if let Some(ratings) = episode_ratings::section(s, d, width - 2.0 * space::PAGE - 2.0) {
+        content = content.child(ratings.px(space::PAGE).pt(space::SECTION));
     }
     if let Some(similar) = similar(s, d, scale) {
         content = content.child(col().w_full().pt(space::SECTION).child(similar));
@@ -645,7 +644,7 @@ fn actions(s: &App, d: &Detail) -> El {
     out
 }
 
-fn body(s: &App, d: &Detail, width: f32, scale: f32) -> El {
+fn body(s: &App, d: &Detail, scale: f32) -> El {
     match &d.info {
         Info::Loading => col()
             .w_full()
@@ -669,7 +668,7 @@ fn body(s: &App, d: &Detail, width: f32, scale: f32) -> El {
         }
         Info::Local => crate::app::sources::local_body(s, d),
         Info::Ready(meta) if meta.kind == "series" => {
-            crate::app::sources::episodes(s, d, meta, width, scale)
+            crate::app::sources::episodes(s, d, meta, scale)
         }
         Info::Ready(meta) => match d.show_sources {
             true => crate::app::sources::movie_sources(s, d, meta),
