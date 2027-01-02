@@ -148,12 +148,14 @@ impl Shared {
                             {
                                 pace = None;
                                 log::info!("the graphics card is late: drawing more simply");
-                                // mpv's own profile for this, which would also let
-                                // gradients show bands.
+                                // mpv's own profile for this disables dithering and
+                                // dynamic HDR peak detection; keep both so gradients
+                                // and HDR tone mapping stay consistent mid-film.
                                 // SAFETY: this thread destroys the handle, after this loop.
                                 unsafe {
                                     api.command(mpv, 0, &["apply-profile", "fast"]);
                                     api.command(mpv, 0, &["set", "dither", "fruit"]);
+                                    api.command(mpv, 0, &["set", "hdr-compute-peak", "auto"]);
                                 }
                             }
                         }
@@ -214,8 +216,11 @@ impl Shared {
     fn report(&self, api: &Api, mpv: Handle) {
         let get = |name| property(api, mpv, name);
         let (tally, size) = self.pictures.tally();
+        let presented = self.pictures.take_present_tally();
+        let import_path = self.pictures.bell().last_import_path();
         log::debug!(
-            "playback: {} {}x{} {} fps, {}, decoder {}; drawn on the {} at {}x{}: {}, not shown: {}, window drawn: {}; \
+            "playback: {} {}x{} {} fps, {}, decoder {}; drawn on the {} ({:?}) at {}x{}: {}, \
+             not shown: {}, window drawn: {}, presented: {} ({} unique, {} repeats, {} timestamped); \
              since the start, late: {}, not decoded: {}",
             get(c"video-format"),
             get(c"video-params/w"),
@@ -228,11 +233,16 @@ impl Shared {
             } else {
                 "processor"
             },
+            import_path,
             size[0],
             size[1],
             tally.drawn,
             tally.unseen,
             tally.window,
+            presented.presented,
+            presented.unique,
+            presented.repeated,
+            presented.timestamped,
             get(c"frame-drop-count"),
             get(c"decoder-frame-drop-count"),
         );

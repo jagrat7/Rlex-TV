@@ -11,8 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
-use rune::{El, NativeSurface, SurfaceFit};
+use rune::{El, NativeSurface, NativeSurfaceId, SurfaceFit, wgpu};
 use serde::{Deserialize, Serialize};
+
+use crate::present::{PresentCounter, PresentTally, PresentTracker};
 
 /// One to draw into, one waiting for the window, two being fetched.
 const PAGES: usize = 4;
@@ -88,6 +90,8 @@ pub struct Pictures {
     /// on the processor: then it's in the view so that clearing it draws the
     /// window that shows it.
     bell: NativeSurface,
+    /// Window presentation counts for frames sampled from `bell`.
+    present: Arc<PresentCounter>,
     /// Has the graphics card fail at the next picture.
     #[cfg(test)]
     pub(crate) lost: AtomicBool,
@@ -206,6 +210,14 @@ impl Pictures {
         (std::mem::take(&mut s.tally), s.size)
     }
 
+    pub(crate) fn present_counter(&self) -> &Arc<PresentCounter> {
+        &self.present
+    }
+
+    pub(crate) fn take_present_tally(&self) -> PresentTally {
+        self.present.take()
+    }
+
     pub fn stop(&self) {
         self.change(|s| s.stop = true);
     }
@@ -268,7 +280,7 @@ impl Pictures {
             let size = page.size;
             let painted = match page.buffer.get_mapped_range_mut(..) {
                 Ok(mut view) => {
-                    let into = view.slice(..).as_raw_element_ptr().as_ptr();
+                    let into = view.as_mut_ptr();
                     paint(size, stride(size) as usize, into, blank || size != drawn)
                 }
                 Err(err) => {
@@ -388,6 +400,17 @@ pub struct Screen {
     gpu: Option<Gpu>,
     /// The device last named as the window's.
     noted: Option<DeviceKey>,
+    present: Option<PresentTracker>,
+    watched: Option<NativeSurfaceId>,
+}
+
+impl Screen {
+    pub fn with_present(present: PresentTracker) -> Self {
+        Self {
+            present: Some(present),
+            ..Self::default()
+        }
+    }
 }
 
 struct Gpu {
@@ -419,6 +442,13 @@ impl<S: Shows> Compositor<S> for Screen {
         let black = [0.0, 0.0, 0.0, 1.0];
         if pictures.on_gpu() {
             self.gpu = None;
+            if let Some(present) = &self.present {
+                let id = pictures.bell().id();
+                if self.watched != Some(id) {
+                    present.watch(id, pictures.present_counter());
+                    self.watched = Some(id);
+                }
+            }
             pictures.count_window();
             f.prepare_ui();
             return f.ui.draw_with(f.encoder, f.target, black, &mut |_, _| {});
@@ -634,6 +664,7 @@ fn pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    wgpu::register_wgsl_compiler();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("video"),
         source: wgpu::ShaderSource::Wgsl(include_str!("picture.wgsl").into()),

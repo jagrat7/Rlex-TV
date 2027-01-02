@@ -58,22 +58,80 @@ fn hlg_to_light(v: vec3<f32>) -> vec3<f32> {
     return 1000.0 * scene * pow(max(luma, 1e-6), 0.2);
 }
 
-// Leaves the dark and middle tones and eases what's brighter in under white (ITU-R BT.2390).
+// Two-segment monotonic Hermite spline in PQ space: lifts dark/mid tones gently toward
+// libplacebo's spline look while compressing highlights smoothly under SDR white.
 fn ease(light: f32) -> f32 {
-    let top = light_to_pq(place.peak);
-    let white = light_to_pq(place.white) / top;
-    let v = min(light_to_pq(light) / top, 1.0);
-    let knee = 1.5 * white - 0.5;
-    if v <= knee {
-        return light;
+    if light <= 0.0 {
+        return 0.0;
     }
-    let t = (v - knee) / (1.0 - knee);
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let eased = (2.0 * t3 - 3.0 * t2 + 1.0) * knee
-        + (t3 - 2.0 * t2 + t) * (1.0 - knee)
-        + (3.0 * t2 - 2.0 * t3) * white;
-    return pq_to_light(vec3<f32>(eased * top)).x;
+    let src_max = light_to_pq(max(place.peak, place.white));
+    let dst_max = light_to_pq(place.white);
+    if src_max <= dst_max + 1e-5 {
+        return min(light, place.white);
+    }
+    let x = min(light_to_pq(light), src_max);
+    let ref_span = light_to_pq(1000.0) - dst_max;
+    let blend = clamp((src_max - dst_max) / max(ref_span, 1e-5), 0.0, 1.0);
+    let kx = min(light_to_pq(40.0), dst_max * 0.82);
+    let ky = min(kx * (1.0 + 0.045 * blend), dst_max * 0.82);
+    let sec_lo = ky / max(kx, 1e-6);
+    let sec_hi = (dst_max - ky) / max(src_max - kx, 1e-6);
+    let s0 = min(1.0, 2.5 * sec_lo);
+    let s1 = min(1.0 - 0.48 * blend, 2.5 * min(sec_lo, sec_hi));
+    var pq: f32;
+    if x <= kx {
+        let t = x / max(kx, 1e-6);
+        let t2 = t * t;
+        let t3 = t2 * t;
+        pq = (t3 - 2.0 * t2 + t) * (s0 * kx)
+            + (-2.0 * t3 + 3.0 * t2) * ky
+            + (t3 - t2) * (s1 * kx);
+    } else {
+        let dx = max(src_max - kx, 1e-6);
+        let t = (x - kx) / dx;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        pq = (2.0 * t3 - 3.0 * t2 + 1.0) * ky
+            + (t3 - 2.0 * t2 + t) * (s1 * dx)
+            + (-2.0 * t3 + 3.0 * t2) * dst_max;
+    }
+    return pq_to_light(vec3<f32>(clamp(pq, 0.0, dst_max))).x;
+}
+
+fn compress_channel(dist: f32, threshold: f32) -> f32 {
+    if dist <= threshold {
+        return dist;
+    }
+    let span = 1.0 - threshold;
+    let over = dist - threshold;
+    return threshold + span * over / (span + over);
+}
+
+// Smooth per-channel gamut compression (ACES RGC style) with BT.709 luminance preservation,
+// keeping in-gamut colours untouched while avoiding neon clipping and cyan/magenta shifts.
+fn compress_gamut(rgb: vec3<f32>) -> vec3<f32> {
+    let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let y_in = max(dot(rgb, luma_w), 0.0);
+    let a = max(max(rgb.r, rgb.g), max(rgb.b, 1e-6));
+    let dr = compress_channel((a - rgb.r) / a, 0.88);
+    let dg = compress_channel((a - rgb.g) / a, 0.88);
+    let db = compress_channel((a - rgb.b) / a, 0.90);
+    var out = a * (vec3<f32>(1.0) - vec3<f32>(dr, dg, db));
+    let y_out = dot(out, luma_w);
+    if y_out > 1e-6 {
+        out = out * (y_in / y_out);
+    }
+    let top = max(max(out.r, out.g), out.b);
+    if top > 1.0 {
+        let yc = min(y_in, 1.0);
+        if top > yc + 1e-6 {
+            let k = (1.0 - yc) / (top - yc);
+            out = mix(vec3<f32>(yc), out, k);
+        } else {
+            out = vec3<f32>(yc);
+        }
+    }
+    return max(out, vec3<f32>(0.0));
 }
 
 fn for_this_screen(coded: vec3<f32>) -> vec3<f32> {
@@ -92,5 +150,5 @@ fn for_this_screen(coded: vec3<f32>) -> vec3<f32> {
         dot(shown, vec3<f32>(-0.124550, 1.132900, -0.008349)),
         dot(shown, vec3<f32>(-0.018151, -0.100579, 1.118730)),
     );
-    return pow(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    return pow(compress_gamut(rgb), vec3<f32>(1.0 / 2.2));
 }

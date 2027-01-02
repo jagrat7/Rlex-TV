@@ -46,13 +46,18 @@ pub fn run(instance: Option<Instance>) {
     if !args.iter().any(|a| a == "--scroll-bars") {
         args.extend(["--scroll-bars".into(), "always".into()]);
     }
+    let present = rlex_player::present::PresentTracker::default();
+    let encoded_present = present.clone();
+    let presented_present = present.clone();
     let app = on_profile(if rune::is_headless() {
         store.read_only()
     } else {
         store
     })
     .args(args)
-    .compositor(rlex_player::picture::Screen::default());
+    .compositor(rlex_player::picture::Screen::with_present(present))
+    .on_frame_encoded(move |frame| encoded_present.record_encoded(frame))
+    .on_frame_presented(move |frame| presented_present.record_presented(frame));
     #[cfg(windows)]
     let app = app.on_window(crate::native_window::opened);
     if let Some(instance) = &instance {

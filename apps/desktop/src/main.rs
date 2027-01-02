@@ -12,9 +12,10 @@ fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode")) {
         rlex_player::worker();
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
-        "info,librqbit=warn,librqbit_dht=warn,tracing=warn,zbus=warn,wgpu_hal=warn,naga=warn",
-    ))
+    env_logger::Builder::from_env(
+        env_logger::Env::default()
+            .default_filter_or("info,librqbit=warn,librqbit_dht=warn,tracing=warn,zbus=warn"),
+    )
     .init();
     // Before anything reads the data folder. A headless render never writes to it.
     let instance = if rune::is_headless() {

@@ -20,7 +20,6 @@ serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
 reqwest.workspace = true
-wgpu.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc.workspace = true
@@ -28,10 +27,14 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 rand.workspace = true
+rune = { workspace = true, features = ["dx12-backend"] }
 rune-gpu.workspace = true
+rune-win32.workspace = true
 tempfile.workspace = true
-windows.workspace = true
 windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler"] }
 
 [dev-dependencies]
 tear-pbt.workspace = true

@@ -179,19 +179,26 @@ jobs:
         with:
           prefix-key: ${{ env.CACHE_PREFIX }}
 
-      # What plays the videos: an LGPL build, from the Flutter player media-kit's releases.
-      # It has to have mpv's Direct3D 11 render API (render_d3d11.h), which draws them.
-      # To update it, change the version and take the hash from the release's page.
+      # What plays the videos: an LGPL build from zhongfly/mpv-winbuild with Client API 2.8
+      # (D3D11 render API + embedded libplacebo gpu-next).
+      # To update it, change the tag/file and take the hash from the release's sha256.txt.
       - name: Get libmpv
         shell: bash
         env:
-          TAG: "20261123"
-          FILE: mpv-dev-x86_64-20261123-git-b0841e8c4d.7z
-          SHA256: 437191bc801cd6f9f87c24e79a7f4afd117d07f609d196184a031634bcc1dcd3
+          TAG: "2027-01-01-d24e7fb002"
+          FILE: mpv-dev-lgpl-x86_64-20270101-git-d24e7fb002.7z
+          SHA256: 58a6f4fb631abf597938e474f34cfc600cbe34547b3467ab92e974dd95a2f65c
+          # Git Bash would turn MSVC /linker options into paths.
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
-          curl -fsSLo libmpv.7z "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/$TAG/$FILE"
+          curl -fsSLo libmpv.7z "https://github.com/zhongfly/mpv-winbuild/releases/download/$TAG/$FILE"
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
+          mkdir -p sandbox-build libmpv/sandbox
+          rustc --crate-type=cdylib --edition=2024 -C opt-level=s -C panic=abort -C strip=symbols \
+            -C link-arg=/NODEFAULTLIB -C link-arg=/ENTRY:DllMain -C link-arg=/MANIFEST:NO -C link-arg=/DEBUG:NONE \
+            assets/windows/vulkan_stub.rs -o sandbox-build/vulkan-1.dll
+          cp sandbox-build/vulkan-1.dll libmpv/sandbox/vulkan-1.dll
 
       - name: Test
         shell: bash
@@ -207,6 +214,8 @@ jobs:
           exe=$(cygpath "$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable' | tr -d '\r')")
           cp libmpv/libmpv-2.dll "$(dirname "$exe")/"
+          mkdir -p "$(dirname "$exe")/sandbox"
+          cp libmpv/sandbox/vulkan-1.dll "$(dirname "$exe")/sandbox/"
           "$exe" gpu:: --ignored --nocapture
           "$exe" windows::launch::decoder --ignored --nocapture
           "$exe" tests::live_tests --ignored
@@ -242,13 +251,20 @@ jobs:
       - name: Get libmpv
         shell: bash
         env:
-          TAG: "20261123"
-          FILE: mpv-dev-x86_64-20261123-git-b0841e8c4d.7z
-          SHA256: 437191bc801cd6f9f87c24e79a7f4afd117d07f609d196184a031634bcc1dcd3
+          TAG: "2027-01-01-d24e7fb002"
+          FILE: mpv-dev-lgpl-x86_64-20270101-git-d24e7fb002.7z
+          SHA256: 58a6f4fb631abf597938e474f34cfc600cbe34547b3467ab92e974dd95a2f65c
+          # Git Bash would turn MSVC /linker options into paths.
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
-          curl -fsSLo libmpv.7z "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/$TAG/$FILE"
+          curl -fsSLo libmpv.7z "https://github.com/zhongfly/mpv-winbuild/releases/download/$TAG/$FILE"
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
+          mkdir -p sandbox-build libmpv/sandbox
+          rustc --crate-type=cdylib --edition=2024 -C opt-level=s -C panic=abort -C strip=symbols \
+            -C link-arg=/NODEFAULTLIB -C link-arg=/ENTRY:DllMain -C link-arg=/MANIFEST:NO -C link-arg=/DEBUG:NONE \
+            assets/windows/vulkan_stub.rs -o sandbox-build/vulkan-1.dll
+          cp sandbox-build/vulkan-1.dll libmpv/sandbox/vulkan-1.dll
 
       - name: Build
         shell: bash
@@ -263,8 +279,8 @@ jobs:
           vs=$(cygpath "$("$(cygpath "$PROGRAMFILES (x86)")/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath | tr -d '\r')")
           cp "$(ls "$vs"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll | tail -1)" libmpv/
           echo "libmpv-2.dll is mpv and FFmpeg, under the LGPL 2.1 or later." \
-            "Source and build: https://github.com/media-kit/libmpv-win32-video-cmake" > libmpv/libmpv.txt
-          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt)
+            "Source and build: https://github.com/zhongfly/mpv-winbuild" > libmpv/libmpv.txt
+          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt sandbox/vulkan-1.dll)
 
       - name: Build the installer
         shell: bash

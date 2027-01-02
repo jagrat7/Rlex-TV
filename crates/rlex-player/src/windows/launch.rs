@@ -177,7 +177,14 @@ fn launch(
     static SHARED: Once = Once::new();
     SHARED.call_once(|| {
         let dll = |name| image.with_file_name(name);
-        let files = [image.clone(), dll("libmpv-2.dll"), dll("vcruntime140.dll")];
+        let sandbox = image.with_file_name("sandbox");
+        let files = [
+            image.clone(),
+            dll("libmpv-2.dll"),
+            dll("vcruntime140.dll"),
+            sandbox.clone(),
+            sandbox.join("vulkan-1.dll"),
+        ];
         if let Err(err) = share(&files) {
             log::warn!("couldn't share Rlex with the video player: {err}");
         }

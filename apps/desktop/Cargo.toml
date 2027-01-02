@@ -34,7 +34,7 @@ tokio.workspace = true
 # Native desktop dependencies and Rune's agent tooling (`--snap`, `--tree`, `--script`) in
 # release builds too: the verification scripts drive those builds.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rune = { workspace = true, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "native-file-dialog", "png", "svg", "tooling", "x11"] }
+rune = { workspace = true, features = ["accessibility", "cpu-boot", "dbus", "dx12-backend", "embedded-fonts", "layer-effects", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "partial-damage", "png", "retained-paint", "svg", "text-edit", "tooling", "wgsl-compiler", "x11"] }
 
 # Keeps the screen on while a video plays.
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -15,10 +15,11 @@ rlex-core = { path = "crates/rlex-core" }
 rlex-player = { path = "crates/rlex-player" }
 
 # Rune is pre-release: pin a rev of its `dev` branch, which is never rewritten.
-rune = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["media"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "129878cb0d2dd90478b912bd4bab51ee0472798f", default-features = false, features = ["native-surface", "wgsl-compiler"] }
 # Makes the Direct3D 11 device mpv draws with, on the card Rune's Direct3D 12 uses.
-rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "129878cb0d2dd90478b912bd4bab51ee0472798f", default-features = false }
+rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "129878cb0d2dd90478b912bd4bab51ee0472798f" }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "129878cb0d2dd90478b912bd4bab51ee0472798f" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -53,8 +54,6 @@ tower-http = { version = "0.7", features = ["fs"] }
 url = "2"
 urlencoding = "2"
 walkdir = "2"
-# The version Rune draws with, to draw video in its windows.
-wgpu = { version = "30", default-features = false }
 
 # Keeps the screen on while a video plays.
 libc = "0.2"
@@ -66,14 +65,6 @@ winresource = "0.1"
 
 tear-host = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
-
-[patch.crates-io]
-# Rune's patched wgpu-hal, winit, parley_engine and naga. Keep these on the
-# same rev as `rune` above.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 
 [profile.dev]
 debug = "limited"
