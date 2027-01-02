@@ -55,23 +55,7 @@ pub fn fmt_date(iso: &str) -> String {
 
 /// Minutes in a runtime such as `142 min`, `2h 22min` or `1 hr 56 min`.
 pub fn runtime_minutes(runtime: &str) -> Option<u32> {
-    let mut total = 0;
-    let mut chars = runtime.chars().peekable();
-    while let Some(c) = chars.next() {
-        let Some(digit) = c.to_digit(10) else {
-            continue;
-        };
-        let mut n = digit;
-        while let Some(d) = chars.peek().and_then(|c| c.to_digit(10)) {
-            n = n.checked_mul(10)?.checked_add(d)?;
-            chars.next();
-        }
-        while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        // A number followed by `h` counts hours; anything else, minutes.
-        let hours = chars.peek().is_some_and(|c| c.eq_ignore_ascii_case(&'h'));
-        total += if hours { n.checked_mul(60)? } else { n };
-    }
-    (total > 0).then_some(total)
+    rlex_core::addons::runtime_minutes(runtime)
 }
 
 /// `S1 E3` from an episode label like `S1 E3 · Pilot`.

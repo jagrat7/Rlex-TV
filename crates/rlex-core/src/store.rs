@@ -23,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::addons::Addon;
+use crate::playback::{MinResolution, PictureQuality, PlaybackQuality};
 use crate::sharing::Computer;
 
 /// User preferences: library folders, other computers, installed sources, the
@@ -50,9 +51,22 @@ pub struct Settings {
     /// The user's own keys for more subtitles than Stremio's addon has.
     pub subdl_api_key: Option<String>,
     pub opensubtitles_api_key: Option<String>,
+    #[serde(default)]
+    pub min_resolution: MinResolution,
+    #[serde(default)]
+    pub picture_quality: PictureQuality,
+    #[serde(default)]
+    pub default_language: Option<String>,
 }
 
 impl Settings {
+    pub fn playback_quality(&self) -> PlaybackQuality {
+        PlaybackQuality {
+            min_resolution: self.min_resolution,
+            picture_quality: self.picture_quality,
+        }
+    }
+
     pub fn download_dir(&self) -> PathBuf {
         self.download_dir.clone().unwrap_or_else(|| {
             dirs::download_dir()

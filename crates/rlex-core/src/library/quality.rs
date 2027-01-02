@@ -37,7 +37,7 @@ static HDR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(hdr|hdr10|hdr10plus|dv|dovi|dolby vision)\b").unwrap());
 
 /// Reads release tags: resolution, source, codec, HDR.
-pub(super) fn parse_quality(tags: &str) -> Quality {
+pub fn parse_quality(tags: &str) -> Quality {
     let text: String = tags
         .to_lowercase()
         .chars()

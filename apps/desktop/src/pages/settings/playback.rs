@@ -1,19 +1,113 @@
-//! The Playback tab: what a poster does, and where missing subtitles come from.
+//! The Playback tab: what Play prefers, what a poster does, and where missing subtitles come
+//! from.
 
 use rune::{El, col, row, text};
+use rune_kit::{Select, SelectOption};
 
 use super::{KeyField, link, switch};
 use crate::app::theme::{t, ty};
 use crate::app::widgets::{Button, Variant, muted, ruled, section, setting_row};
 use crate::app::{App, icons};
+use rlex_core::playback::{MinResolution, PictureQuality};
 use rlex_core::services::{PreferencesService, SubtitleKey};
+use rlex_core::tracks::language_choices;
 
-pub(super) fn settings(s: &App) -> El {
+pub(super) fn settings(s: &App, layer: &mut Vec<El>) -> El {
     col()
         .w_full()
         .gap(36.0)
+        .child(preferred(s, layer))
         .child(quick_play(s))
         .child(subtitles(s))
+}
+
+fn preferred(s: &App, layer: &mut Vec<El>) -> El {
+    let saved = s.prefs.settings();
+    let languages: Vec<_> = std::iter::once((None, "Default"))
+        .chain(
+            language_choices()
+                .into_iter()
+                .map(|(code, name)| (Some(code), name)),
+        )
+        .collect();
+    let language = languages
+        .iter()
+        .map(|(code, _)| *code)
+        .find(|code| *code == saved.default_language.as_deref())
+        .flatten();
+    ruled([
+        choice_row(
+            s,
+            layer,
+            "Minimum resolution",
+            MinResolution::ALL.map(|r| (r, r.label())).to_vec(),
+            saved.min_resolution,
+            PreferencesService::set_min_resolution,
+        ),
+        choice_row(
+            s,
+            layer,
+            "Picture quality",
+            PictureQuality::ALL.map(|q| (q, q.label())).to_vec(),
+            saved.picture_quality,
+            PreferencesService::set_picture_quality,
+        ),
+        choice_row(
+            s,
+            layer,
+            "Default language",
+            languages,
+            language,
+            PreferencesService::set_default_language,
+        ),
+    ])
+}
+
+/// A setting that's one of `choices`. Its control is `{title}-trigger`, and each choice in the
+/// open list is `{title}-option-{name}`.
+fn choice_row<T: Copy + PartialEq + 'static>(
+    s: &App,
+    layer: &mut Vec<El>,
+    title: &'static str,
+    choices: Vec<(T, &'static str)>,
+    chosen: T,
+    set: fn(&mut PreferencesService, T) -> anyhow::Result<()>,
+) -> El {
+    let th = t();
+    let current = choices
+        .iter()
+        .find(|(value, _)| *value == chosen)
+        .map(|(_, name)| *name);
+    let control = Select::options(
+        title,
+        choices
+            .iter()
+            .map(|(_, name)| SelectOption::new(*name, *name)),
+    )
+    .label(title)
+    .current(current)
+    .surface_fill(th.raised2)
+    .max_height(320.0)
+    .open(s.settings.choosing == Some(title))
+    .on_toggle_tx(move |s: &mut App, tx| {
+        s.settings.choosing = Some(title);
+        tx.scroll_center_in_instant(
+            format!("{title}-content"),
+            format!("{title}-option-{}", current.unwrap_or_default()),
+        );
+    })
+    .on_close(|s: &mut App| s.settings.close_list())
+    .on_choose(move |s: &mut App, name, _| {
+        s.settings.close_list();
+        let Some((value, _)) = choices.iter().find(|(_, n)| *n == name) else {
+            return;
+        };
+        if let Err(err) = set(&mut s.prefs, *value) {
+            s.toast_error(format!("{err:#}"));
+        }
+    })
+    .build(&th.kit, layer);
+    setting_row(title, None, control)
 }
 
 fn quick_play(s: &App) -> El {

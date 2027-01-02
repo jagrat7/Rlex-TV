@@ -289,10 +289,16 @@ impl App {
 
     /// Plays one video of a sheet with the best source there is.
     pub fn quick_play(&mut self, id: u64, item: PlayItem) {
-        let known = self
+        let (known, runtime_secs) = self
             .detail_mut(id)
-            .and_then(|d| d.known_streams(&item.video_id));
-        self.play_video(item, known);
+            .map(|d| {
+                (
+                    d.known_streams(&item.video_id),
+                    d.meta().and_then(Meta::runtime_secs),
+                )
+            })
+            .unwrap_or((None, None));
+        self.play_video(item, known, runtime_secs);
     }
 
     /// What the hero's Play starts, and what its button says: the movie,
