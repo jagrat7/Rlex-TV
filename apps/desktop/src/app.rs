@@ -8,10 +8,11 @@
 //! carries what it does instead of a closure.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Live, PointerButton, Tx, Waker, el};
+use rune::{AppSpec, Cx, El, Env, Key, KeyEvent, Live, PointerButton, Runtime, Tx, Waker, el};
 
 pub use crate::detail::{self, Detail, cast, ratings, sources};
 pub use crate::pages::settings::{cache, computers, downloads};
@@ -35,36 +36,55 @@ use rlex_core::services::{
 use rlex_core::store::Store;
 use rlex_core::watch::{PlayItem, WatchEntry};
 
+const WINDOW_SIZE: (f32, f32) = (1280.0, 800.0);
+
 pub fn run(instance: Option<Instance>) {
-    let spec = AppSpec {
-        min_size: Some((960.0, 600.0)),
-        scenes: dev::SCENES,
-        setup: Some(|s: &mut App, waker: Waker| s.search.set_waker(waker)),
-        poll: Some(poll),
-        on_key: Some(on_key),
-        ..AppSpec::new("Rlex", (1280.0, 800.0), || App::new(Bg::detached()), view)
-    };
+    let store = Store::new(rlex_core::store::data_dir());
     // Scroll bars show whenever a page overflows, as a desktop app's do with a
     // mouse, rather than only while scrolling; `--scroll-bars` still chooses.
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if !args.iter().any(|a| a == "--scroll-bars") {
         args.extend(["--scroll-bars".into(), "always".into()]);
     }
-    let app = rune::App::new(spec)
-        .args(args)
-        .compositor(rlex_player::picture::Screen::default());
+    let app = on_profile(if rune::is_headless() {
+        store.read_only()
+    } else {
+        store
+    })
+    .args(args)
+    .compositor(rlex_player::picture::Screen::default());
     #[cfg(windows)]
     let app = app.on_window(crate::native_window::opened);
-    let handle = app.handle();
     if let Some(instance) = &instance {
-        let window = handle.clone();
+        let window = app.handle();
         if let Err(err) = instance.on_open(move |activation| window.activate(activation)) {
             log::warn!("{err:#}");
         }
     }
-    let ready = handle.clone();
+    app.run();
+    rlex_player::finish();
+}
+
+/// Rlex as [`run`] opens it, launch work included, with no window: what the
+/// end-to-end tests click, type into and read. It saves to `data_dir`.
+pub fn without_window(data_dir: PathBuf) -> Runtime<App> {
+    on_profile(Store::new(data_dir))
+        .headless_runtime_with_on_ready(WINDOW_SIZE, Env::new(true, 1.0))
+}
+
+fn on_profile(store: Store) -> rune::App<App> {
+    let spec = AppSpec {
+        min_size: Some((960.0, 600.0)),
+        scenes: dev::SCENES,
+        setup: Some(|s: &mut App, waker: Waker| s.search.set_waker(waker)),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        ..AppSpec::without_init("Rlex", WINDOW_SIZE, view)
+    };
+    let app = rune::App::new(spec);
+    let (handle, ready) = (app.handle(), app.handle());
     app.init(move || {
-        let mut app = App::new(Bg::new(handle));
+        let mut app = App::with(store, Bg::new(handle));
         // A headless render starts loading straight away and waits for it in
         // `poll`; a window waits for its first frame.
         if rune::is_headless() {
@@ -75,8 +95,6 @@ pub fn run(instance: Option<Instance>) {
     .on_window_geometry(App::window_geometry)
     .on_ready(move |_| ready.update(|s, _| s.start(true)))
     .on_close(|s, tx| s.close_player(tx))
-    .run();
-    rlex_player::finish();
 }
 
 const FULLSCREEN_TIMEOUT_SECS: f64 = 1.5;
@@ -305,19 +323,7 @@ pub struct App {
 }
 
 impl App {
-    fn new(bg: Bg) -> Self {
-        let store = Store::new(rlex_core::store::data_dir());
-        Self::with(
-            if rune::is_headless() {
-                store.read_only()
-            } else {
-                store
-            },
-            bg,
-        )
-    }
-
-    pub fn with(store: Store, bg: Bg) -> Self {
+    pub(crate) fn with(store: Store, bg: Bg) -> Self {
         Self {
             prefs: PreferencesService::load(&store),
             collection: LibraryService::load(&store),
@@ -498,7 +504,7 @@ pub fn scroller(s: &App, page: Page, content: El) -> El {
     })
 }
 
-pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(screen) = &s.player {
         return el()
             .key("app")
@@ -545,7 +551,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children((!in_sheet).then(|| toast::stack(s)))
 }
 
-pub fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if rune::is_headless() {
         s.bg.settle(Duration::from_secs(8));
         s.search.settle(Duration::from_secs(8));
@@ -564,7 +570,7 @@ pub fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.player.is_some() {
         return player::on_key(s, ev, tx);
     }

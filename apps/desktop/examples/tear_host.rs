@@ -1,251 +1,389 @@
-//! Pass 1 end-to-end Tear model test host driving the real headless Rlex
-//! desktop `App`, `rlex-core` services, and SQLite `rlex.db`.
+//! An end-to-end model test of Rlex, run by `scripts/test-tear.sh`. A person
+//! with an empty profile flips settings, adds and removes a library folder and a
+//! Stremio source, and reopens Rlex, in any order. After every step, what the
+//! screen shows and what the profile holds on disk must be what they chose.
+//!
+//! Rlex gets only clicks, typing and keys, and is read only through what a person
+//! or a screen reader gets from the window, `settings.json` and `rlex.db`. The
+//! folder picker and the source's server, which aren't Rlex, are played here.
 
 #![forbid(unsafe_code)]
 
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use rlex_core::library::{Library, Match, scan};
-use rlex_core::services::{LibraryService, WatchService};
-use rlex_core::store::Store;
-use rlex_desktop::app::detail::match_dialog::MatchChoice;
-use rlex_desktop::app::{Action, App, Bg, DetailTarget, Page, on_key, play, poll, view};
-use rune::{Env, Runtime};
+use axum::{Json, Router, routing::get};
+use rlex_desktop::app::{App, without_window};
+use rune::accesskit::{Role, Toggled};
+use rune::{Key, KeyEvent, Mods, Runtime};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tear_host::{
-    Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, serve_tests,
+    Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World, expect_eq,
+    serve_tests,
 };
 use tempfile::TempDir;
 
-const DURATION_SECS: f64 = 600.0;
-const MEDIA_FILE: &str = "Home Video (2010).mkv";
+const FILM: &str = "Harbour Lights";
+const FILM_FILE: &str = "Harbour Lights (2010).mkv";
+const SOURCE: &str = "Pier Films";
+const SOURCE_TITLE: &str = "Night Ferry";
+const FRAME: f64 = 1.0 / 60.0;
+const PATIENCE: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RlexAction {
-    AdvanceProgress { seconds: u32 },
-    ApplyFixMatch,
-    ClearFixMatch,
-    Restart,
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Act {
+    ToggleQuickPlayMovies,
+    ToggleOnlineSubtitles,
+    AddFolder,
+    RemoveFolder,
+    AddSource,
+    RemoveSource,
+    Reopen,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct RlexSnapshot {
-    pub video_id: String,
-    pub matched_id: Option<String>,
-    pub library_titles: Vec<String>,
-    pub continue_watching: Vec<String>,
-    pub position: Option<f64>,
-    pub watched: Option<bool>,
+/// What a person has set up in Rlex.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Setup {
+    quick_play_movies: bool,
+    online_subtitles: bool,
+    folder: bool,
+    film: bool,
+    source: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct ModelState {
-    pub expected_position: Option<f64>,
-}
+impl Setup {
+    const FIRST_LAUNCH: Self = Self {
+        quick_play_movies: false,
+        online_subtitles: true,
+        folder: false,
+        film: false,
+        source: false,
+    };
 
-pub struct RlexInstance {
-    profile: TempDir,
-    rt: Runtime<App>,
-    rendered_library: Vec<String>,
-    rendered_continue_watching: Vec<String>,
-}
-
-impl RlexInstance {
-    fn open_fresh() -> Result<Self, Failure> {
-        let profile = TempDir::new()
-            .map_err(|e| Failure::assert("temp-profile", format!("create temp dir: {e}")))?;
-        let media_dir = profile.path().join("media");
-        fs::create_dir_all(&media_dir)
-            .map_err(|e| Failure::assert("seed-media", format!("create media dir: {e}")))?;
-        fs::write(media_dir.join(MEDIA_FILE), b"")
-            .map_err(|e| Failure::assert("seed-media", format!("create media file: {e}")))?;
-
-        let mut rt = boot_runtime(profile.path());
-        rt.update(|s, _| {
-            let previous = s.collection.begin_scan(false).unwrap_or_default();
-            let files = scan(std::slice::from_ref(&media_dir), &previous);
-            let scanned = Library { files, ..previous };
-            s.collection.finish_scan(&mut s.history, scanned);
-        });
-        settle(&mut rt);
-
-        let mut inst = Self {
-            profile,
-            rt,
-            rendered_library: Vec::new(),
-            rendered_continue_watching: Vec::new(),
-        };
-        inst.capture_views();
-        Ok(inst)
-    }
-
-    fn restart(&mut self) {
-        self.rt = boot_runtime(self.profile.path());
-        self.capture_views();
-    }
-
-    fn advance_progress(&mut self, seconds: u32) -> Result<(), Failure> {
-        let title = self
-            .rt
-            .state
-            .collection
-            .library()
-            .titles()
-            .into_iter()
-            .next()
-            .ok_or_else(|| Failure::assert("seeded-title", "seeded local title missing"))?;
-        let target = DetailTarget::from_title(&title);
-        let item = play::play_item(&target, None);
-        self.rt.update(move |s, _| {
-            s.history.record(&item, f64::from(seconds), DURATION_SECS);
-        });
-        self.capture_views();
-        Ok(())
-    }
-
-    fn fix_match(&mut self, choice: MatchChoice) -> Result<(), Failure> {
-        let title = self
-            .rt
-            .state
-            .collection
-            .library()
-            .titles()
-            .into_iter()
-            .next()
-            .ok_or_else(|| Failure::assert("seeded-title", "seeded local title missing"))?;
-        let target = DetailTarget::from_title(&title);
-        self.rt.update(move |s, tx| {
-            s.act(Action::Open(target), tx);
-            if let Some(id) = s.nav.details.last().map(|d| d.id) {
-                s.open_match_dialog(id, None);
-                s.apply_local_match(id, choice);
-                s.act(Action::Back, tx);
-            }
-        });
-        self.capture_views();
-        Ok(())
-    }
-
-    fn capture_views(&mut self) {
-        self.rt.update(|s, tx| s.act(Action::Go(Page::Library), tx));
-        settle(&mut self.rt);
-        self.rendered_library = card_titles(&self.rt, "library-lines/line-");
-
-        self.rt.update(|s, tx| s.act(Action::Go(Page::Home), tx));
-        settle(&mut self.rt);
-        self.rendered_continue_watching = card_titles(&self.rt, "home-continue/scroll/");
-    }
-
-    fn snapshot(&self) -> RlexSnapshot {
-        let file = self.rt.state.collection.library().files.first();
-        let video_id = file.map(|f| f.video_id()).unwrap_or_default();
-        let matched_id = file.and_then(|f| f.matched.as_ref().map(|m| m.id.clone()));
-        let entry = self.rt.state.history.watch().get(&video_id);
-        RlexSnapshot {
-            video_id,
-            matched_id,
-            library_titles: self.rendered_library.clone(),
-            continue_watching: self.rendered_continue_watching.clone(),
-            position: entry.map(|e| e.position),
-            watched: entry.map(|e| e.watched),
+    fn choose(&mut self, act: Act) {
+        match act {
+            Act::ToggleQuickPlayMovies => self.quick_play_movies ^= true,
+            Act::ToggleOnlineSubtitles => self.online_subtitles ^= true,
+            Act::AddFolder => (self.folder, self.film) = (true, true),
+            Act::RemoveFolder => (self.folder, self.film) = (false, false),
+            Act::AddSource => self.source = true,
+            Act::RemoveSource => self.source = false,
+            Act::Reopen => {}
         }
     }
 }
 
-fn boot_runtime(profile: &Path) -> Runtime<App> {
-    let store = Store::new(profile.to_path_buf());
-    let app = App::with(store, Bg::detached());
-    let mut rt = Runtime::new(app, view, (1280.0, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(on_key);
-    rt.poll = Some(poll);
-    rt.frame(0.0);
-    rt
+#[derive(Clone, Debug, Serialize)]
+struct Seen {
+    screen: Setup,
+    /// Whether Home offers the source's title.
+    source_on_home: bool,
+    disk: Setup,
 }
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
+impl Seen {
+    fn is(&self, chosen: &Setup) -> bool {
+        self.screen == *chosen && self.source_on_home == chosen.source && self.disk == *chosen
     }
 }
 
-fn card_titles(rt: &Runtime<App>, prefix: &str) -> Vec<String> {
-    rt.elements()
-        .into_iter()
-        .filter(|e| {
-            e.path.contains(prefix)
-                && e.role == "button"
-                && e.key
-                    .as_deref()
-                    .is_some_and(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_digit()))
+/// The throwaway files of one trial.
+struct Disk {
+    _home: TempDir,
+    films: PathBuf,
+    profile: PathBuf,
+}
+
+impl Disk {
+    fn new() -> std::io::Result<Self> {
+        let home = TempDir::new()?;
+        let films = home.path().join("films");
+        fs::create_dir(&films)?;
+        fs::write(films.join(FILM_FILE), b"")?;
+        Ok(Self {
+            films,
+            profile: home.path().join("profile"),
+            _home: home,
         })
-        .filter_map(|e| e.label)
-        .collect()
-}
-
-fn matched_film() -> Match {
-    Match {
-        id: "tt7".into(),
-        kind: "movie".into(),
-        name: "Matched Film".into(),
-        year: Some("2010".into()),
-        poster: None,
-        background: None,
     }
 }
 
-pub struct RlexHost;
+struct Session {
+    window: Runtime<App>,
+    disk: Disk,
+    source: SocketAddr,
+    chosen: Setup,
+    seen: Seen,
+}
 
-impl Host for RlexHost {
-    type App = RlexInstance;
-    type Action = RlexAction;
-    type Reply = RlexSnapshot;
-    type Snap = RlexSnapshot;
-
-    fn open(&self, _ctx: &HostCtx) -> Result<RlexInstance, Failure> {
-        RlexInstance::open_fresh()
+impl Session {
+    fn open(source: SocketAddr) -> Result<Self, Failure> {
+        let disk = Disk::new().map_err(|e| outside("temp-files", e))?;
+        let mut window = without_window(disk.profile.clone());
+        let chosen = Setup::FIRST_LAUNCH;
+        let seen = look(&mut window, &disk, &chosen)?;
+        Ok(Self {
+            window,
+            disk,
+            source,
+            chosen,
+            seen,
+        })
     }
 
-    fn act(
-        &self,
-        app: &mut RlexInstance,
-        action: RlexAction,
-        _ctx: &HostCtx,
-    ) -> Result<RlexSnapshot, Failure> {
-        match action {
-            RlexAction::AdvanceProgress { seconds } => app.advance_progress(seconds)?,
-            RlexAction::ApplyFixMatch => {
-                app.fix_match(MatchChoice::Title(matched_film(), None))?;
+    fn act(&mut self, act: Act) -> Result<(), Failure> {
+        let window = &mut self.window;
+        match act {
+            Act::ToggleQuickPlayMovies => {
+                open_settings(window, "Playback")?;
+                click(window, "switch", "Movies")?;
             }
-            RlexAction::ClearFixMatch => app.fix_match(MatchChoice::Unmatched)?,
-            RlexAction::Restart => app.restart(),
+            Act::ToggleOnlineSubtitles => {
+                open_settings(window, "Playback")?;
+                click(window, "switch", "Find subtitles online")?;
+            }
+            Act::AddFolder => {
+                open_settings(window, "Library")?;
+                click(window, "button", "Add folder")?;
+                window
+                    .resolve_file_dialog(Some(self.disk.films.clone()))
+                    .map_err(|e| outside("folder-picker-opens", e))?;
+            }
+            Act::RemoveFolder => {
+                open_settings(window, "Library")?;
+                click(window, "button", "Remove this folder")?;
+            }
+            Act::AddSource => {
+                open_settings(window, "Sources")?;
+                click(window, "textbox", "Source address")?;
+                for typed in format!("http://{}/manifest.json", self.source).chars() {
+                    press(window, Key::Text(typed.to_string()));
+                }
+                press(window, Key::Enter);
+            }
+            Act::RemoveSource => {
+                open_settings(window, "Sources")?;
+                click(window, "button", "Remove")?;
+            }
+            Act::Reopen => {
+                window.request_close();
+                *window = without_window(self.disk.profile.clone());
+            }
         }
-        Ok(app.snapshot())
-    }
-
-    fn observe(&self, app: &RlexInstance, _ctx: &HostCtx) -> Option<RlexSnapshot> {
-        Some(app.snapshot())
+        self.chosen.choose(act);
+        self.seen = look(window, &self.disk, &self.chosen)?;
+        Ok(())
     }
 }
 
-pub struct RlexPass1Test;
+/// Looks through Rlex's pages and its files until they are as `chosen` with no
+/// scan running, or patience runs out. Returns what was there last.
+fn look(window: &mut Runtime<App>, disk: &Disk, chosen: &Setup) -> Result<Seen, Failure> {
+    let started = Instant::now();
+    loop {
+        let (screen, source_on_home, scanning) = read_screen(window, &disk.films)?;
+        let seen = Seen {
+            screen,
+            source_on_home,
+            disk: read_disk(disk)?,
+        };
+        if (seen.is(chosen) && !scanning) || started.elapsed() > PATIENCE {
+            return Ok(seen);
+        }
+    }
+}
 
-impl Test for RlexPass1Test {
-    type State = ModelState;
-    type Action = RlexAction;
+fn read_screen(window: &mut Runtime<App>, films: &Path) -> Result<(Setup, bool, bool), Failure> {
+    open_settings(window, "Playback")?;
+    let quick_play_movies = switched_on(window, "Movies")?;
+    let online_subtitles = switched_on(window, "Find subtitles online")?;
+    open_settings(window, "Library")?;
+    let folder = shows_text(window, &films.to_string_lossy());
+    open_settings(window, "Sources")?;
+    let source = shows_text(window, SOURCE);
+    command(window, '2');
+    let film = offers(window, FILM);
+    let scanning = shows_text(window, "Scanning folders…");
+    command(window, '1');
+    let source_on_home = offers(window, SOURCE_TITLE);
+    let setup = Setup {
+        quick_play_movies,
+        online_subtitles,
+        folder,
+        film,
+        source,
+    };
+    Ok((setup, source_on_home, scanning))
+}
+
+fn read_disk(Disk { films, profile, .. }: &Disk) -> Result<Setup, Failure> {
+    let settings: Value = match fs::read(profile.join("settings.json")) {
+        Ok(saved) => serde_json::from_slice(&saved).map_err(|e| outside("settings-json", e))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(outside("settings-json", e)),
+    };
+    let on = |name: &str| settings[name].as_bool().unwrap_or(false);
+    let lists = |name: &str, found: &dyn Fn(&Value) -> bool| {
+        settings[name]
+            .as_array()
+            .is_some_and(|list| list.iter().any(found))
+    };
+    Ok(Setup {
+        quick_play_movies: on("quick_play_movies"),
+        online_subtitles: !on("no_online_subtitles"),
+        folder: lists("library_folders", &|f| {
+            f.as_str().map(Path::new) == Some(films)
+        }),
+        film: library_holds(&profile.join("rlex.db"), &films.join(FILM_FILE))
+            .map_err(|e| outside("rlex-db", e))?,
+        source: lists("addons", &|addon| addon["manifest"]["name"] == SOURCE),
+    })
+}
+
+fn library_holds(db: &Path, file: &Path) -> rusqlite::Result<bool> {
+    if !db.exists() {
+        return Ok(false);
+    }
+    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?.query_row(
+        "SELECT EXISTS (SELECT 1 FROM library_files WHERE path = ?1)",
+        [file.to_string_lossy()],
+        |row| row.get(0),
+    )
+}
+
+fn outside(name: &str, error: impl std::fmt::Display) -> Failure {
+    Failure::assert(name, error.to_string())
+}
+
+fn open_settings(window: &mut Runtime<App>, tab: &str) -> Result<(), Failure> {
+    command(window, ',');
+    click(window, "tab", tab)
+}
+
+fn click(window: &mut Runtime<App>, role: &str, name: &str) -> Result<(), Failure> {
+    window
+        .try_click_by_role(role, name)
+        .map_err(|e| Failure::assert("can-click", e.to_string()))
+}
+
+fn command(window: &mut Runtime<App>, key: char) {
+    let mods = Mods {
+        cmd: true,
+        ctrl: !cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
+    window.key(KeyEvent {
+        key: Key::Command(key),
+        mods,
+    });
+    window.frame(FRAME);
+}
+
+fn press(window: &mut Runtime<App>, key: Key) {
+    window.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    window.frame(FRAME);
+}
+
+fn switched_on(window: &Runtime<App>, name: &str) -> Result<bool, Failure> {
+    window
+        .accessibility_tree()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Switch && node.label() == Some(name))
+        .and_then(|(_, node)| node.toggled())
+        .map(|toggled| toggled == Toggled::True)
+        .ok_or_else(|| Failure::assert("switch-shows", format!("no “{name}” switch on screen")))
+}
+
+fn shows_text(window: &Runtime<App>, text: &str) -> bool {
+    window
+        .elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+}
+
+fn offers(window: &Runtime<App>, title: &str) -> bool {
+    !window.find_all_by_role("button", title).is_empty()
+}
+
+/// Serves a Stremio source with one catalog of one film, on loopback.
+fn serve_source() -> std::io::Result<SocketAddr> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let manifest = json!({
+        "id": "test.pier", "name": SOURCE, "version": "1.0.0",
+        "resources": ["catalog"], "types": ["movie"],
+        "catalogs": [{"type": "movie", "id": "ferries", "name": "Ferries"}],
+    });
+    let catalog = json!({"metas": [{"id": "pier:1", "type": "movie", "name": SOURCE_TITLE}]});
+    let routes = Router::new()
+        .route("/manifest.json", get(async || Json(manifest)))
+        .route("/catalog/movie/ferries.json", get(async || Json(catalog)));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            axum::serve(listener, routes).await
+        })
+    });
+    Ok(address)
+}
+
+struct Rlex {
+    source: SocketAddr,
+}
+
+impl Host for Rlex {
+    type App = Session;
+    type Action = Act;
+    type Reply = ();
+    type Snap = Seen;
+
+    fn open(&self, _: &HostCtx) -> Result<Session, Failure> {
+        Session::open(self.source)
+    }
+
+    fn act(&self, session: &mut Session, act: Act, _: &HostCtx) -> Result<(), Failure> {
+        session.act(act)
+    }
+
+    fn observe(&self, session: &Session, _: &HostCtx) -> Option<Seen> {
+        Some(session.seen.clone())
+    }
+}
+
+struct SetupSticks {
+    source: SocketAddr,
+}
+
+impl Test for SetupSticks {
+    type State = ();
+    type Action = Act;
 
     fn info(&self) -> TestInfo {
         TestInfo {
-            id: "rlex-local-progress-fix-match".to_owned(),
+            id: "setup-sticks".into(),
             description: Some(
-                "Local watch progress, Fix Match rules, and restarts against real SQLite rlex.db"
-                    .to_owned(),
+                "Settings, a library folder and a source stay as chosen, on screen and on disk, \
+                 through reopening Rlex"
+                    .into(),
             ),
             max_steps: Some(10),
             bug: None,
             services: None,
-            hosts: vec!["rlex".to_owned()],
+            hosts: vec!["rlex".into()],
             concurrency: None,
             allow_pending: None,
             processes: None,
@@ -254,147 +392,66 @@ impl Test for RlexPass1Test {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("rlex", RlexHost)
+        Hosts::new().host(
+            "rlex",
+            Rlex {
+                source: self.source,
+            },
+        )
     }
 
-    fn state(&self) -> ModelState {
-        ModelState::default()
-    }
+    fn state(&self) {}
 
-    fn choices(&self, w: &World<'_, ModelState>) -> Vec<Choice<RlexAction>> {
-        let app = w.app::<RlexInstance>("rlex");
-        let current = w.state.expected_position.unwrap_or(0.0) as u32;
-        let next = (current + 120).min(DURATION_SECS as u32);
-        let matched = app
-            .rt
-            .state
-            .collection
-            .library()
-            .files
-            .first()
-            .is_some_and(|f| f.matched.is_some());
-
-        let mut choices = vec![
-            Choice::exact(RlexAction::AdvanceProgress { seconds: next }).weight(2),
-            Choice::exact(RlexAction::Restart).weight(2),
-        ];
-        if matched {
-            choices.push(Choice::exact(RlexAction::ClearFixMatch).weight(2));
+    fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
+        let chosen = &w.app::<Session>("rlex").chosen;
+        let folder = if chosen.folder {
+            Act::RemoveFolder
         } else {
-            choices.push(Choice::exact(RlexAction::ApplyFixMatch).weight(2));
-        }
-        choices
+            Act::AddFolder
+        };
+        let source = if chosen.source {
+            Act::RemoveSource
+        } else {
+            Act::AddSource
+        };
+        vec![
+            Choice::exact(Act::ToggleQuickPlayMovies),
+            Choice::exact(Act::ToggleOnlineSubtitles),
+            Choice::exact(folder).weight(2),
+            Choice::exact(source).weight(2),
+            Choice::exact(Act::Reopen).weight(2),
+        ]
     }
 
-    fn act(&self, w: &mut World<'_, ModelState>, action: RlexAction) -> Result<(), Failure> {
-        if let RlexAction::AdvanceProgress { seconds } = action {
-            w.state.expected_position = Some(f64::from(seconds));
-        }
-        w.send("rlex", action);
+    fn act(&self, w: &mut World<'_, ()>, act: Act) -> Result<(), Failure> {
+        w.send("rlex", act);
         Ok(())
     }
 
-    fn reply(
-        &self,
-        _w: &mut World<'_, ModelState>,
-        _sent: &Sent,
-        _reply: Value,
-    ) -> Result<(), Failure> {
-        Ok(())
-    }
-
-    fn check(&self, w: &World<'_, ModelState>) -> Result<(), Failure> {
-        let app = w.app::<RlexInstance>("rlex");
-        let db_store = Store::new(app.profile.path().to_path_buf()).read_only();
-        let db_lib = LibraryService::load(&db_store);
-        let db_watch = WatchService::load(&db_store);
-
-        // Invariant 1: rendered UI (My Library & Continue Watching) matches persisted rlex.db.
-        let db_library: Vec<String> = db_lib
-            .library()
-            .titles()
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        let db_continue: Vec<String> = db_watch
-            .watch()
-            .continue_watching()
-            .into_iter()
-            .map(|e| e.name)
-            .collect();
-        expect_eq!("ui-library-matches-db", app.rendered_library, db_library);
+    fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
+        let Session { chosen, seen, .. } = w.app::<Session>("rlex");
+        expect_eq!("screen-shows-what-was-chosen", seen.screen, chosen);
         expect_eq!(
-            "ui-continue-matches-db",
-            app.rendered_continue_watching,
-            db_continue
+            "home-has-the-sources-titles",
+            seen.source_on_home,
+            chosen.source
         );
-
-        // Invariant 2: watch progress is preserved across Fix Match and restarts, and stays in bounds.
-        let db_file = db_lib.library().files.first().ok_or_else(|| {
-            Failure::assert("db-file-present", "seeded file missing from rlex.db")
-        })?;
-        let video_id = db_file.video_id();
-        let live_video_id = app
-            .rt
-            .state
-            .collection
-            .library()
-            .files
-            .first()
-            .map(|f| f.video_id())
-            .unwrap_or_default();
-        expect_eq!("live-video-id-matches-db", live_video_id, video_id);
-
-        let db_entry = db_watch.watch().get(&video_id);
-        let live_entry = app.rt.state.history.watch().get(&video_id);
-        for (where_name, entry) in [("db", db_entry), ("live", live_entry)] {
-            if let Some(entry) = entry {
-                let valid = entry.position.is_finite()
-                    && entry.duration.is_finite()
-                    && entry.duration > 0.0
-                    && (0.0..=entry.duration).contains(&entry.position);
-                if !valid {
-                    return Err(Failure::assert(
-                        "watch-progress-bounds",
-                        format!(
-                            "{where_name} watch progress out of bounds: {}/{}",
-                            entry.position, entry.duration
-                        ),
-                    ));
-                }
-            }
-        }
-
-        if let Some(expected_pos) = w.state.expected_position {
-            let db_entry = db_entry.ok_or_else(|| {
-                Failure::assert(
-                    "watch-progress-preserved-db",
-                    format!("watch progress lost in rlex.db for {video_id}"),
-                )
-            })?;
-            let live_entry = live_entry.ok_or_else(|| {
-                Failure::assert(
-                    "watch-progress-preserved-live",
-                    format!("watch progress lost in App for {video_id}"),
-                )
-            })?;
-            expect_eq!("watch-position-db", db_entry.position, expected_pos);
-            expect_eq!("watch-position-live", live_entry.position, expected_pos);
-            expect_eq!(
-                "watch-watched-matches-db",
-                live_entry.watched,
-                db_entry.watched
-            );
-        }
-
+        expect_eq!("disk-holds-what-was-chosen", seen.disk, chosen);
         Ok(())
     }
 }
 
 fn main() {
-    let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![Box::new(RlexPass1Test)];
-    if let Err(err) = serve_tests(tests) {
-        eprintln!("rlex tear host error: {err}");
+    if std::env::var_os("RLEX_TEST_OFFLINE").is_none() {
+        eprintln!("run scripts/test-tear.sh: it keeps Rlex off the internet");
+        std::process::exit(2);
+    }
+    let served = serve_source().and_then(|source| {
+        let tests: Vec<Box<dyn ErasedTest>> = vec![Box::new(SetupSticks { source })];
+        serve_tests(tests)
+    });
+    if let Err(err) = served {
+        eprintln!("tear host: {err}");
         std::process::exit(1);
     }
 }

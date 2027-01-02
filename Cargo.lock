@@ -4343,6 +4343,7 @@ name = "rlex"
 version = "0.0.20"
 dependencies = [
  "anyhow",
+ "axum",
  "env_logger",
  "futures",
  "image",
@@ -4354,6 +4355,7 @@ dependencies = [
  "rlex-player",
  "rune",
  "rune-kit-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "tear-host",
