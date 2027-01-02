@@ -90,6 +90,7 @@ cargo test --workspace                 # unit and Tear property tests
 cargo test --workspace -- --ignored    # live checks: Cinemeta, a CC-licensed P2P stream, libmpv
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/guardrails.sh
+scripts/test-tear.sh                   # end to end: random clicks and keys in the real app
 ```
 
 A plain `cargo test` covers only the desktop app.
@@ -100,6 +101,13 @@ Set `PBT_PROFILE=nightly` for 1,000 cases per property, or `PBT_REPLAY=tpbt2_…
 failure.
 
 The UI tests drive the real views headlessly through Rune's `Runtime`, on an empty backend.
+
+`scripts/test-tear.sh` needs [Bun](https://bun.sh) and stays out of `cargo test`. It opens the whole
+app without a window on a throwaway profile, flips settings, adds and removes a library folder and a
+source, and reopens it, in random order. After each step the screen, `settings.json` and `rlex.db`
+must match what was chosen. Rlex's internet requests are refused. A failure prints a `tpbt1_…` token;
+`scripts/test-tear.sh --replay <token> --twice` plays it again. The host is
+`apps/desktop/examples/tear_host.rs`.
 
 ### Checking the UI without a window
 

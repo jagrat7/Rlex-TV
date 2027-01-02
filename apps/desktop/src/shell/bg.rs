@@ -65,8 +65,8 @@ impl Bg {
         }
     }
 
-    /// No shell to report to: results are dropped (unit tests, and the
-    /// spec's fallback `init`, which a window never uses).
+    /// No shell to report to: results are dropped.
+    #[cfg(test)]
     pub fn detached() -> Self {
         Self {
             sink: None,
