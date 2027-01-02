@@ -182,7 +182,7 @@ fn preload_vulkan_stub(exe: &Path) -> bool {
     // SAFETY: `sandbox\vulkan-1.dll` is Rlex's own manifest-free Vulkan stub DLL.
     match unsafe { libloading::Library::new(&stub) } {
         Ok(library) => {
-            let _ = VULKAN_STUB.set(library);
+            VULKAN_STUB.set(library).ok();
             true
         }
         Err(err) => {
