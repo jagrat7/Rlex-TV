@@ -12,6 +12,7 @@ pub struct LibraryService {
     // Metadata can arrive before a peer responds, and outlive its next refresh.
     catalogs: HashMap<String, Catalog>,
     scanning: bool,
+    queued_rescan: Option<bool>,
     decided: HashSet<PathBuf>,
     db_files_synced: bool,
     rules_loaded: bool,
@@ -25,6 +26,7 @@ impl LibraryService {
             library,
             catalogs: HashMap::new(),
             scanning: false,
+            queued_rescan: None,
             decided: HashSet::new(),
             db_files_synced: true,
             rules_loaded,
@@ -39,9 +41,12 @@ impl LibraryService {
         self.scanning
     }
 
-    pub fn end_scan(&mut self) {
+    /// Ends the active scan and returns `Some(retry_unmatched)` if another
+    /// rescan was requested while it ran.
+    pub fn end_scan(&mut self) -> Option<bool> {
         self.scanning = false;
         self.decided.clear();
+        self.queued_rescan.take()
     }
 
     pub fn scan(
@@ -64,13 +69,15 @@ impl LibraryService {
     }
 
     /// What a rescan starts from, marking one as running; `None` while one
-    /// already is. `retry_unmatched` asks Cinemeta again about files it
-    /// didn't know before.
+    /// already is, queueing a follow-up scan instead. `retry_unmatched` asks
+    /// Cinemeta again about files it didn't know before.
     pub fn begin_scan(&mut self, retry_unmatched: bool) -> Option<Library> {
         if self.scanning {
+            self.queued_rescan = Some(self.queued_rescan.unwrap_or(false) || retry_unmatched);
             return None;
         }
         self.scanning = true;
+        self.queued_rescan = None;
         self.decided.clear();
         let mut previous = self.library.clone();
         if retry_unmatched {
@@ -124,7 +131,11 @@ impl LibraryService {
         shared.extend(files);
     }
 
-    pub fn finish_scan(&mut self, history: &mut WatchService, mut library: Library) {
+    pub fn finish_scan(
+        &mut self,
+        history: &mut WatchService,
+        mut library: Library,
+    ) -> Option<bool> {
         library.keep_decisions(&self.library, &self.decided);
         let delta = library.plan_carry_progress(&self.library, &history.watch);
         let combined = history.combine_pending_delta(&delta);
@@ -143,13 +154,26 @@ impl LibraryService {
         }
         let shared = std::mem::take(&mut self.library.shared);
         self.library = Library { shared, ..library };
-        self.end_scan();
+        self.end_scan()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::Match;
+    use tempfile::TempDir;
+
+    fn movie_match(id: &str, name: &str) -> Match {
+        Match {
+            id: id.into(),
+            kind: "movie".into(),
+            name: name.into(),
+            poster: None,
+            background: None,
+            year: Some("2010".into()),
+        }
+    }
 
     #[test]
     fn failed_scan_can_be_restarted_without_stale_decisions() {
@@ -158,8 +182,119 @@ mod tests {
         service.decided.insert("film.mkv".into());
         assert!(service.begin_scan(true).is_none());
         assert_eq!(service.decided.len(), 1);
-        service.end_scan();
+        assert_eq!(service.end_scan(), Some(true));
         assert!(service.begin_scan(false).is_some());
         assert!(service.decided.is_empty());
+    }
+
+    #[test]
+    fn queued_rescan_coalesces_retry_unmatched_and_runs_once_after_finish() {
+        let store = Store::temporary();
+        let mut service = LibraryService::load(&store);
+        let mut history = WatchService::load(&store);
+        service.library.misses.insert("movie:unknown".into());
+
+        let first = service.begin_scan(false).unwrap();
+        assert!(service.begin_scan(false).is_none());
+        assert!(service.begin_scan(true).is_none());
+        assert!(service.begin_scan(false).is_none());
+
+        let queued = service.finish_scan(&mut history, first);
+        assert_eq!(queued, Some(true));
+        assert!(!service.scanning());
+
+        let second = service.begin_scan(queued.unwrap()).unwrap();
+        assert!(second.misses.is_empty());
+        assert_eq!(service.finish_scan(&mut history, second), None);
+        assert!(!service.scanning());
+    }
+
+    #[test]
+    fn failed_scan_runs_queued_rescan_once_without_looping() {
+        let mut service = LibraryService::load(&Store::temporary());
+
+        assert!(service.begin_scan(false).is_some());
+        assert!(service.begin_scan(false).is_none());
+        assert!(service.begin_scan(true).is_none());
+
+        assert_eq!(service.end_scan(), Some(true));
+        assert!(!service.scanning());
+
+        assert!(service.begin_scan(true).is_some());
+        assert_eq!(service.end_scan(), None);
+        assert!(!service.scanning());
+    }
+
+    #[test]
+    fn fix_match_decisions_survive_first_scan_and_queued_followup_scan() {
+        let dir = TempDir::new().unwrap();
+        let folder_a = dir.path().join("a");
+        let folder_b = dir.path().join("b");
+        std::fs::create_dir(&folder_a).unwrap();
+        std::fs::create_dir(&folder_b).unwrap();
+        let file_a = folder_a.join("Harbour Lights (2010).mkv");
+        let file_b = folder_b.join("Signal Tower (2014).mkv");
+        std::fs::write(&file_a, b"").unwrap();
+        std::fs::write(&file_b, b"").unwrap();
+
+        let store = Store::temporary();
+        let mut service = LibraryService::load(&store);
+        let mut history = WatchService::load(&store);
+
+        let initial_prev = service.begin_scan(false).unwrap();
+        let initial = Library {
+            files: crate::library::scan(std::slice::from_ref(&folder_a), &initial_prev),
+            ..initial_prev
+        };
+        assert_eq!(service.finish_scan(&mut history, initial), None);
+
+        let first_prev = service.begin_scan(false).unwrap();
+        let first_scanned = Library {
+            files: crate::library::scan(std::slice::from_ref(&folder_a), &first_prev),
+            ..first_prev
+        };
+        let rules_a = service.new_match_rules(
+            &HashSet::from([file_a.clone()]),
+            Some(&movie_match("tt1111111", "Harbour Lights Fixed")),
+            None,
+        );
+        service.apply_match_rules(&mut history, rules_a).unwrap();
+        assert!(service.begin_scan(false).is_none());
+
+        service.set_library(&mut history, first_scanned.clone());
+        let queued = service.finish_scan(&mut history, first_scanned);
+        assert_eq!(queued, Some(false));
+
+        let second_prev = service.begin_scan(queued.unwrap()).unwrap();
+        let second_scanned = Library {
+            files: crate::library::scan(&[folder_a, folder_b], &second_prev),
+            ..second_prev
+        };
+        service.set_library(&mut history, second_scanned.clone());
+        let rules_b = service.new_match_rules(
+            &HashSet::from([file_b.clone()]),
+            Some(&movie_match("tt2222222", "Signal Tower Fixed")),
+            None,
+        );
+        service.apply_match_rules(&mut history, rules_b).unwrap();
+        assert_eq!(service.finish_scan(&mut history, second_scanned), None);
+
+        let reloaded = LibraryService::load(&store);
+        for check in [&service, &reloaded] {
+            let mut ids: Vec<_> = check
+                .library()
+                .titles()
+                .into_iter()
+                .map(|t| (t.meta_id, t.name))
+                .collect();
+            ids.sort();
+            assert_eq!(
+                ids,
+                vec![
+                    ("tt1111111".into(), "Harbour Lights Fixed".into()),
+                    ("tt2222222".into(), "Signal Tower Fixed".into()),
+                ]
+            );
+        }
     }
 }
