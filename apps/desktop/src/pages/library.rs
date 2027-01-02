@@ -59,16 +59,22 @@ impl App {
         };
         self.bg.run(scan, |s, scanned, _| match scanned {
             Err(err) => {
-                s.collection.end_scan();
+                let queued = s.collection.end_scan();
                 s.toast_error(format!("Library scan failed: {err:#}"));
+                if let Some(retry_unmatched) = queued {
+                    s.rescan(retry_unmatched);
+                }
             }
             Ok(library) => {
                 // Show the files straight away; posters follow once matched.
                 s.take_library(library.clone());
                 let matched = s.catalog.match_files(library);
                 s.bg.run(matched, |s, library, _| {
-                    s.collection.finish_scan(&mut s.history, library);
+                    let queued = s.collection.finish_scan(&mut s.history, library);
                     s.refresh_library_sheets();
+                    if let Some(retry_unmatched) = queued {
+                        s.rescan(retry_unmatched);
+                    }
                 });
             }
         });
@@ -210,4 +216,203 @@ fn title_card(s: &App, i: usize, title: &LibraryTitle, width: f32, scale: f32) -
         Action::Open(target),
     )
     .build(s, scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use rune::{Env, Runtime};
+
+    use crate::app::{Action, App, Bg, Page, on_key, poll, view};
+    use crate::tests::settle;
+    use rlex_core::library::{Match, MatchRule};
+    use rlex_core::services::LibraryService;
+    use rlex_core::store::Store;
+    use tempfile::TempDir;
+
+    fn library_runtime(store: Store, offline_folders: &[(&Path, &str)]) -> Runtime<App> {
+        let mut app = App::with(store, Bg::held());
+        app.home.seed = None;
+        let rules = offline_folders
+            .iter()
+            .map(|(folder, name)| MatchRule::new(folder.to_path_buf(), name, None))
+            .collect();
+        app.collection
+            .apply_match_rules(&mut app.history, rules)
+            .unwrap();
+        let mut rt = Runtime::new(app, view, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.poll = Some(poll);
+        rt.update(|s, tx| s.act(Action::Go(Page::Library), tx));
+        settle(&mut rt);
+        rt
+    }
+
+    fn drain_one_wave(rt: &mut Runtime<App>) -> usize {
+        rt.state.bg.settle(Duration::from_secs(5));
+        let updates = rt.state.bg.take_updates();
+        let count = updates.len();
+        for update in updates {
+            rt.update(update);
+        }
+        settle(rt);
+        count
+    }
+
+    fn drain_all(rt: &mut Runtime<App>) {
+        while drain_one_wave(rt) > 0 {}
+    }
+
+    fn make_folder(root: &Path, dir: &str, file: &str) -> PathBuf {
+        let folder = root.join(dir);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(file), b"").unwrap();
+        folder
+    }
+
+    fn ui_offers(rt: &Runtime<App>, title: &str) -> bool {
+        !rt.find_all_by_role("button", title).is_empty()
+    }
+
+    fn db_titles(store: &Store) -> Vec<String> {
+        let mut names: Vec<_> = LibraryService::load(store)
+            .library()
+            .titles()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn removing_folder_mid_scan_leaves_zero_titles_in_ui_and_db() {
+        let dir = TempDir::new().unwrap();
+        let folder_a = make_folder(dir.path(), "a", "Harbour Lights (2010).mkv");
+        let store = Store::temporary();
+        let mut rt = library_runtime(store.clone(), &[(&folder_a, "harbourlights")]);
+
+        rt.update(|s, _| s.add_folder(folder_a.clone()));
+        assert!(rt.state.collection.scanning());
+        rt.update(|s, _| s.remove_folder(&folder_a));
+        drain_all(&mut rt);
+
+        assert!(!rt.state.collection.scanning());
+        assert!(!ui_offers(&rt, "Harbour Lights"));
+        assert!(db_titles(&store).is_empty());
+    }
+
+    #[test]
+    fn adding_second_folder_mid_scan_shows_and_persists_new_titles() {
+        let dir = TempDir::new().unwrap();
+        let folder_a = make_folder(dir.path(), "a", "Harbour Lights (2010).mkv");
+        let folder_b = make_folder(dir.path(), "b", "Signal Tower (2014).mkv");
+        let store = Store::temporary();
+        let mut rt = library_runtime(
+            store.clone(),
+            &[(&folder_a, "harbourlights"), (&folder_b, "signaltower")],
+        );
+
+        rt.update(|s, _| s.add_folder(folder_a.clone()));
+        assert!(rt.state.collection.scanning());
+        rt.update(|s, _| s.add_folder(folder_b.clone()));
+        drain_all(&mut rt);
+
+        assert!(!rt.state.collection.scanning());
+        assert!(ui_offers(&rt, "Harbour Lights"));
+        assert!(ui_offers(&rt, "Signal Tower"));
+        assert_eq!(db_titles(&store), vec!["Harbour Lights", "Signal Tower"]);
+    }
+
+    #[test]
+    fn add_remove_add_mid_scan_converges_to_latest_folders() {
+        let dir = TempDir::new().unwrap();
+        let folder_a = make_folder(dir.path(), "a", "Harbour Lights (2010).mkv");
+        let folder_b = make_folder(dir.path(), "b", "Signal Tower (2014).mkv");
+        let folder_c = make_folder(dir.path(), "c", "Lantern Bay (2012).mkv");
+        let store = Store::temporary();
+        let mut rt = library_runtime(
+            store.clone(),
+            &[
+                (&folder_a, "harbourlights"),
+                (&folder_b, "signaltower"),
+                (&folder_c, "lanternbay"),
+            ],
+        );
+
+        rt.update(|s, _| s.add_folder(folder_a.clone()));
+        assert!(rt.state.collection.scanning());
+        rt.update(|s, _| s.add_folder(folder_b.clone()));
+        rt.update(|s, _| s.remove_folder(&folder_b));
+        rt.update(|s, _| s.add_folder(folder_c.clone()));
+        rt.update(|s, _| s.remove_folder(&folder_a));
+        drain_all(&mut rt);
+
+        assert!(!rt.state.collection.scanning());
+        assert!(!ui_offers(&rt, "Harbour Lights"));
+        assert!(!ui_offers(&rt, "Signal Tower"));
+        assert!(ui_offers(&rt, "Lantern Bay"));
+        assert_eq!(db_titles(&store), vec!["Lantern Bay"]);
+
+        rt.update(|s, _| s.rescan(false));
+        assert!(drain_one_wave(&mut rt) > 0);
+        assert!(rt.state.collection.scanning());
+        rt.update(|s, _| s.remove_folder(&folder_c));
+        rt.update(|s, _| s.add_folder(folder_b.clone()));
+        drain_all(&mut rt);
+
+        assert!(!rt.state.collection.scanning());
+        assert!(!ui_offers(&rt, "Lantern Bay"));
+        assert!(ui_offers(&rt, "Signal Tower"));
+        assert_eq!(db_titles(&store), vec!["Signal Tower"]);
+    }
+
+    #[test]
+    fn fix_match_during_scan_survives_queued_rescan() {
+        let dir = TempDir::new().unwrap();
+        let folder_a = make_folder(dir.path(), "a", "Harbour Lights (2010).mkv");
+        let folder_b = make_folder(dir.path(), "b", "Signal Tower (2014).mkv");
+        let file_a = folder_a.join("Harbour Lights (2010).mkv");
+        let store = Store::temporary();
+        let mut rt = library_runtime(
+            store.clone(),
+            &[(&folder_a, "harbourlights"), (&folder_b, "signaltower")],
+        );
+
+        rt.update(|s, _| s.add_folder(folder_a.clone()));
+        drain_all(&mut rt);
+        assert!(ui_offers(&rt, "Harbour Lights"));
+
+        rt.update(|s, _| s.rescan(false));
+        assert!(rt.state.collection.scanning());
+        rt.update(move |s, _| {
+            let fixed = Match {
+                id: "tt1234567".into(),
+                kind: "movie".into(),
+                name: "Harbour Lights Fixed".into(),
+                poster: None,
+                background: None,
+                year: Some("2010".into()),
+            };
+            let rules = s
+                .collection
+                .new_match_rules(&HashSet::from([file_a]), Some(&fixed), None);
+            s.collection
+                .apply_match_rules(&mut s.history, rules)
+                .unwrap();
+            s.add_folder(folder_b.clone());
+        });
+        drain_all(&mut rt);
+
+        assert!(!rt.state.collection.scanning());
+        assert!(ui_offers(&rt, "Harbour Lights Fixed"));
+        assert!(ui_offers(&rt, "Signal Tower"));
+        assert_eq!(
+            db_titles(&store),
+            vec!["Harbour Lights Fixed", "Signal Tower"]
+        );
+    }
 }
