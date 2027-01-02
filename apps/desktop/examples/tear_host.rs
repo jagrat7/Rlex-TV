@@ -28,8 +28,10 @@ use tear_host::{
 };
 use tempfile::TempDir;
 
-const FILM: &str = "Harbour Lights";
-const FILM_FILE: &str = "Harbour Lights (2010).mkv";
+const FILMS: [(&str, &str); 2] = [
+    ("Harbour Lights", "Harbour Lights (2010).mkv"),
+    ("Signal Tower", "Signal Tower (2014).mkv"),
+];
 const SOURCE: &str = "Pier Films";
 const SOURCE_TITLE: &str = "Night Ferry";
 const FRAME: f64 = 1.0 / 60.0;
@@ -39,8 +41,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 enum Act {
     ToggleQuickPlayMovies,
     ToggleOnlineSubtitles,
-    AddFolder,
-    RemoveFolder,
+    AddFolder(usize),
+    RemoveFolder(usize),
+    AddThenRemoveFolder(usize),
     AddSource,
     RemoveSource,
     Reopen,
@@ -51,8 +54,8 @@ enum Act {
 struct Setup {
     quick_play_movies: bool,
     online_subtitles: bool,
-    folder: bool,
-    film: bool,
+    folders: [bool; 2],
+    films: [bool; 2],
     source: bool,
 }
 
@@ -60,8 +63,8 @@ impl Setup {
     const FIRST_LAUNCH: Self = Self {
         quick_play_movies: false,
         online_subtitles: true,
-        folder: false,
-        film: false,
+        folders: [false, false],
+        films: [false, false],
         source: false,
     };
 
@@ -69,8 +72,9 @@ impl Setup {
         match act {
             Act::ToggleQuickPlayMovies => self.quick_play_movies ^= true,
             Act::ToggleOnlineSubtitles => self.online_subtitles ^= true,
-            Act::AddFolder => (self.folder, self.film) = (true, true),
-            Act::RemoveFolder => (self.folder, self.film) = (false, false),
+            Act::AddFolder(i) => (self.folders[i], self.films[i]) = (true, true),
+            Act::RemoveFolder(i) => (self.folders[i], self.films[i]) = (false, false),
+            Act::AddThenRemoveFolder(i) => (self.folders[i], self.films[i]) = (false, false),
             Act::AddSource => self.source = true,
             Act::RemoveSource => self.source = false,
             Act::Reopen => {}
@@ -95,18 +99,20 @@ impl Seen {
 /// The throwaway files of one trial.
 struct Disk {
     _home: TempDir,
-    films: PathBuf,
+    folders: [PathBuf; 2],
     profile: PathBuf,
 }
 
 impl Disk {
     fn new() -> std::io::Result<Self> {
         let home = TempDir::new()?;
-        let films = home.path().join("films");
-        fs::create_dir(&films)?;
-        fs::write(films.join(FILM_FILE), b"")?;
+        let folders = [home.path().join("films-a"), home.path().join("films-b")];
+        for (folder, (_, file)) in folders.iter().zip(FILMS) {
+            fs::create_dir(folder)?;
+            fs::write(folder.join(file), b"")?;
+        }
         Ok(Self {
-            films,
+            folders,
             profile: home.path().join("profile"),
             _home: home,
         })
@@ -147,15 +153,23 @@ impl Session {
                 open_settings(window, "Playback")?;
                 click(window, "switch", "Find subtitles online")?;
             }
-            Act::AddFolder => {
+            Act::AddFolder(i) => {
                 open_settings(window, "Library")?;
                 click(window, "button", "Add folder")?;
                 window
-                    .resolve_file_dialog(Some(self.disk.films.clone()))
+                    .resolve_file_dialog(Some(self.disk.folders[i].clone()))
                     .map_err(|e| outside("folder-picker-opens", e))?;
             }
-            Act::RemoveFolder => {
+            Act::RemoveFolder(i) => {
                 open_settings(window, "Library")?;
+                click_remove_folder(window, &self.disk.folders[i])?;
+            }
+            Act::AddThenRemoveFolder(i) => {
+                open_settings(window, "Library")?;
+                click(window, "button", "Add folder")?;
+                window
+                    .resolve_file_dialog(Some(self.disk.folders[i].clone()))
+                    .map_err(|e| outside("folder-picker-opens", e))?;
                 click(window, "button", "Remove this folder")?;
             }
             Act::AddSource => {
@@ -186,7 +200,7 @@ impl Session {
 fn look(window: &mut Runtime<App>, disk: &Disk, chosen: &Setup) -> Result<Seen, Failure> {
     let started = Instant::now();
     loop {
-        let (screen, source_on_home, scanning) = read_screen(window, &disk.films)?;
+        let (screen, source_on_home, scanning) = read_screen(window, &disk.folders)?;
         let seen = Seen {
             screen,
             source_on_home,
@@ -198,30 +212,40 @@ fn look(window: &mut Runtime<App>, disk: &Disk, chosen: &Setup) -> Result<Seen, 
     }
 }
 
-fn read_screen(window: &mut Runtime<App>, films: &Path) -> Result<(Setup, bool, bool), Failure> {
+fn read_screen(
+    window: &mut Runtime<App>,
+    paths: &[PathBuf; 2],
+) -> Result<(Setup, bool, bool), Failure> {
     open_settings(window, "Playback")?;
     let quick_play_movies = switched_on(window, "Movies")?;
     let online_subtitles = switched_on(window, "Find subtitles online")?;
     open_settings(window, "Library")?;
-    let folder = shows_text(window, &films.to_string_lossy());
+    let folders = [
+        shows_text(window, &paths[0].to_string_lossy()),
+        shows_text(window, &paths[1].to_string_lossy()),
+    ];
     open_settings(window, "Sources")?;
     let source = shows_text(window, SOURCE);
     command(window, '2');
-    let film = offers(window, FILM);
+    let films = [offers(window, FILMS[0].0), offers(window, FILMS[1].0)];
     let scanning = shows_text(window, "Scanning folders…");
     command(window, '1');
     let source_on_home = offers(window, SOURCE_TITLE);
     let setup = Setup {
         quick_play_movies,
         online_subtitles,
-        folder,
-        film,
+        folders,
+        films,
         source,
     };
     Ok((setup, source_on_home, scanning))
 }
 
-fn read_disk(Disk { films, profile, .. }: &Disk) -> Result<Setup, Failure> {
+fn read_disk(
+    Disk {
+        folders, profile, ..
+    }: &Disk,
+) -> Result<Setup, Failure> {
     let settings: Value = match fs::read(profile.join("settings.json")) {
         Ok(saved) => serde_json::from_slice(&saved).map_err(|e| outside("settings-json", e))?,
         Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
@@ -233,14 +257,22 @@ fn read_disk(Disk { films, profile, .. }: &Disk) -> Result<Setup, Failure> {
             .as_array()
             .is_some_and(|list| list.iter().any(found))
     };
+    let db = profile.join("rlex.db");
     Ok(Setup {
         quick_play_movies: on("quick_play_movies"),
         online_subtitles: !on("no_online_subtitles"),
-        folder: lists("library_folders", &|f| {
-            f.as_str().map(Path::new) == Some(films)
-        }),
-        film: library_holds(&profile.join("rlex.db"), &films.join(FILM_FILE))
-            .map_err(|e| outside("rlex-db", e))?,
+        folders: [
+            lists("library_folders", &|f| {
+                f.as_str().map(Path::new) == Some(folders[0].as_path())
+            }),
+            lists("library_folders", &|f| {
+                f.as_str().map(Path::new) == Some(folders[1].as_path())
+            }),
+        ],
+        films: [
+            library_holds(&db, &folders[0].join(FILMS[0].1)).map_err(|e| outside("rlex-db", e))?,
+            library_holds(&db, &folders[1].join(FILMS[1].1)).map_err(|e| outside("rlex-db", e))?,
+        ],
         source: lists("addons", &|addon| addon["manifest"]["name"] == SOURCE),
     })
 }
@@ -269,6 +301,45 @@ fn click(window: &mut Runtime<App>, role: &str, name: &str) -> Result<(), Failur
     window
         .try_click_by_role(role, name)
         .map_err(|e| Failure::assert("can-click", e.to_string()))
+}
+
+fn click_remove_folder(window: &mut Runtime<App>, folder: &Path) -> Result<(), Failure> {
+    window.settle_all();
+    window.frame(FRAME);
+    let buttons = window.find_all_by_role("button", "Remove this folder");
+    if buttons.len() == 1 {
+        return click(window, "button", "Remove this folder");
+    }
+    let label = folder.to_string_lossy();
+    let row = window
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0 && e.text.as_deref() == Some(&label)
+        })
+        .ok_or_else(|| Failure::assert("folder-shows", format!("no folder row for {label}")))?;
+    let row_y = row.rect[1] + row.rect[3] / 2.0;
+    let button = buttons
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.rect[2] > 0.0
+                && e.rect[3] > 0.0
+                && row_y >= e.rect[1]
+                && row_y <= e.rect[1] + e.rect[3]
+        })
+        .ok_or_else(|| {
+            Failure::assert(
+                "can-click",
+                format!("no remove button on folder row for {label}"),
+            )
+        })?;
+    let [x, y, w, h] = button.rect;
+    window.pointer_move(x + w / 2.0, y + h / 2.0);
+    window.pointer_down(x + w / 2.0, y + h / 2.0);
+    window.pointer_up(x + w / 2.0, y + h / 2.0);
+    window.frame(FRAME);
+    Ok(())
 }
 
 fn command(window: &mut Runtime<App>, key: char) {
@@ -404,23 +475,30 @@ impl Test for SetupSticks {
 
     fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
         let chosen = &w.app::<Session>("rlex").chosen;
-        let folder = if chosen.folder {
-            Act::RemoveFolder
-        } else {
-            Act::AddFolder
+        let folder = |i| {
+            if chosen.folders[i] {
+                Act::RemoveFolder(i)
+            } else {
+                Act::AddFolder(i)
+            }
         };
         let source = if chosen.source {
             Act::RemoveSource
         } else {
             Act::AddSource
         };
-        vec![
+        let mut out = vec![
             Choice::exact(Act::ToggleQuickPlayMovies),
             Choice::exact(Act::ToggleOnlineSubtitles),
-            Choice::exact(folder).weight(2),
+            Choice::exact(folder(0)).weight(2),
+            Choice::exact(folder(1)),
             Choice::exact(source).weight(2),
             Choice::exact(Act::Reopen).weight(2),
-        ]
+        ];
+        if !chosen.folders[0] && !chosen.folders[1] {
+            out.push(Choice::exact(Act::AddThenRemoveFolder(0)).weight(2));
+        }
+        out
     }
 
     fn act(&self, w: &mut World<'_, ()>, act: Act) -> Result<(), Failure> {
