@@ -4340,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "rlex"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "anyhow",
  "axum",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "rlex-core"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "anyhow",
  "axum",
@@ -4401,7 +4401,7 @@ dependencies = [
 
 [[package]]
 name = "rlex-platform"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "windows",
  "windows-sys 0.61.2",
@@ -4409,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "rlex-player"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "anyhow",
  "libc",
