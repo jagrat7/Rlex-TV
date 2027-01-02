@@ -15,7 +15,7 @@ use rune::native_surface::linux::{
     DRM_FORMAT_XRGB8888, Dmabuf, DmabufBuffer, DmabufPlane, import_formats, import_target,
 };
 
-use super::{DEPTH, PARAM_DEPTH};
+use super::{DEPTH, PARAM_DEPTH, create_render_context};
 use crate::Handle;
 use crate::mpv::*;
 
@@ -240,18 +240,14 @@ impl Gpu {
             atomic: null_mut(),
             render_fd: self.context.video_node.as_raw_fd(),
         };
-        let mut params = [
+        let params = [
             Param(PARAM_API_TYPE, c"opengl".as_ptr() as *mut c_void),
             Param(PARAM_OPENGL_INIT, (&raw mut init).cast()),
             Param(PARAM_DRM_DISPLAY, (&raw mut drm).cast()),
-            Param(0, null_mut()),
         ];
-        let mut render = null_mut();
         // SAFETY: every parameter outlives the call, mpv copies what it keeps, and
         // the context is current.
-        let code = unsafe { (api.render_create)(&mut render, mpv.0, params.as_mut_ptr()) };
-        ensure!(code >= 0, "mpv's OpenGL renderer: {}", api.error(code));
-        Ok(Handle(render))
+        unsafe { create_render_context(api, mpv, &params, "OpenGL") }
     }
 
     /// Has `render` draw a picture of `size`, and shows it on `surface`.

@@ -46,6 +46,7 @@ mod gpu;
 mod mpv;
 mod paint;
 pub mod picture;
+pub mod present;
 mod seeks;
 #[cfg(test)]
 mod tests;

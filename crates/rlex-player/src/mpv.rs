@@ -35,6 +35,10 @@ pub(crate) const PARAM_SW_SIZE: c_int = 17;
 pub(crate) const PARAM_SW_FORMAT: c_int = 18;
 pub(crate) const PARAM_SW_STRIDE: c_int = 19;
 pub(crate) const PARAM_SW_POINTER: c_int = 20;
+pub(crate) const PARAM_RENDERER: c_int = 23;
+
+/// Client API 2.7 added `MPV_RENDER_PARAM_RENDERER` (`"gpu-next"` / `"gpu"`).
+pub(crate) const CLIENT_API_2_7: u64 = (2 << 16) | 7;
 
 /// Marks the reply to setting `AS_CODED`; other commands have 0.
 pub(crate) const FILTER_SET: u64 = 1;
@@ -123,6 +127,7 @@ macro_rules! functions {
 }
 
 functions! {
+    client_api_version = "mpv_client_api_version": fn() -> u64;
     create = "mpv_create": fn() -> Mpv;
     initialize = "mpv_initialize": fn(Mpv) -> c_int;
     terminate_destroy = "mpv_terminate_destroy": fn(Mpv);

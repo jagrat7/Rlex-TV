@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use axum::{Json, Router, routing::get};
 use rlex_desktop::app::{App, without_window};
-use rune::accesskit::{Role, Toggled};
+use rune::a11y::{Role, Toggled};
 use rune::{Key, KeyEvent, Mods, Runtime};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
