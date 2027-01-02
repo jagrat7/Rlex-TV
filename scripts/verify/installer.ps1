@@ -19,7 +19,7 @@ $app = "$env:LOCALAPPDATA\Programs\Rlex"
 $data = "$env:APPDATA\rlex"
 $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rlex.lnk"
 $desktop = "$([Environment]::GetFolderPath('Desktop'))\Rlex.lnk"
-$files = 'rlex.exe', 'libmpv-2.dll', 'vcruntime140.dll', 'libmpv.txt'
+$files = 'rlex.exe', 'libmpv-2.dll', 'vcruntime140.dll', 'libmpv.txt', 'sandbox\vulkan-1.dll'
 
 function Check($ok, $what) {
   if (-not $ok) { Write-Host "FAIL  $what"; exit 1 }

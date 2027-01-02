@@ -230,7 +230,6 @@ impl Player {
                 ("audio-fallback-to-null", (!isolated).then_some("yes")),
                 ("audio-client-name", Some("Rlex")),
                 ("osd-level", Some("0")),
-                ("ytdl", Some("no")),
                 ("volume-max", Some("100")),
                 ("volume", Some(&*format!("{:.0}", launch.volume))),
                 ("mute", launch.muted.then_some("yes")),
@@ -243,12 +242,32 @@ impl Player {
                 let (name_c, value_c) = (CString::new(name)?, CString::new(value)?);
                 let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
                 if code < 0 {
-                    // The Windows DLL omits the YouTube hook entirely.
-                    if isolated && name != "ytdl" {
+                    if isolated {
                         return fail(anyhow!("unsupported worker option {name}"));
                     }
                     // An older or trimmed libmpv may lack one; it still plays.
                     log::warn!("mpv option {name}: {}", api.error(code));
+                }
+            }
+            // Built-in Lua scripts spawn LuaJIT during `mpv_initialize`, which aborts under
+            // Windows ACG (`PROHIBIT_DYNAMIC_CODE_ALWAYS_ON`). Older or `-Dlua=disabled` builds
+            // omit some of these toggles, so treat missing ones as harmless.
+            for (name, value) in [
+                ("load-scripts", "no"),
+                ("osc", "no"),
+                ("load-stats-overlay", "no"),
+                ("load-console", "no"),
+                ("load-auto-profiles", "no"),
+                ("load-select", "no"),
+                ("load-positioning", "no"),
+                ("load-commands", "no"),
+                ("load-context-menu", "no"),
+                ("ytdl", "no"),
+            ] {
+                let (name_c, value_c) = (CString::new(name)?, CString::new(value)?);
+                let code = (api.set_option_string)(mpv, name_c.as_ptr(), value_c.as_ptr());
+                if code < 0 {
+                    log::debug!("mpv script option {name}: {}", api.error(code));
                 }
             }
             let (zimg_name, zimg_auto) = (CString::new("zimg-threads")?, CString::new("auto")?);

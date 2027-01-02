@@ -4,7 +4,9 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use anyhow::{Context as _, anyhow};
+#[cfg(windows)]
+use anyhow::Context as _;
+use anyhow::anyhow;
 
 use super::Handle;
 
@@ -167,6 +169,29 @@ impl Api {
     }
 }
 
+/// Preloads Rlex's manifest-free `sandbox\vulkan-1.dll` stub so `libmpv-2.dll`'s
+/// static Vulkan imports resolve inside Windows LPAC (where `System32\vulkan-1.dll`
+/// is denied) and on systems without a Vulkan ICD loader.
+#[cfg(windows)]
+fn preload_vulkan_stub(exe: &Path) -> bool {
+    static VULKAN_STUB: OnceLock<libloading::Library> = OnceLock::new();
+    if VULKAN_STUB.get().is_some() {
+        return true;
+    }
+    let stub = exe.with_file_name("sandbox").join("vulkan-1.dll");
+    // SAFETY: `sandbox\vulkan-1.dll` is Rlex's own manifest-free Vulkan stub DLL.
+    match unsafe { libloading::Library::new(&stub) } {
+        Ok(library) => {
+            let _ = VULKAN_STUB.set(library);
+            true
+        }
+        Err(err) => {
+            log::debug!("{}: {err}", stub.display());
+            false
+        }
+    }
+}
+
 /// libmpv, loaded the first time it's needed. A failure isn't kept, so
 /// installing it is enough to play the next video.
 pub(crate) fn api() -> anyhow::Result<&'static Api> {
@@ -174,14 +199,18 @@ pub(crate) fn api() -> anyhow::Result<&'static Api> {
     if let Some(api) = API.get() {
         return Ok(api);
     }
-    let (path, missing) = if cfg!(windows) {
+    #[cfg(windows)]
+    let (exe, path, missing) = {
         // By its full path, so a file of that name elsewhere is never loaded.
         let exe = std::env::current_exe().context("can't find rlex.exe's folder")?;
         (
+            exe.clone(),
             exe.with_file_name("libmpv-2.dll"),
             "libmpv-2.dll is missing. It has to be in the same folder as rlex.exe.",
         )
-    } else if cfg!(target_os = "macos") {
+    };
+    #[cfg(not(windows))]
+    let (path, missing): (std::path::PathBuf, &str) = if cfg!(target_os = "macos") {
         // dyld doesn't look in Homebrew's folder on Apple Silicon.
         let homebrew = Path::new("/opt/homebrew/lib/libmpv.2.dylib");
         let path = if homebrew.exists() {
@@ -196,8 +225,28 @@ pub(crate) fn api() -> anyhow::Result<&'static Api> {
             "libmpv is missing. Install mpv (Debian and Ubuntu: libmpv2).",
         )
     };
-    // SAFETY: loads libmpv and looks up functions by their names in its headers.
-    let api = unsafe { libloading::Library::new(&path).and_then(|library| Api::load(library)) }
+    #[cfg(windows)]
+    let library = {
+        let isolated = std::env::var_os("RLEX_CHILD").is_some();
+        if isolated {
+            preload_vulkan_stub(&exe);
+        }
+        // SAFETY: loads libmpv from beside `rlex.exe`.
+        match unsafe { libloading::Library::new(&path) } {
+            Ok(library) => Ok(library),
+            Err(err) if !isolated && preload_vulkan_stub(&exe) => {
+                // SAFETY: retries loading libmpv with the preloaded Vulkan stub.
+                unsafe { libloading::Library::new(&path) }.or(Err(err))
+            }
+            Err(err) => Err(err),
+        }
+    };
+    #[cfg(not(windows))]
+    // SAFETY: loads libmpv by its platform library name or Homebrew path.
+    let library = unsafe { libloading::Library::new(&path) };
+    // SAFETY: `library` is libmpv and each symbol matches its header signature.
+    let api = library
+        .and_then(|library| unsafe { Api::load(library) })
         .map_err(|err| {
             log::error!("{}: {err}", path.display());
             anyhow!(missing)

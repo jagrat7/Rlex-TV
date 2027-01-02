@@ -188,10 +188,17 @@ jobs:
           TAG: "2027-01-01-d24e7fb002"
           FILE: mpv-dev-lgpl-x86_64-20270101-git-d24e7fb002.7z
           SHA256: 58a6f4fb631abf597938e474f34cfc600cbe34547b3467ab92e974dd95a2f65c
+          # Git Bash would turn MSVC /linker options into paths.
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           curl -fsSLo libmpv.7z "https://github.com/zhongfly/mpv-winbuild/releases/download/$TAG/$FILE"
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
+          mkdir -p sandbox-build libmpv/sandbox
+          rustc --crate-type=cdylib --edition=2024 -C opt-level=s -C panic=abort -C strip=symbols \
+            -C link-arg=/NODEFAULTLIB -C link-arg=/ENTRY:DllMain -C link-arg=/MANIFEST:NO -C link-arg=/DEBUG:NONE \
+            assets/windows/vulkan_stub.rs -o sandbox-build/vulkan-1.dll
+          cp sandbox-build/vulkan-1.dll libmpv/sandbox/vulkan-1.dll
 
       - name: Test
         shell: bash
@@ -207,6 +214,8 @@ jobs:
           exe=$(cygpath "$(cargo test --workspace --profile ci --locked --no-run --message-format=json |
             jq -r 'select(.profile.test == true and .target.name == "rlex_player").executable' | tr -d '\r')")
           cp libmpv/libmpv-2.dll "$(dirname "$exe")/"
+          mkdir -p "$(dirname "$exe")/sandbox"
+          cp libmpv/sandbox/vulkan-1.dll "$(dirname "$exe")/sandbox/"
           "$exe" gpu:: --ignored --nocapture
           "$exe" windows::launch::decoder --ignored --nocapture
           "$exe" tests::live_tests --ignored
@@ -245,10 +254,17 @@ jobs:
           TAG: "2027-01-01-d24e7fb002"
           FILE: mpv-dev-lgpl-x86_64-20270101-git-d24e7fb002.7z
           SHA256: 58a6f4fb631abf597938e474f34cfc600cbe34547b3467ab92e974dd95a2f65c
+          # Git Bash would turn MSVC /linker options into paths.
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           curl -fsSLo libmpv.7z "https://github.com/zhongfly/mpv-winbuild/releases/download/$TAG/$FILE"
           echo "$SHA256 *libmpv.7z" | sha256sum --check
           7z e libmpv.7z -olibmpv libmpv-2.dll
+          mkdir -p sandbox-build libmpv/sandbox
+          rustc --crate-type=cdylib --edition=2024 -C opt-level=s -C panic=abort -C strip=symbols \
+            -C link-arg=/NODEFAULTLIB -C link-arg=/ENTRY:DllMain -C link-arg=/MANIFEST:NO -C link-arg=/DEBUG:NONE \
+            assets/windows/vulkan_stub.rs -o sandbox-build/vulkan-1.dll
+          cp sandbox-build/vulkan-1.dll libmpv/sandbox/vulkan-1.dll
 
       - name: Build
         shell: bash
@@ -264,7 +280,7 @@ jobs:
           cp "$(ls "$vs"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll | tail -1)" libmpv/
           echo "libmpv-2.dll is mpv and FFmpeg, under the LGPL 2.1 or later." \
             "Source and build: https://github.com/zhongfly/mpv-winbuild" > libmpv/libmpv.txt
-          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt)
+          (cd libmpv && 7z a -tzip ../dist/rlex-windows-x64.zip rlex.exe libmpv-2.dll vcruntime140.dll libmpv.txt sandbox/vulkan-1.dll)
 
       - name: Build the installer
         shell: bash

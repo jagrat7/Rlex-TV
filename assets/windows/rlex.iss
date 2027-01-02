@@ -37,6 +37,7 @@ Source: "{#Files}\rlex.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Files}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Files}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Files}\libmpv.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\sandbox\vulkan-1.dll"; DestDir: "{app}\sandbox"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Rlex"; Filename: "{app}\rlex.exe"
